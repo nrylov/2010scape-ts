@@ -8,7 +8,7 @@ import { decodeModel, type DecodedModel } from '../../scene/model.ts';
 import { PLAYER_623_RECOLOR_FROM, PLAYER_623_RECOLOR_TO } from './designColors.ts';
 
 export interface EquipmentItem { id: number; amount: number; }
-export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; }
+export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; }
 export interface PlayerActorModel { mesh: DecodedModel; renderAnim: number; npcId?: number }
 
 const MAX_CACHED = 128;
@@ -32,7 +32,7 @@ type ItemDefinition = {
   recolors: [number, number][]; retextures: [number, number][]; lendId: number; lendTemplate: number;
 };
 type NpcDefinition = {
-  models: number[]; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number;
+  models: number[]; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; renderAnim: number;
   resizeX: number; resizeY: number; recolors: [number, number][]; retextures: [number, number][];
 };
 
@@ -174,7 +174,7 @@ export class ActorModels {
       const base = await this.model(modelId);
       parts.push(await this.recolored(base, definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY));
     }
-    return { mesh: mergeModels(parts), name: definition.name, options: definition.options, size: definition.size, standSeq: definition.standSeq, walkSeq: definition.walkSeq };
+    return { mesh: mergeModels(parts), name: definition.name, options: definition.options, size: definition.size, standSeq: definition.standSeq, walkSeq: definition.walkSeq, renderAnim: definition.renderAnim };
   }
 
   private async recolored(model: DecodedModel, recolors: [number, number][], retextures: [number, number][], offset: [number, number, number] = [0, 0, 0], scaleX = 128, scaleY = 128, scaleZ = scaleX): Promise<DecodedModel> {
@@ -301,7 +301,7 @@ function parseItem(data: Uint8Array): ItemDefinition {
 
 function parseNpc(data: Uint8Array): NpcDefinition {
   const r = new DataReader(data);
-  const npc: NpcDefinition = { models: [], name: 'null', options: Array(5).fill(null), size: 1, standSeq: -1, walkSeq: -1, resizeX: 128, resizeY: 128, recolors: [], retextures: [] };
+  const npc: NpcDefinition = { models: [], name: 'null', options: Array(5).fill(null), size: 1, standSeq: -1, walkSeq: -1, renderAnim: -1, resizeX: 128, resizeY: 128, recolors: [], retextures: [] };
   let ended = false;
   while (r.remaining) {
     const op = r.u8(); if (op === 0) { ended = true; break; }
@@ -309,8 +309,9 @@ function parseNpc(data: Uint8Array): NpcDefinition {
     else if (op === 2) npc.name = r.string();
     else if (op === 12) npc.size = clampInt(r.u8(), 1, 16);
     else if (op === 13) { const v = r.u16(); npc.standSeq = v === 0xffff ? -1 : v; }
+    else if (op === 127) { const v = r.u16(); npc.renderAnim = v === 0xffff ? -1 : v; }
     else if (op === 14) { const v = r.u16(); npc.walkSeq = v === 0xffff ? -1 : v; }
-    else if ([15, 16, 18, 95, 102, 103, 119, 122, 127, 138, 139, 142, 166, 167].includes(op)) r.u16();
+    else if ([15, 16, 18, 95, 102, 103, 119, 122, 138, 139, 142, 166, 167].includes(op)) r.u16();
     else if (op === 140) r.u8();
     else if (op === 17) r.skip(8);
     else if (op >= 30 && op <= 34) npc.options[op - 30] = visibleOption(r.string());

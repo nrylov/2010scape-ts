@@ -25,6 +25,10 @@ export interface ActorInput {
   animation?: { id: number; version: number } | null;
   /** RS orientation 0..2047 (0 = south, 512 = west); overrides the facing derived from movement while standing still */
   faceDirection?: number | null;
+  /** id (as used in this list) of the actor being faced (server face-entity mask); turned towards while standing still */
+  faceTarget?: string | number | null;
+  /** tile to face (NPC face-tile mask) */
+  faceTile?: { x: number; y: number } | null;
 }
 
 interface Entry {
@@ -33,7 +37,7 @@ interface Entry {
   lit?: LocMesh; data?: Uint8Array; vao?: WebGLVertexArrayObject; vbo?: WebGLBuffer; vertexCount: number; opaqueFirst: boolean;
   labels: number[][]; base: DecodedModel | null; pose?: { x: Int32Array; y: Int32Array; z: Int32Array };
   // movement
-  x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number;
+  x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number; lastFaceDir: number | null | undefined; lastFaceTile: string;
   // animation
   seq?: Seq; seqKey: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
 }
@@ -60,7 +64,7 @@ export class ActorSystem {
       const key = a.kind === 'player' ? a.appearance && Array.prototype.join.call(a.appearance, ',') : String(a.npcId);
       if (e && (e as any).key !== key) { this.free(e); this.entries.delete(a.id); e = undefined; }
       if (!e) {
-        e = { input: a, ready: false, failed: false, vertexCount: 0, opaqueFirst: true, labels: [], base: null, x: a.x, y: a.y, fromX: a.x, fromY: a.y, toX: a.x, toY: a.y, moveStart: 0, moveEnd: 0, yaw: 0, targetYaw: 0, seqKey: '', seqStart: now, lastFrame: -1 };
+        e = { input: a, ready: false, failed: false, vertexCount: 0, opaqueFirst: true, labels: [], base: null, x: a.x, y: a.y, fromX: a.x, fromY: a.y, toX: a.x, toY: a.y, moveStart: 0, moveEnd: 0, yaw: 0, targetYaw: 0, lastFaceDir: undefined, lastFaceTile: '', seqKey: '', seqStart: now, lastFrame: -1 };
         (e as any).key = key;
         this.entries.set(a.id, e);
         if (a.kind === 'npc' || a.appearance) void this.load(e);
@@ -70,6 +74,15 @@ export class ActorSystem {
         if (Math.abs(dx) > 3 || Math.abs(dy) > 3 || (a.plane ?? 0) !== (e.input.plane ?? 0)) { e.x = e.fromX = a.x; e.y = e.fromY = a.y; e.moveEnd = 0; }
         else { e.fromX = e.x; e.fromY = e.y; e.moveStart = now; e.moveEnd = now + TICK_MS; e.targetYaw = Math.atan2(dx, -dy); }
         e.toX = a.x; e.toY = a.y;
+      }
+      if (a.faceDirection !== e.lastFaceDir) {
+        e.lastFaceDir = a.faceDirection;
+        if (a.faceDirection != null && a.faceDirection >= 0) { e.targetYaw = -a.faceDirection * Math.PI * 2 / 2048; if (!e.moveEnd) e.yaw = e.targetYaw; }
+      }
+      const ft = a.faceTile ? `${a.faceTile.x},${a.faceTile.y}` : '';
+      if (ft !== e.lastFaceTile) {
+        e.lastFaceTile = ft;
+        if (a.faceTile) { const fx = a.faceTile.x - a.x, fy = a.faceTile.y - a.y; if (fx || fy) { e.targetYaw = Math.atan2(fx, -fy); if (e.moveEnd === 0 && e.yaw === 0) e.yaw = e.targetYaw; } }
       }
       if (a.animation && (!e.action || e.action.id !== a.animation.id || e.action.version !== a.animation.version) && a.animation.id !== 0xffff && a.animation.id >= 0) {
         const act = { id: a.animation.id, version: a.animation.version, start: now, seq: undefined as Seq | undefined };
@@ -88,11 +101,11 @@ export class ActorSystem {
       if (a.kind === 'player') {
         const p = await this.models.player(a.appearance!);
         mesh = p.mesh;
-        if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; idle = n.standSeq; walk = n.walkSeq; }
+        if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; ({ idle, walk, run } = await this.npcSeqs(n, p.renderAnim)); }
         else { const bas = await this.anims.basFor(p.renderAnim); idle = bas?.idle ?? 808; walk = bas?.walk ?? 819; run = bas?.run ?? 824; }
       } else {
         const n = await this.models.npc(a.npcId!);
-        mesh = n.mesh; size = n.size; idle = n.standSeq; walk = n.walkSeq;
+        mesh = n.mesh; size = n.size; ({ idle, walk, run } = await this.npcSeqs(n));
       }
       await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
       // lighting from the rest pose (players: ambient 64, contrast 850, light (-30,-50,-30) as in the original)
@@ -127,6 +140,12 @@ export class ActorSystem {
     } catch (err) { console.warn('actor load failed', e.input.id, err); e.failed = true; }
   }
 
+  /** NPC stand/walk/run sequences: the BAS from NPC opcode 127 (623 stores them there), else the legacy stand/walk seq opcodes. */
+  private async npcSeqs(n: { standSeq: number; walkSeq: number; renderAnim: number }, override = -1) {
+    const bas = await this.anims.basFor(n.renderAnim >= 0 ? n.renderAnim : override);
+    return { idle: bas && bas.idle >= 0 ? bas.idle : n.standSeq, walk: bas && bas.walk >= 0 ? bas.walk : n.walkSeq, run: bas?.run ?? -1 };
+  }
+
   private free(e: Entry) { if (e.vao) this.gl.deleteVertexArray(e.vao); if (e.vbo) this.gl.deleteBuffer(e.vbo); }
 
   /** Advances movement + animation and uploads re-posed vertices. Call once per rendered frame. */
@@ -137,7 +156,14 @@ export class ActorSystem {
       if (now < e.moveEnd) { const t = (now - e.moveStart) / (e.moveEnd - e.moveStart); e.x = e.fromX + (e.toX - e.fromX) * t; e.y = e.fromY + (e.toY - e.fromY) * t; }
       else { e.x = e.toX; e.y = e.toY; }
       const moving = now < e.moveEnd;
-      if (!moving && e.input.faceDirection != null && e.input.faceDirection >= 0) e.targetYaw = -e.input.faceDirection * Math.PI * 2 / 2048;
+      if (!moving && e.input.faceTarget != null) {
+        const t = this.entries.get(e.input.faceTarget);
+        if (t && t !== e) {
+          const sa = e.models?.size ?? 1, sb = t.models?.size ?? 1;
+          const fx = (t.x + sb / 2) - (e.x + sa / 2), fy = (t.y + sb / 2) - (e.y + sa / 2);
+          if (Math.abs(fx) > 0.01 || Math.abs(fy) > 0.01) e.targetYaw = Math.atan2(fx, -fy);
+        }
+      }
       let d = e.targetYaw - e.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       e.yaw += d * Math.min(1, 0.012 * 16);
       if (!e.ready) continue;
@@ -180,7 +206,8 @@ export class ActorSystem {
       const size = e.models!.size;
       const wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
       const ground = -this.scene.groundHeight(wx, wz);
-      setModel(wx, ground, -wz, e.yaw + Math.PI);
+      // RS model front is -z (toes at negative model z); GL z = -RS z, so the front is GL +z (south) at yaw 0 = orientation 0
+      setModel(wx, ground, -wz, e.yaw);
       gl.bindVertexArray(e.vao);
       const op = (e as any).opaqueCount as number;
       if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
@@ -191,6 +218,18 @@ export class ActorSystem {
 
   /** Tile position currently rendered for an actor (interpolated), for overlays such as hit splats and names. */
   positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
+  /** Head anchor for overlays: centred tile position (interpolated) and model top above the ground in scene units (the original's `Jb`; 200 until the model has loaded). Fills `out`; false if the actor is unknown. */
+  headOf(id: string | number, out: { x: number; y: number; top: number }): boolean {
+    const e = this.entries.get(id); if (!e) return false;
+    const m = e.models?.mesh;
+    let t = (e as any).topY as number | undefined;
+    if (t === undefined && m) { let min = 0; for (let i = 0; i < m.y.length; i++) if (m.y[i] < min) min = m.y[i]; t = (e as any).topY = -min; }
+    const size = e.models?.size ?? 1;
+    out.x = e.x + size / 2; out.y = e.y + size / 2; out.top = t ?? 200;
+    return true;
+  }
+  /** Diagnostics: current movement/facing/animation state of an actor. */
+  debugOf(id: string | number) { const e = this.entries.get(id); return e && { x: e.x, y: e.y, toX: e.toX, toY: e.toY, yaw: e.yaw, targetYaw: e.targetYaw, seqKey: e.seqKey, models: e.models && { idle: e.models.idle, walk: e.models.walk, run: e.models.run, size: e.models.size }, ready: e.ready }; }
   /** Actors currently loading or failed (diagnostics). */
   get pending() { let n = 0; for (const e of this.entries.values()) if (!e.ready && !e.failed) n++; return n; }
 }
