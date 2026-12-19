@@ -84,26 +84,31 @@ export function generatedHeight(x: number, y: number): number {
 
 // ---- floors -------------------------------------------------------------------------------------------------
 
-export interface Underlay { rgb: number; textureId: number; hue: number; saturation: number; lightness: number; hueMultiplier: number; }
+/** `textureScale`: world size of one texture repeat in scene units (1 tile = 128); opcode 3 (rl.a = u16 << 2 client units, default 512 = 1 tile). */
+export interface Underlay { rgb: number; textureId: number; textureScale: number; hue: number; saturation: number; lightness: number; hueMultiplier: number; }
 export interface Overlay {
   rgb: number; textureId: number; secondaryRgb: number; hideUnderlay: boolean; name?: string;
   waterColor: number; waterOpacity: number; hsl: number; /** packed colour; -2 when the magenta "hidden" colour */ hidden: boolean;
+  /** qm opcode 9 (s = u16 << 2 client units, default 512 = 1 tile), in scene units (1 tile = 128) */
+  textureScale: number;
+  /** qm opcode 12 (m): the overlay blends into neighbouring tiles; opcode 11 (p, default 8): blend priority */
+  blend: boolean; priority: number;
 }
 
 export function decodeUnderlay(bytes: Uint8Array): Underlay {
-  const r = new SceneReader(bytes); let rgb = 0, textureId = -1;
+  const r = new SceneReader(bytes); let rgb = 0, textureId = -1, textureScale = 128;
   for (;;) {
     const op = r.u8(); if (!op) break;
     if (op === 1) rgb = r.medium(); else if (op === 2) { textureId = r.u16(); if (textureId === 0xffff) textureId = -1; }
-    else if (op === 3) r.u16(); else if (op === 4 || op === 5) { /* flags */ } else throw new Error(`underlay opcode ${op}`);
+    else if (op === 3) textureScale = r.u16(); else if (op === 4 || op === 5) { /* flags */ } else throw new Error(`underlay opcode ${op}`);
   }
   const h = splitRgb(rgb);
-  return { rgb, textureId, hue: h.hue, saturation: h.saturation, lightness: h.lightness, hueMultiplier: h.hueMultiplier };
+  return { rgb, textureId, textureScale, hue: h.hue, saturation: h.saturation, lightness: h.lightness, hueMultiplier: h.hueMultiplier };
 }
 
 export function decodeOverlay(bytes: Uint8Array): Overlay {
   const r = new SceneReader(bytes);
-  const o: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0x122b3d, waterOpacity: 16, hsl: 0, hidden: false };
+  const o: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0x122b3d, waterOpacity: 16, hsl: 0, hidden: false, textureScale: 128, blend: false, priority: 8 };
   for (;;) {
     const op = r.u8(); if (!op) break;
     if (op === 1) o.rgb = r.medium();
@@ -112,11 +117,14 @@ export function decodeOverlay(bytes: Uint8Array): Overlay {
     else if (op === 5) o.hideUnderlay = false;
     else if (op === 6) o.name = r.text();
     else if (op === 7) o.secondaryRgb = r.medium();
-    else if (op === 9 || op === 15) r.u16();
-    else if (op === 11 || op === 16) r.u8();
+    else if (op === 9) o.textureScale = r.u16(); // (u16 << 2) client units / 4
+    else if (op === 15) r.u16();
+    else if (op === 11) o.priority = r.u8();
+    else if (op === 16) r.u8();
     else if (op === 13) o.waterColor = r.medium();
     else if (op === 14) o.waterOpacity = r.u8();
-    else if (op === 8 || op === 10 || op === 12) { /* flags */ } else throw new Error(`overlay opcode ${op}`);
+    else if (op === 12) o.blend = true;
+    else if (op === 8 || op === 10) { /* flags */ } else throw new Error(`overlay opcode ${op}`);
   }
   o.hidden = o.rgb === 0xff00ff && o.textureId === -1;
   o.hsl = rgbToHsl(o.rgb);
@@ -136,6 +144,8 @@ export interface LocType {
   /** Opcode 19 interact type (fga.q): -1 = derived from model types and options, 0 = not clickable. */
   interactType: number;
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
+  /** fga.Gb: casts a ground shadow in the GL scenery-shadow pass (default true, opcode 88 clears it; see ufa/rca constructors). */
+  castsShadow: boolean;
 }
 
 /** Revision-623 loc decoder (`fga`): the opcode table of tsps `LocType.decodeOpcode623`. */
@@ -143,7 +153,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null] };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -190,7 +200,8 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 78) r.take(3);
     else if (op === 79) { r.take(5); r.take(r.u8() * 2); }
     else if (op === 81) { r.u8(); t.contourType = 2; }
-    else if (op === 82 || op === 88 || op === 91 || op === 89 || op === 97 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
+    else if (op === 88) t.castsShadow = false;
+    else if (op === 82 || op === 91 || op === 89 || op === 97 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
     else if (op === 93) { t.contourType = 3; r.u16(); }
     else if (op === 94) t.contourType = 4;
     else if (op === 95) { t.contourType = 5; r.i16(); }

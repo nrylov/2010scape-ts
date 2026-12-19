@@ -2,16 +2,20 @@
  * Static vertex buffer layout shared by the scene builder and the WebGL renderer.
  * One vertex is 36 bytes (9 words):
  *   w0..w2  float32 position, GL space relative to the batch origin (x east, y up, z south), 1 unit = 1/128 tile
- *   w3      int8 x3 normal (GL space, normalised to 127) + pad
+ *   w3      int8 x3 normal (GL space, normalised to 127) + int8 directional-light scale (127 = 1; 768 / model contrast)
  *   w4      unorm8 rgba: unlit base colour (a = face alpha)
- *   w5      unorm8 rgba: baked classic vertex-lit colour (a = tile occlusion 0..255, 255 = none)
+ *   w5      unorm8 rgba: baked classic vertex-lit colour (a = weight of the ground blend material, see FLAG_BLEND_SHIFT)
  *   w6..w7  float32 uv (texture space, tile-repeating)
- *   w8      u16 material id + 1 (0 = untextured) | u16 flags (bit 0: water)
+ *   w8      u16 material id + 1 (0 = untextured) | u16 flags (bit 0: water, 1: floor-normalised texture, 2: ground, 3..15: blend material + 1)
  */
 export const VERTEX_STRIDE = 36;
 export const FLAG_WATER = 1;
 /** textured underlay: the texture only supplies detail around its own mean colour, the blended tile colour supplies the hue */
 export const FLAG_FLOOR_NORM = 2;
+/** terrain (ground) vertex: receives the scenery-shadow map */
+export const FLAG_GROUND = 4;
+/** flags bits 3..15: second (blend) material id + 1 of a ground triangle; its per-vertex weight is the baked colour's alpha byte */
+export const FLAG_BLEND_SHIFT = 3;
 
 export class VertexWriter {
   private buffer = new ArrayBuffer(VERTEX_STRIDE * 4096);
@@ -30,12 +34,12 @@ export class VertexWriter {
   }
 
   /** `unlit`/`baked` are 0xRRGGBB; alpha 0..255; occlusion 0..255. Position is already in GL space. */
-  vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, alpha: number, occlusion: number, u: number, v: number, material: number, flags: number) {
+  vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, alpha: number, occlusion: number, u: number, v: number, material: number, flags: number, lightScale = 1) {
     if ((this.count + 1) * VERTEX_STRIDE > this.buffer.byteLength) this.grow();
     const w = this.count * 9;
     this.f32[w] = x; this.f32[w + 1] = y; this.f32[w + 2] = z;
     const b = (w + 3) * 4;
-    this.i8[b] = Math.round(nx * 127); this.i8[b + 1] = Math.round(ny * 127); this.i8[b + 2] = Math.round(nz * 127); this.i8[b + 3] = 0;
+    this.i8[b] = Math.round(nx * 127); this.i8[b + 1] = Math.round(ny * 127); this.i8[b + 2] = Math.round(nz * 127); this.i8[b + 3] = Math.round(Math.max(0, Math.min(1, lightScale)) * 127);
     const c = (w + 4) * 4;
     this.u8[c] = (unlit >> 16) & 255; this.u8[c + 1] = (unlit >> 8) & 255; this.u8[c + 2] = unlit & 255; this.u8[c + 3] = alpha;
     const d = (w + 5) * 4;
@@ -58,6 +62,8 @@ export interface SquareMesh {
   /** min/max y (GL, up) for culling */
   minY: number; maxY: number;
   diagnostics: string[];
+  /** scenery-shadow coverage of this square's shadow-casting locs (SHADOW_SIZE^2, 1 = covered), including a margin around the square */
+  shadow?: Uint8Array;
 }
 
 import { slice } from './sched.ts';

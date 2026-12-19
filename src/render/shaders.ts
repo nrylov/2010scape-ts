@@ -2,7 +2,7 @@
 export const WORLD_VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 a_pos;
-layout(location=1) in vec3 a_normal;
+layout(location=1) in vec4 a_normal; // xyz normal, w directional-light scale (768 / model contrast; 1 when unbound)
 layout(location=2) in vec4 a_unlit;
 layout(location=3) in vec4 a_baked;
 layout(location=4) in vec2 a_uv;
@@ -11,7 +11,11 @@ uniform mat4 u_viewProj;
 uniform vec3 u_origin;
 uniform vec3 u_eye;
 uniform float u_yaw;
+uniform vec3 u_forward;
 out vec3 v_normal;
+out float v_lightScale;
+out float v_depth;
+out vec2 v_local;
 out vec4 v_unlit;
 out vec4 v_baked;
 out vec2 v_uv;
@@ -31,6 +35,9 @@ void main() {
   v_mat = a_mat.x;
   v_flags = a_mat.y;
   v_dist = distance(world, u_eye);
+  v_depth = dot(world - u_eye, u_forward); // GL fog uses the eye-space depth
+  v_local = vec2(rp.x, -rp.z);
+  v_lightScale = a_normal.w;
   gl_Position = u_viewProj * vec4(world, 1.0);
 }`;
 
@@ -45,6 +52,9 @@ in float v_mat;
 in float v_flags;
 in float v_dist;
 in vec3 v_world;
+in float v_lightScale;
+in float v_depth;
+in vec2 v_local;
 uniform int u_mode;          // 0 safe: baked vertex light; 1 high: environment light per pixel
 uniform vec3 u_sunDir;       // GL space, towards the sun
 uniform vec3 u_sunColor;
@@ -57,35 +67,56 @@ uniform sampler2DArray u_tex;
 uniform sampler2D u_params;
 uniform int u_texEnabled;
 uniform int u_debug;
+uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
+uniform float u_shadowSize;   // texels per side, 0 = no shadows
 out vec4 o_color;
 void main() {
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
   vec3 rgb = base.rgb;
   float alpha = u_mode == 1 ? v_unlit.a : v_unlit.a;
-  float occ = u_mode == 1 ? v_baked.a : 1.0;
+  float occ = 1.0;
   vec3 n = normalize(v_normal);
-  bool water = v_flags > 0.5 && v_flags < 1.5;
-  if (v_mat > 0.5 && u_texEnabled == 1) {
-    vec2 uv = v_uv;
-    vec4 t = texture(u_tex, vec3(uv, v_mat - 1.0));
-    if (t.a < 0.5) discard;
-    vec3 tc = t.rgb;
-    if (v_flags > 1.5 && v_flags < 2.5) tc = clamp(tc / texelFetch(u_params, ivec2(int(v_mat) - 1, 0), 0).rgb, 0.0, 2.0);
-    rgb = clamp(rgb * tc, 0.0, 1.0);
+  int flags = int(v_flags + 0.5);
+  bool water = (flags & 1) != 0;
+  vec3 tc = vec3(1.0);
+  if (u_texEnabled == 1) {
+    if (v_mat > 0.5) {
+      vec4 t = texture(u_tex, vec3(v_uv, v_mat - 1.0));
+      if (t.a < 0.5) discard;
+      tc = t.rgb;
+      // safe preset only: the baked software colours already carry the floor hue, keep the texture's detail around its mean
+      if (u_mode == 0 && (flags & 2) != 0) tc = clamp(tc / texelFetch(u_params, ivec2(int(v_mat) - 1, 0), 0).rgb, 0.0, 2.0);
+    }
+    int blend = flags >> 3; // ground blend material (layer + 1), per-vertex weight in v_baked.a (ks/sm/ut multi-material triangles)
+    if (blend > 0 && v_baked.a > 0.002) {
+      vec4 t2 = texture(u_tex, vec3(v_uv, float(blend - 1)));
+      vec3 c2 = t2.rgb;
+      if (u_mode == 0) c2 = clamp(c2 / texelFetch(u_params, ivec2(blend - 1, 0), 0).rgb, 0.0, 2.0);
+      tc = mix(tc, c2, v_baked.a * t2.a);
+    }
   }
+  if (u_mode == 0) rgb = clamp(rgb * tc, 0.0, 1.0);
   if (u_mode == 1) {
+    // kga fixed-function light: ambient = sun colour * ambient (light model), light 0 = sun colour * sun along L, light 1 = sun colour
+    // * -back along -L (kga.k/kga.n/kga.VA); GL_COLOR_MATERIAL ambient+diffuse = vertex colour, clamped, then GL_MODULATE texture
     float nl = dot(n, u_sunDir);
-    float light = u_ambient + u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0);
-    rgb = clamp(rgb * u_sunColor * light * occ, 0.0, 1.0);
+    float light = u_ambient + v_lightScale * (u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0));
+    rgb = clamp(rgb * u_sunColor * light * occ, 0.0, 1.0) * tc;
+    if ((flags & 4) != 0 && u_shadowSize > 0.0) {
+      // sm.a/cu.a: shadow pass = black with the shadow texture's alpha, blended over the ground
+      float a = texture(u_shadow, (v_local / 8.0 + 1.0) / u_shadowSize).r;
+      rgb *= 1.0 - a;
+    }
     if (water) {
       float w = sin(v_world.x * 0.021 + u_time * 1.3) * sin(v_world.z * 0.017 - u_time * 1.1);
       vec3 vdir = normalize(v_world - vec3(0.0));
       rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);
       alpha = 0.82;
     }
-    float f = clamp((v_dist - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
+    float f = clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
     rgb = mix(rgb, u_fogColor, f);
   }
+  if (u_debug == 3) { o_color = vec4(texture(u_shadow, (v_local / 8.0 + 1.0) / max(u_shadowSize, 1.0)).r * 3.0, float(flags) / 8.0, u_shadowSize / 2048.0, 1.0); return; }
   if (u_debug == 2) { o_color = vec4(mod(v_mat, 256.0) / 255.0, floor(v_mat / 256.0) / 255.0, v_flags / 255.0, 1.0); return; }
   if (u_pass == 0 && alpha < 0.999) discard;
   if (u_pass == 1 && alpha >= 0.999 && !water) discard;

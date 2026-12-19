@@ -75,7 +75,7 @@ export class TextureAtlas implements TextureLoader {
   generationMs = 0;
   readonly faceTint = true;
 
-  constructor(readonly gl: WebGL2RenderingContext, readonly cache: SceneCache, readonly materials?: MaterialTable) {
+  constructor(readonly gl: WebGL2RenderingContext, readonly cache: SceneCache, public materials?: MaterialTable) {
     const t = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(SIZE) + 1, gl.RGBA8, SIZE, SIZE, LAYERS);
@@ -141,7 +141,7 @@ export class TextureAtlas implements TextureLoader {
     const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
     // bitmap instead of a Set: this scans every vertex of a square (hundreds of thousands)
     const seen = new Uint8Array(65536), wanted: number[] = [];
-    for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } }
+    for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } const b = u16[i + 1] >> 3; if (b && !seen[b]) { seen[b] = 1; wanted.push(b - 1); } }
     const run = async () => {
       const gl = this.gl;
       let uploaded = false;
@@ -179,6 +179,9 @@ export class TextureAtlas implements TextureLoader {
   /** Rewrites material ids (+1) to atlas layers (+1); materials without a layer become 0 (untextured). */
   remap(data: Uint8Array) {
     const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
-    for (let i = 16; i < u16.length; i += 18) if (u16[i]) { const layer = this.layerOf.get(u16[i] - 1); u16[i] = layer === undefined ? 0 : layer + 1; }
+    for (let i = 16; i < u16.length; i += 18) {
+      if (u16[i]) { const layer = this.layerOf.get(u16[i] - 1); u16[i] = layer === undefined ? 0 : layer + 1; }
+      const b = u16[i + 1] >> 3; if (b) { const layer = this.layerOf.get(b - 1); u16[i + 1] = (u16[i + 1] & 7) | ((layer === undefined ? 0 : layer + 1) << 3); }
+    }
   }
 }

@@ -14,8 +14,8 @@ import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUn
 import { decodeModel, type DecodedModel } from './model.ts';
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
-import { FLAG_FLOOR_NORM, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
-import type { MaterialTable } from './materials.ts';
+import { FLAG_BLEND_SHIFT, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
+import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
   table(archive: number): Promise<ReferenceTable>;
@@ -24,8 +24,41 @@ export interface SceneCache {
 
 const TILE = 128;
 const BLEND = 5;
-/** palette gamma for the unlit colour that the environment-light path multiplies by (the baked/safe path keeps the client's 0.8) */
-export const UNLIT_BRIGHTNESS = 1.0;
+/**
+ * Gamma of the GL toolkit's HSL palette `aj.n` (623-clean-cfr am.a(1333): pow(channel, 0.7 + random(-0.015, 0.015))), which every GL
+ * vertex colour is read from (models ji.a, terrain sm.BA). The baked/safe path keeps the software palette at 0.8.
+ */
+export const UNLIT_BRIGHTNESS = 0.7;
+/** sm.BA: GL terrain vertex lightness factor n24 = 74 - blurred loc occlusion (palette lightness * n24 >> 7). */
+export const GL_TERRAIN_LIGHT = 74;
+/** fga.a(int,int,int,r,int): loc models are created with ambient (hc) 64 + opcode 29 and contrast (rb) 850 + 5 * opcode 39. */
+export const GL_CONTRAST_BASE = 850;
+/** ki.a(boolean): shadow texel alpha 68 when covered, else 17 per covered 4-neighbour. cu: 32 client units (8 scene units) per texel. */
+export const SHADOW_TEXELS_PER_TILE = 16;
+const SHADOW_MARGIN_TILES = 8;
+export const SHADOW_SIZE = (64 + 2 * SHADOW_MARGIN_TILES) * SHADOW_TEXELS_PER_TILE;
+
+/**
+ * GL vertex colour of a face (ji.a(short,int,int,byte,byte) for models, ut.a(int,int,boolean,float,int) for floors): palette colour of
+ * the HSL with lightness * light >> 7 (clamped 2..126), then for textured faces the material's blanch (mix towards the grey 2 * light by
+ * blanch/256, unsigned byte) and brightness (x (256 + brightness) / 256, unsigned byte). Floors skip blanch for shader-4 water.
+ */
+export function glFaceColour(hsl: number, light: number, material: number, materials?: MaterialTable, floor = false): number {
+  let l = ((hsl & 127) * light) >> 7; l = l < 2 ? 2 : l > 126 ? 126 : l;
+  const c = hslPalette(UNLIT_BRIGHTNESS)[((hsl & 0xff80) + l) & 0xffff];
+  const m = material >= 0 ? materials?.get(material) : undefined;
+  return m ? applyMaterialTint(c, light, m, floor) : c;
+}
+export function applyMaterialTint(c: number, light: number, m: Material, floor = false): number {
+  const blanch = m.blanch & 255;
+  if (blanch && !(floor && m.shaderId === 4)) {
+    const g = light < 0 ? 0 : light > 127 ? 255 : 2 * light, k = 256 - blanch;
+    c = (((((c >> 16) & 255) * k + g * blanch) >> 8) << 16) | (((((c >> 8) & 255) * k + g * blanch) >> 8) << 8) | (((c & 255) * k + g * blanch) >> 8);
+  }
+  const bright = m.brightness & 255;
+  if (bright) { const k = bright + 256, ch = (v: number) => Math.min(65535, v * k) >> 8; c = (ch((c >> 16) & 255) << 16) | (ch((c >> 8) & 255) << 8) | ch(c & 255); }
+  return c;
+}
 
 // Tile shape tables (tsps SceneTileModel): vertex lists and (isOverlay, a, b, c) faces per shape.
 const SHAPE_VERTICES = [
@@ -58,6 +91,8 @@ export interface LocMesh {
   material: Int16Array; // per face
   u: Float32Array; v: Float32Array; // 3 per face
   faces: number; radius: number;
+  /** directional-light scale 768 / contrast of the model (ji CPU lighting f7/f8), <= 1 */
+  lightScale: number;
   /** vertex index (into the source model) of each face corner, for re-posing animated models */
   corner: Int32Array;
 }
@@ -79,6 +114,10 @@ export class SceneData {
   /** Drawn loc meshes per built map square (key `sx << 8 | sy`) for model-accurate picking (src/pick). */
   readonly pickLocs = new Map<number, import('../pick/types.ts').PickLocRaw[]>();
   readonly diagnostics: string[] = [];
+  /** build the scenery-shadow coverage map per square (GL "scenery shadows"; the renderer enables it for the high preset) */
+  shadows = true;
+  /** sun direction used for the shadow projection (RS axes, the region lighting record's direction; default gba (-50,-60,-50) << 2) */
+  shadowLight: [number, number, number] = [-200, -240, -200];
 
   constructor(readonly cache: SceneCache, readonly options: RegionOptions = {}) {}
 
@@ -266,10 +305,10 @@ export class SceneData {
 
     // --- terrain
     const originX = ox * TILE, originZ = oy * TILE;
-    const emit = (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number) => {
+    const emit = (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number, lightScale = 1) => {
       const gy = -y;
       if (gy < mesh.minY) mesh.minY = gy; if (gy > mesh.maxY) mesh.maxY = gy;
-      w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags);
+      w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags, lightScale);
     };
 
     // blended underlay colours for tiles ox-1..ox+65
@@ -321,11 +360,23 @@ export class SceneData {
       await slice();
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
+
     this.pickLocs.set((sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
 
+    // --- scenery shadows (GL toolkit only; plane 0 ground, ks.a: flag 0x10 for plane 0): silhouettes of shadow-casting locs
+    let shadow: Uint8Array | undefined;
+    if (plane === 0 && this.shadows) {
+      shadow = new Uint8Array(SHADOW_SIZE * SHADOW_SIZE);
+      const [dx, dy, dz] = this.shadowLight;
+      const fh = Math.trunc(dx * 256 / dy), zg = Math.trunc(dz * 256 / dy); // kga.VA: fh/Zg
+      for (const d of draw) {
+        await slice();
+        if (d.mesh && d.q.type.castsShadow) time('mesh.shadow', () => rasterLocShadow(shadow!, d.mesh!, d.px - (ox - SHADOW_MARGIN_TILES) * TILE, d.pz - (oy - SHADOW_MARGIN_TILES) * TILE, fh, zg));
+      }
+    }
     const o = opaque.finish(), a = alpha.finish();
     const data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);
-    return { sx, sy, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20) };
+    return { sx, sy, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow };
   }
 
   private visibleOnPlane(p: Placement, plane: number): boolean {
@@ -344,7 +395,7 @@ export class SceneData {
     const sun = [tileLight(tp, x, y), tileLight(tp, x + 1, y), tileLight(tp, x + 1, y + 1), tileLight(tp, x, y + 1)];
     const occ = [occFor(x, y), occFor(x + 1, y), occFor(x + 1, y + 1), occFor(x, y + 1)];
     const light = sun.map((s, i) => s - occ[i]);
-    const occRatio = sun.map((s, i) => Math.max(0.15, Math.min(1, (s - occ[i]) / Math.max(s, 1))));
+    const glLight = occ.map(o => GL_TERRAIN_LIGHT - o); // sm.BA n24: occlusion darkens the GL vertex colour itself
 
     let uSW = -1, uSE = -1, uNE = -1, uNW = -1;
     if (underlayId >= 0) {
@@ -367,12 +418,12 @@ export class SceneData {
     }
     const ulit = (c: number, l: number) => adjustUnderlayLight(c, l);
     // per-corner colours (baked and unlit) for underlay and overlay
-    const uBaked = corners.map((c, i) => ulit(c, light[i])), uUnlit = corners.map(c => ulit(c, 128));
-    const oBaked = light.map(l => adjustOverlayLight(overlayHsl, l)), oUnlit = light.map(() => adjustOverlayLight(overlayHsl, 128));
+    const uBaked = corners.map((c, i) => ulit(c, light[i])), uUnlit = corners.map((c, i) => ulit(c, glLight[i]));
+    const oBaked = light.map(l => adjustOverlayLight(overlayHsl, l)), oUnlit = glLight.map(l => adjustOverlayLight(overlayHsl, l));
 
     const tx = x * TILE, tz = y * TILE;
     const verts = SHAPE_VERTICES[shape];
-    const vx: number[] = [], vy: number[] = [], vz: number[] = [], vub: number[] = [], vuu: number[] = [], vob: number[] = [], vou: number[] = [], vocc: number[] = [], vn: number[][] = [];
+    const vgl: number[] = [], vx: number[] = [], vy: number[] = [], vz: number[] = [], vub: number[] = [], vuu: number[] = [], vob: number[] = [], vou: number[] = [], vocc: number[] = [], vn: number[][] = [];
     const cornerNormal = (xx: number, yy: number) => { // true up-normal in RS coords, from central heights
       const hx = this.height(tp, xx + 1, yy) - this.height(tp, xx - 1, yy), hz = this.height(tp, xx, yy + 1) - this.height(tp, xx, yy - 1);
       const l = Math.hypot(hx, 256, hz); return [hx / l, -256 / l, hz / l];
@@ -383,33 +434,59 @@ export class SceneData {
       if ((vi & 1) === 0 && vi <= 8) vi = ((vi - rotation - rotation - 1) & 7) + 1;
       if (vi > 8 && vi <= 12) vi = ((vi - 9 - rotation) & 3) + 9;
       if (vi > 12 && vi <= 16) vi = ((vi - 13 - rotation) & 3) + 13;
-      let X = 0, Z = 0, Y = 0, ub = 0, uu = 0, ob = 0, ou = 0, oc = 1, n = cn[0];
+      let X = 0, Z = 0, Y = 0, ub = 0, uu = 0, ob = 0, ou = 0, oc = 1, gl = glLight[0], n = cn[0];
       const mixU = (a: number, b: number, arr: number[]) => mixHsl(arr[a], arr[b]);
       const mixO = (a: number, b: number, arr: number[]) => (arr[a] === INVALID_HSL || arr[b] === INVALID_HSL ? INVALID_HSL : (arr[a] + arr[b]) >> 1);
       const avgN = (a: number, b: number) => { const l = Math.hypot(cn[a][0] + cn[b][0], cn[a][1] + cn[b][1], cn[a][2] + cn[b][2]) || 1; return [(cn[a][0] + cn[b][0]) / l, (cn[a][1] + cn[b][1]) / l, (cn[a][2] + cn[b][2]) / l]; };
-      const mo = (a: number, b: number) => (occRatio[a] + occRatio[b]) / 2;
+      const mo = (a: number, b: number) => { gl = (glLight[a] + glLight[b]) >> 1; return 1; };
       switch (vi) {
-        case 1: X = tx; Z = tz; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = occRatio[0]; n = cn[0]; break;
+        case 1: X = tx; Z = tz; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = 1; gl = glLight[0]; n = cn[0]; break;
         case 2: X = tx + 64; Z = tz; Y = (hSE + hSW) >> 1; ub = mixU(1, 0, uBaked); uu = mixU(1, 0, uUnlit); ob = mixO(1, 0, oBaked); ou = mixO(1, 0, oUnlit); oc = mo(0, 1); n = avgN(0, 1); break;
-        case 3: X = tx + 128; Z = tz; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = occRatio[1]; n = cn[1]; break;
+        case 3: X = tx + 128; Z = tz; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = 1; gl = glLight[1]; n = cn[1]; break;
         case 4: X = tx + 128; Z = tz + 64; Y = (hNE + hSE) >> 1; ub = mixU(1, 2, uBaked); uu = mixU(1, 2, uUnlit); ob = mixO(1, 2, oBaked); ou = mixO(1, 2, oUnlit); oc = mo(1, 2); n = avgN(1, 2); break;
-        case 5: X = tx + 128; Z = tz + 128; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = occRatio[2]; n = cn[2]; break;
+        case 5: X = tx + 128; Z = tz + 128; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = 1; gl = glLight[2]; n = cn[2]; break;
         case 6: X = tx + 64; Z = tz + 128; Y = (hNE + hNW) >> 1; ub = mixU(3, 2, uBaked); uu = mixU(3, 2, uUnlit); ob = mixO(3, 2, oBaked); ou = mixO(3, 2, oUnlit); oc = mo(2, 3); n = avgN(2, 3); break;
-        case 7: X = tx; Z = tz + 128; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = occRatio[3]; n = cn[3]; break;
+        case 7: X = tx; Z = tz + 128; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = 1; gl = glLight[3]; n = cn[3]; break;
         case 8: X = tx; Z = tz + 64; Y = (hNW + hSW) >> 1; ub = mixU(3, 0, uBaked); uu = mixU(3, 0, uUnlit); ob = mixO(3, 0, oBaked); ou = mixO(3, 0, oUnlit); oc = mo(0, 3); n = avgN(0, 3); break;
         case 9: X = tx + 64; Z = tz + 32; Y = (hSE + hSW) >> 1; ub = mixU(1, 0, uBaked); uu = mixU(1, 0, uUnlit); ob = mixO(1, 0, oBaked); ou = mixO(1, 0, oUnlit); oc = mo(0, 1); n = avgN(0, 1); break;
         case 10: X = tx + 96; Z = tz + 64; Y = (hNE + hSE) >> 1; ub = mixU(1, 2, uBaked); uu = mixU(1, 2, uUnlit); ob = mixO(1, 2, oBaked); ou = mixO(1, 2, oUnlit); oc = mo(1, 2); n = avgN(1, 2); break;
         case 11: X = tx + 64; Z = tz + 96; Y = (hNE + hNW) >> 1; ub = mixU(3, 2, uBaked); uu = mixU(3, 2, uUnlit); ob = mixO(3, 2, oBaked); ou = mixO(3, 2, oUnlit); oc = mo(2, 3); n = avgN(2, 3); break;
         case 12: X = tx + 32; Z = tz + 64; Y = (hNW + hSW) >> 1; ub = mixU(3, 0, uBaked); uu = mixU(3, 0, uUnlit); ob = mixO(3, 0, oBaked); ou = mixO(3, 0, oUnlit); oc = mo(0, 3); n = avgN(0, 3); break;
-        case 13: X = tx + 32; Z = tz + 32; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = occRatio[0]; n = cn[0]; break;
-        case 14: X = tx + 96; Z = tz + 32; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = occRatio[1]; n = cn[1]; break;
-        case 15: X = tx + 96; Z = tz + 96; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = occRatio[2]; n = cn[2]; break;
-        default: X = tx + 32; Z = tz + 96; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = occRatio[3]; n = cn[3]; break;
+        case 13: X = tx + 32; Z = tz + 32; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = 1; gl = glLight[0]; n = cn[0]; break;
+        case 14: X = tx + 96; Z = tz + 32; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = 1; gl = glLight[1]; n = cn[1]; break;
+        case 15: X = tx + 96; Z = tz + 96; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = 1; gl = glLight[2]; n = cn[2]; break;
+        default: X = tx + 32; Z = tz + 96; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = 1; gl = glLight[3]; n = cn[3]; break;
       }
-      vx.push(X); vy.push(Y); vz.push(Z); vub.push(ub); vuu.push(uu); vob.push(ob); vou.push(ou); vocc.push(oc); vn.push(n);
+      vx.push(X); vy.push(Y); vz.push(Z); vub.push(ub); vuu.push(uu); vob.push(ob); vou.push(ou); vocc.push(oc); vgl.push(gl); vn.push(n);
     }
     const faces = SHAPE_FACES[shape];
     const toRgb = (hsl: number, p = pal) => (hsl === INVALID_HSL || hsl < 0 ? 0 : p[hsl & 0xffff]);
+    // GL floor colour: palette at the occlusion-darkened lightness, then the material's blanch/brightness (ut.a)
+    const glRgb = (hsl: number, l: number, m: number) => { if (hsl === INVALID_HSL || hsl < 0) return 0; const c = palUnlit[hsl & 0xffff], mt = m >= 0 ? materials?.get(m) : undefined; return mt ? applyMaterialTint(c, l, mt, true) : c; };
+    const uScale = underlayId >= 0 ? underlays.get(underlayId)?.textureScale ?? 128 : 128, oScale = overlay?.textureScale ?? 128;
+    // ks (HD tile path): an underlay vertex takes the texture of the underlay tile whose south-west corner is nearest to it (rl3..rl6:
+    // this tile, north, north-east, east; missing -> this tile's), so triangles between tiles of different underlay textures carry
+    // several materials; sm.BA/ut then draw the triangle in the lowest material opaque and the others blended with vertex alpha 1 at
+    // their own vertices. Here a triangle keeps two of them: base (lowest id) + one blend layer with a per-vertex weight.
+    const cornerTex = (i: number) => {
+      const fx = vx[i] - tx, fz = vz[i] - tz, u = this.field('underlays', tp, x + (fx >= 64 ? 1 : 0), y + (fz >= 64 ? 1 : 0)) - 1;
+      return u >= 0 ? underlays.get(u)?.textureId ?? -1 : underlayTex;
+    };
+    // ks (HD tile path, tba/lh/of/eaa corner tables): an underlay vertex on the edge or corner of a tile whose overlay blends (qm opcode
+    // 12) and covers that point takes the overlay's colour, texture and scale (highest opcode-11 priority wins), so the overlay fades
+    // into the neighbouring ground across the triangle (colour interpolation + material blending).
+    const blendAt = (i: number): Overlay | undefined => {
+      const fx = vx[i] - tx, fz = vz[i] - tz;
+      if (fx !== 0 && fx !== 64 && fx !== 128 || fz !== 0 && fz !== 64 && fz !== 128 || (fx === 64 && fz === 64)) return undefined;
+      let best: Overlay | undefined;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const lx = fx - dx * 128, lz = fz - dy * 128; if (lx < 0 || lx > 128 || lz < 0 || lz > 128) continue;
+        const oid = this.field('overlays', tp, x + dx, y + dy) - 1; if (oid < 0) continue;
+        const o = overlays.get(oid); if (!o || !o.blend || o.hidden || (best && best.priority >= o.priority)) continue;
+        if (overlayCovers(this.field('shapes', tp, x + dx, y + dy) + 1, this.field('rotations', tp, x + dx, y + dy), lx / 128, lz / 128)) best = o;
+      }
+      return best;
+    };
     for (let f = 0; f < faces.length; f += 4) {
       const isOverlay = faces[f] === 1;
       let a = faces[f + 1], b = faces[f + 2], c = faces[f + 3];
@@ -418,11 +495,21 @@ export class SceneData {
       const hb = idx.map(i => (isOverlay ? vob[i] : vub[i])), hu = idx.map(i => (isOverlay ? vou[i] : vuu[i]));
       if (hb[0] === INVALID_HSL && !(isOverlay && mat)) continue; // hidden overlay (or missing underlay) face
       const w = overlay && isOverlay && overlay.waterOpacity >= 0 && (flags & FLAG_WATER) ? alpha : opaque;
+      let baseMat = isOverlay ? mat : underlayTex + 1, blendMat = 0;
+      const vm = isOverlay ? [mat, mat, mat] : idx.map(i => cornerTex(i) + 1);
+      const bo = isOverlay ? [undefined, undefined, undefined] : idx.map(blendAt);
+      if (!isOverlay) {
+        const ob = bo.find(o => o && o.textureId >= 0);
+        if (ob) { const rest = vm.filter((_, k) => !bo[k]); baseMat = rest.length ? Math.min(...rest) : ob.textureId + 1; blendMat = ob.textureId + 1; for (let k = 0; k < 3; k++) if (bo[k]) vm[k] = blendMat; if (blendMat === baseMat) blendMat = 0; }
+        else { baseMat = Math.min(vm[0], vm[1], vm[2]); const hi = Math.max(vm[0], vm[1], vm[2]); if (hi !== baseMat) blendMat = hi; }
+      }
+      const sc = isOverlay ? oScale : baseMat ? underlays.get(underlayId)?.textureScale ?? uScale : uScale;
       for (let k = 0; k < 3; k++) {
-        const i = idx[k], n = vn[i];
-        const baked = toRgb(hb[k]), unlit = toRgb(hu[k], palUnlit);
-        const faceMat = isOverlay ? mat : underlayTex + 1;
-        emit(w, vx[i], vy[i], vz[i], n[0], n[1], n[2], unlit, baked, 255, Math.round(vocc[i] * 255), (vx[i] - tx) / TILE, (vz[i] - tz) / TILE, faceMat, isOverlay ? flags : faceMat ? FLAG_FLOOR_NORM : 0);
+        const i = idx[k], n = vn[i], o = bo[k];
+        const baked = toRgb(hb[k]), unlit = o ? glRgb(adjustOverlayLight(o.hsl, vgl[i]), vgl[i], o.textureId) : glRgb(hu[k], vgl[i], baseMat - 1);
+        // ut: floor texture matrix scale 1 / (texture scale), texture coordinates are world x/z (rl opcode 3, qm opcode 9; default 1 tile)
+        const weight = blendMat && vm[k] === blendMat ? 255 : 0;
+        emit(w, vx[i], vy[i], vz[i], n[0], n[1], n[2], unlit, baked, 255, weight, vx[i] / sc, vz[i] / sc, baseMat, (isOverlay ? flags : baseMat || blendMat ? FLAG_FLOOR_NORM : 0) | FLAG_GROUND | (blendMat << FLAG_BLEND_SHIFT));
       }
     }
   }
@@ -501,7 +588,7 @@ export class SceneData {
       rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
     }
 
-    return litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + 768, [-50, -10, -50]);
+    return litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + GL_CONTRAST_BASE, [-50, -10, -50], this.options.materials);
   }
 
   private emitLoc(m: LocMesh, px: number, py: number, pz: number, contour: boolean, hp: number, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
@@ -511,7 +598,7 @@ export class SceneData {
         const i = f * 3 + k;
         let y = py + m.y[i];
         if (contour) y += this.groundHeight(px + m.x[i], pz + m.z[i]) - py;
-        emit(w, px + m.x[i], y, pz + m.z[i], m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], 0);
+        emit(w, px + m.x[i], y, pz + m.z[i], m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], 0, m.lightScale);
       }
     }
     void hp;
@@ -519,12 +606,39 @@ export class SceneData {
 }
 
 
+/**
+ * ji.S + ji.a(tm, boolean) + tm.a: a model's shadow sprite is the binary coverage of its faces with transparency <= 128 that face
+ * the projection, every vertex projected along the sun onto the ground plane (x - y * fh >> 8, z - y * Zg >> 8, model-local y) and
+ * quantised to 32 client units (8 scene units); cu/he.a add the sprites into the ground's shadow map. `ox`/`oz` = loc origin in
+ * shadow-map space (scene units).
+ */
+export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: number, fh: number, zg: number) {
+  const T = 128 / SHADOW_TEXELS_PER_TILE, N = SHADOW_SIZE;
+  const px = [0, 0, 0], pz = [0, 0, 0];
+  for (let f = 0; f < m.faces; f++) {
+    if (m.alpha[f] < 127) continue;
+    for (let k = 0; k < 3; k++) { const i = f * 3 + k, y = m.y[i]; px[k] = (ox + m.x[i] - y * fh / 256) / T; pz[k] = (oz + m.z[i] - y * zg / 256) / T; }
+    // the original keeps faces with (xa - xb) * (zb - zc) - (xc - xb) * (zb - za) > 0
+    const area = (px[0] - px[1]) * (pz[1] - pz[2]) - (px[2] - px[1]) * (pz[1] - pz[0]);
+    if (!(area > 0)) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(px[0], px[1], px[2]))), x1 = Math.min(N - 1, Math.ceil(Math.max(px[0], px[1], px[2])));
+    const z0 = Math.max(0, Math.floor(Math.min(pz[0], pz[1], pz[2]))), z1 = Math.min(N - 1, Math.ceil(Math.max(pz[0], pz[1], pz[2])));
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const cx = x + 0.5, cz = z + 0.5;
+      const e0 = (px[1] - px[0]) * (cz - pz[0]) - (pz[1] - pz[0]) * (cx - px[0]);
+      const e1 = (px[2] - px[1]) * (cz - pz[1]) - (pz[2] - pz[1]) * (cx - px[1]);
+      const e2 = (px[0] - px[2]) * (cz - pz[2]) - (pz[0] - pz[2]) * (cx - px[2]);
+      if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) map[z * N + x] = 1;
+    }
+  }
+}
+
 export interface LitInput {
   x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number>; a: Int32Array; b: Int32Array; c: Int32Array;
   colors: Uint16Array; alphas: Uint8Array; tex: Int16Array; texCoord: Int8Array; render: Int8Array; texP: ArrayLike<number>; texM: ArrayLike<number>; texN: ArrayLike<number>;
 }
 /** Classic model lighting (normalised face normals summed per vertex, ambient + contrast, light vector L) and texture coordinates. */
-export function litMesh(m: LitInput, ambient: number, contrast: number, L: number[]): LocMesh {
+export function litMesh(m: LitInput, ambient: number, contrast: number, L: number[], materials?: MaterialTable): LocMesh {
   const { x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN } = m;
   const nv = x.length, nf = a.length;
   // classic vertex normals (normalised faces summed per vertex index) and lighting
@@ -541,7 +655,7 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
     if (!(render[i] & 1)) for (const v of [A, B, C]) { nxs[v] += nx; nys[v] += ny; nzs[v] += nz; cnt[v]++; }
   }
   const lightIntensity = (Math.trunc(Math.sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2])) * contrast) >> 8;
-  const pal = hslPalette(0.8), palUnlit = hslPalette(UNLIT_BRIGHTNESS);
+  const pal = hslPalette(0.8);
 
   const outFaces: number[] = [];
   for (let i = 0; i < nf; i++) {
@@ -554,7 +668,7 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
     x: new Float32Array(nOut * 3), y: new Float32Array(nOut * 3), z: new Float32Array(nOut * 3),
     nx: new Float32Array(nOut * 3), ny: new Float32Array(nOut * 3), nz: new Float32Array(nOut * 3),
     unlit: new Int32Array(nOut * 3), baked: new Int32Array(nOut * 3), alpha: new Uint8Array(nOut), material: new Int16Array(nOut),
-    u: new Float32Array(nOut * 3), v: new Float32Array(nOut * 3), faces: nOut, radius: 0, corner: new Int32Array(nOut * 3),
+    u: new Float32Array(nOut * 3), v: new Float32Array(nOut * 3), faces: nOut, radius: 0, corner: new Int32Array(nOut * 3), lightScale: Math.min(1, 768 / Math.max(1, contrast)),
   };
   let r2 = 0;
   for (let i = 0; i < nv; i++) r2 = Math.max(r2, x[i] * x[i] + z[i] * z[i]);
@@ -582,7 +696,7 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
       const hsl = colors[fi];
       const lit = ((hsl & 127) * light) >> 7, lc = lit < 2 ? 2 : lit > 126 ? 126 : lit;
       mesh.baked[w] = pal[((hsl & 0xff80) + lc) & 0xffff];
-      mesh.unlit[w] = palUnlit[hsl];
+      mesh.unlit[w] = glFaceColour(hsl, ambient, mat, materials);
     }
     // texture coordinates
     if (mat >= 0) {
@@ -604,6 +718,13 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
   });
   return mesh;
 
+}
+
+/** Whether the overlay part of tile shape (1-based, as emitTile) / rotation has a vertex at tile-local (u, v) (np.z of the original). */
+function overlayCovers(shape: number, rotation: number, u: number, v: number): boolean {
+  if (shape <= 1) return true;
+  for (const t of tileShapeTriangles(shape, rotation)) if (t.overlay) for (const p of t.pts) if (Math.abs(p[0] - u) < 1e-6 && Math.abs(p[1] - v) < 1e-6) return true;
+  return false;
 }
 
 /** Tile-local (0..1, y north) triangles of a tile model shape after rotation: `overlay` selects the overlay colour. */
