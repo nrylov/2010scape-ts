@@ -403,3 +403,10 @@ unhandled opcodes cannot be counted from this repo.
   1400-1430 minus 1413, 6001-6039 minus 6026, 6101-6145, 6906-6912, 7001-7006).
 - Table 1 STUB yes: 89 rows. Partial (6001-6039): 1 row, not counted as yes.
 - Table 2: 2 unverified opcodes (1465, 1472).
+
+## W06 update
+
+Superseded by the generated audit `docs/coverage/cs2-missing.md` (`bun tools/audit-cs2.ts`, needs the scratch
+server on 59310). 573 distinct opcodes are used by the cache; 0 have no handler. 109 are "seam-only": exact stack
+effect from `ot.java` in `src/ui/clientCommands.ts`, counted in `ClientCommands.unsupported` until a subsystem
+supplies the state through `ClientHost` (friends/ignore: W13, camera/world list: W11, audio: audio worker, world map: W18).

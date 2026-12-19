@@ -10,6 +10,7 @@ import type { ScriptCache } from "./script";
 import type { ScriptStacks } from "./vm";
 import type { NativeInterfaces } from "./runtime";
 import { ChatHistory } from "./chat";
+import { ClientCommands } from "./clientCommands";
 
 interface ParamTypeDef { isString: boolean; defaultInt: number; defaultString: string }
 
@@ -34,6 +35,8 @@ export class HostCommands {
     private readonly params = new Map<number, Promise<ParamTypeDef>>();
     private readonly structs = new Map<number, Promise<Map<number, number | string>>>();
     private readonly items = new Map<number, Promise<Map<number, number | string>>>();
+    /** Client-state commands (preferences, audio, packing, host seams); see clientCommands.ts. */
+    readonly client = new ClientCommands();
     /** Times each STUB opcode ran, for the audit doc. */
     readonly stubbed = new Map<number, number>();
 
@@ -107,19 +110,29 @@ export class HostCommands {
         return v;
     }
 
+    private readonly npcs = new Map<number, Promise<Map<number, number | string>>>();
+    /** npc_param source: archive 18, group id >>> 7, file id & 127 (same layout as src/menu/defs.ts). */
+    private npcParams(id: number): Promise<Map<number, number | string>> {
+        let v = this.npcs.get(id);
+        if (!v) {
+            v = (async () => {
+                const bytes = (await this.cache.files(18, id >>> 7)).get(id & 127);
+                if (!bytes) return new Map<number, number | string>();
+                const { decodeNpcType } = await import("../game/definitions");
+                return new Map(decodeNpcType(id, bytes).params);
+            })();
+            this.npcs.set(id, v);
+        }
+        return v;
+    }
+
     private stub(op: number) { this.stubbed.set(op, (this.stubbed.get(op) ?? 0) + 1); }
 
     async execute(opcode: number, secondary: boolean, s: ScriptStacks): Promise<boolean> {
         const pi = () => s.popInt(), ps = () => s.popString() ?? "";
         const I = (v: number) => s.pushInt(v), S = (v: string) => s.pushString(v);
         switch (opcode) {
-            // ---- audio: play requests (3200-3209) and the original volume preferences ----
-            case 3200: case 3201: case 3202: case 3203: case 3204: case 3205: case 3206: case 3207: case 3208: case 3209: {
-                const n = Audio623.scriptArgCount(opcode)!;
-                const args: number[] = new Array(n);
-                for (let i = n - 1; i >= 0; i--) args[i] = pi();
-                return audio623.runScriptCommand(opcode, args);
-            }
+            // ---- audio play requests 3200-3209 are in clientCommands.ts; volume preferences below ----
             case 6018: audio623.setEffectsVolume(pi()); return true;
             case 6019: audio623.setMusicVolume(pi()); return true;
             case 6020: audio623.setAreaVolume(pi()); return true;
@@ -130,10 +143,6 @@ export class HostCommands {
             case 6142: I(audio623.getVoiceVolume()); return true;
             // ---- chat box commands ----
             case 3100: { const t = ps(); this.chat.add(0, t); this.runtime().markChat(); this.onGameMessage?.(t); return true; } // add game message
-            case 3103: this.stub(opcode); return true;                  // close interfaces request
-            case 3107: pi(); ps(); this.stub(opcode); return true;      // send command/chat text
-            case 3605: case 3607: case 3619: ps(); this.stub(opcode); return true; // friend/ignore add/remove/rank
-            case 3620: this.stub(opcode); return true;
             // ---- queries whose backing client state is not modelled yet (defaults noted) ----
             case 3317: I(0); return true;                               // system-update countdown
             case 3323: I(0); return true;
@@ -181,6 +190,13 @@ export class HostCommands {
                 else I(typeof v === "number" ? v : def.defaultInt);
                 return true;
             }
+            case 4300: { // ot.java 4300: jda.A (npc types).a(npc).param(param, default); string params via the string variant
+                const param = pi(), npc = pi();
+                const def = await this.paramType(param), v = (await this.npcParams(npc)).get(param);
+                if (def.isString) S(typeof v === "string" ? v : def.defaultString);
+                else I(typeof v === "number" ? v : def.defaultInt);
+                return true;
+            }
             case 4209: pi(); pi(); I(-1); return true;                  // item option cursor
             case 4500: { // struct_param(struct, param)
                 const param = pi(), struct = pi();
@@ -220,10 +236,9 @@ export class HostCommands {
             case 5052: case 5054: case 5057: case 5062: pi(); pi(); I(0); return true;
             case 5102: I(0); return true;                               // modifier key held
             case 5428: pi(); pi(); I(0); return true;
-            case 5507: case 5508: case 5509: case 5510: this.stub(opcode); return true;
             case 6506: pi(); I(-1); S(""); I(0); S(""); I(0); I(0); S(""); return true; // world list entry
             case 6900: I(0); return true;
-            default: return false;
+            default: { const state = this.runtime().state; return this.client.execute(opcode, secondary, s, state); }
         }
     }
 }

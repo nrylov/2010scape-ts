@@ -35,6 +35,8 @@ export class ScriptExecutionError extends Error {
     this.name = 'ScriptExecutionError';
   }
 }
+/** Opcodes implemented directly by the VM switch (kept in step with it; the audit reads this). */
+export const CORE_OPCODES: ReadonlySet<number> = new Set([0,1,2,3,6,7,8,9,10,21,25,27,31,32,33,34,35,36,37,38,39,40,42,43,44,45,46,47,48,51]);
 interface Frame { script: ClientScript; pc: number; ints: number[]; strings: (string | null)[]; }
 
 /** Native 623 core interpreter. Extended commands must be implemented explicitly: unsupported commands fail, never become no-ops. */
