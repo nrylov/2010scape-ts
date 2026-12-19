@@ -76,6 +76,8 @@ export class SceneData {
   private locTypes = new Map<number, Promise<LocType | undefined>>();
   private models = new Map<number, Promise<DecodedModel | undefined>>();
   private locMeshes = new Map<string, LocMesh | null>();
+  /** Drawn loc meshes per built map square (key `sx << 8 | sy`) for model-accurate picking (src/pick). */
+  readonly pickLocs = new Map<number, import('../pick/types.ts').PickLocRaw[]>();
   readonly diagnostics: string[] = [];
 
   constructor(readonly cache: SceneCache, readonly options: RegionOptions = {}) {}
@@ -319,6 +321,7 @@ export class SceneData {
       await slice();
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
+    this.pickLocs.set((sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
 
     const o = opaque.finish(), a = alpha.finish();
     const data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);

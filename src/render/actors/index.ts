@@ -12,6 +12,7 @@ import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
 import { Animations, poseModel, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
 import type { DecodedModel } from '../../scene/model.ts';
+import { bodyFromVertices } from '../../pick/model.ts';
 
 export interface ActorInput {
   id: string | number;
@@ -189,6 +190,7 @@ export class ActorSystem {
       const gl = this.gl;
       if (fr && e.base && e.pose && e.labels.length) {
         poseModel(e.base, fr, e.labels, e.pose);
+        (e as any).posedKey = fk;
         const f32 = new Float32Array(e.data!.buffer, e.data!.byteOffset, e.data!.byteLength >> 2), corner = e.lit!.corner;
         for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 9; f32[w] = e.pose.x[v]; f32[w + 1] = -e.pose.y[v]; f32[w + 2] = -e.pose.z[v]; }
         gl.bindBuffer(gl.ARRAY_BUFFER, e.vbo!); gl.bufferSubData(gl.ARRAY_BUFFER, 0, e.data!);
@@ -226,6 +228,16 @@ export class ActorSystem {
     if (t === undefined && m) { let min = 0; for (let i = 0; i < m.y.length; i++) if (m.y[i] < min) min = m.y[i]; t = (e as any).topY = -min; }
     const size = e.models?.size ?? 1;
     out.x = e.x + size / 2; out.y = e.y + size / 2; out.top = t ?? 200;
+    return true;
+  }
+  /** Current (posed) model bounds for picking, GL axes, with the placement used by `draw`; false while the model is not ready. */
+  pickBody(id: string | number, out: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; pc: number; yaw: number; ox: number; oy: number; oz: number; plane: number }): boolean {
+    const e = this.entries.get(id); if (!e || !e.ready || !e.base || !e.pose) return false;
+    const key: number = (e as any).posedKey ?? -1;
+    if ((e as any).pickKey !== key || !(e as any).pickBounds) { (e as any).pickKey = key; (e as any).pickBounds = key >= 0 ? bodyFromVertices(e.pose.x, e.pose.y, e.pose.z) : bodyFromVertices(e.base.x, e.base.y, e.base.z); }
+    Object.assign(out, (e as any).pickBounds);
+    const size = e.models!.size, wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
+    out.yaw = e.yaw; out.ox = wx; out.oy = -this.scene.groundHeight(wx, wz); out.oz = -wz; out.plane = e.input.plane ?? 0;
     return true;
   }
   /** Diagnostics: current movement/facing/animation state of an actor. */

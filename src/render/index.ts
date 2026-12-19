@@ -159,6 +159,11 @@ export class SceneRenderer {
    */
   renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane); }
   setQuality(q: Quality) { this.quality = q; if (this.lastSize) this.resize(...this.lastSize); }
+  /** Matrices of the last rendered frame for model-accurate picking (src/pick). */
+  pickView(): { viewProj: Float32Array; width: number; height: number; near: number; focal: number; plane: number } {
+    const height = this.canvas.clientHeight || this.canvas.height;
+    return { viewProj: this.viewProj, width: this.canvas.clientWidth || this.canvas.width, height, near: 20, focal: this.proj[5] * height / 2, plane: this.plane };
+  }
   get environment(): RegionEnvironment { return this.env; }
 
   private lastSize?: [number, number, number];

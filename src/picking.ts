@@ -4,6 +4,7 @@ import type { Placement } from './scene/defs.ts';
 import type { SceneCache } from './scene/region.ts';
 import { MenuDefs } from './menu/defs.ts';
 import type { SceneHit } from './menu/scene.ts';
+import { LocBodies, groundBody, pickCandidates, type Candidate } from './pick/index.ts';
 
 /**
  * Decides which entities are under the pointer in the 3D view. This is the ONLY place that knows how a pointer
@@ -14,9 +15,11 @@ import type { SceneHit } from './menu/scene.ts';
 export class EntityPicker {
   readonly defs: MenuDefs;
   private readonly placements = new Map<number, Placement[]>();
+  private readonly locBodies: LocBodies;
 
   constructor(cache: SceneCache, private readonly scene: () => SceneRenderer | undefined, private readonly session: Session, varp: (id: number) => number = id => this.session.world.varps.get(id) ?? 0) {
     this.defs = new MenuDefs(cache as never, () => this.scene()?.data, varp, () => this.session.world.members);
+    this.locBodies = new LocBodies(() => this.scene()?.data.pickLocs ?? new Map(), (x, z) => this.scene()?.data.groundHeight(x, z) ?? 0, id => { const t = this.defs.loc(id); return !!t && interactive(t); });
   }
 
   /** Load placements and loc types for a map square so loc menus are available synchronously. */
@@ -29,47 +32,39 @@ export class EntityPicker {
     for (const id of new Set(list.map(p => p.id))) this.defs.loc(id); // starts the loads
   }
 
-  /** `px,py`: pointer in scene-canvas CSS pixels. `tile`: ground tile under it. */
-  pick(px: number, py: number, tile: { x: number; y: number } | undefined): SceneHit[] {
+  /**
+   * `px,py`: pointer in scene-canvas CSS pixels. Model-accurate (src/pick/model.ts): locs, ground piles and actors whose
+   * drawn model passes the client's capsule + projected-bounding-box tests, farthest first. `tile` is unused (kept for the
+   * menu pipeline; walk-here still comes from the terrain ray).
+   */
+  pick(px: number, py: number, _tile: { x: number; y: number } | undefined): SceneHit[] {
     const scene = this.scene(); if (!scene) return [];
-    const w = this.session.world, hits: SceneHit[] = [];
-    // ---- locs and ground items on the tile under the pointer (lowest rows) ----
-    if (tile) {
-      for (const list of this.placements.values()) {
-        for (const p of list) {
-          if (p.plane !== w.plane) continue;
-          const t = this.defs.loc(p.id); if (!t) continue;
-          const swap = p.rotation & 1, sx = swap ? t.sizeY : t.sizeX, sy = swap ? t.sizeX : t.sizeY;
-          if (tile.x < p.x || tile.y < p.y || tile.x >= p.x + sx || tile.y >= p.y + sy) continue;
-          if (!interactive(t)) continue;
-          hits.push({ kind: 'loc', id: p.id, x: p.x, y: p.y, plane: p.plane });
-        }
-      }
-      if (w.groundItems.some(g => g.x === tile.x && g.y === tile.y && g.plane === w.plane)) hits.push({ kind: 'ground', x: tile.x, y: tile.y, plane: w.plane });
+    const view = scene.pickView(); if (!view.viewProj[15] && !view.viewProj[11]) return [];
+    return pickCandidates(view, this.candidates(scene, view.plane), px, py).map(h => h.hit);
+  }
+
+  /** Same as `pick` but with depths (diagnostics / tests). */
+  pickDetailed(px: number, py: number) {
+    const scene = this.scene(); if (!scene) return [];
+    const view = scene.pickView();
+    return pickCandidates(view, this.candidates(scene, view.plane), px, py);
+  }
+
+  private candidates(scene: SceneRenderer, plane: number): Candidate[] {
+    const w = this.session.world, out: Candidate[] = this.locBodies.candidates(plane);
+    // ground item piles (one candidate per tile)
+    const tiles = new Set<number>();
+    for (const g of w.groundItems) {
+      if (g.plane !== plane) continue;
+      const k = (g.x << 16) ^ g.y; if (tiles.has(k)) continue; tiles.add(k);
+      out.push({ hit: { kind: 'ground', x: g.x, y: g.y, plane: g.plane }, body: groundBody(g.x, g.y, -scene.data.groundHeight((g.x + 0.5) * 128, (g.y + 0.5) * 128)), level: plane });
     }
-    // ---- actors: bodies inside a screen-space radius, farthest first ----
-    const body = (x: number, y: number, size: number) => {
-      const cx = x + size / 2, cy = y + size / 2;
-      const feet = scene.tileToScreen(cx, cy, 0), a = scene.tileToScreen(cx + 1, cy, 0), c = scene.tileToScreen(cx, cy, 90 * Math.max(1, size));
-      if (!feet || !a || !c) return undefined;
-      const tw = Math.hypot(a.x - feet.x, a.y - feet.y), mx = (feet.x + c.x) / 2, my = (feet.y + c.y) / 2;
-      const half = Math.max(10, Math.hypot(c.x - feet.x, c.y - feet.y) / 2, tw * 0.5 * size);
-      const d = Math.hypot(px - mx, py - my);
-      return d <= half ? d / half : undefined;
-    };
-    const actors: { d: number; hit: SceneHit }[] = [];
-    for (const n of w.npcs.values()) {
-      const def = this.defs.npc(n.id); if (!def) continue;
-      const d = body(n.x, n.y, def.size); if (d !== undefined) actors.push({ d, hit: { kind: 'npc', index: n.index } });
-    }
-    for (const p of w.players.values()) {
-      if (p.index === w.index) continue;
-      const d = body(p.x, p.y, 1); if (d !== undefined) actors.push({ d, hit: { kind: 'player', index: p.index } });
-    }
-    if (w.x) { const d = body(w.x, w.y, 1); if (d !== undefined) actors.push({ d, hit: { kind: 'self' } }); }
-    actors.sort((a, b) => b.d - a.d);
-    for (const a of actors) hits.push(a.hit);
-    return hits;
+    const body = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0, pc: 0, yaw: 0, ox: 0, oy: 0, oz: 0, plane: 0 };
+    const add = (id: string, hit: SceneHit) => { if (scene.actors.pickBody(id, body) && body.plane === plane) out.push({ hit, body: { ...body }, level: plane }); };
+    for (const n of w.npcs.values()) add(`n${n.index}`, { kind: 'npc', index: n.index });
+    for (const p of w.players.values()) if (p.index !== w.index) add(`p${p.index}`, { kind: 'player', index: p.index });
+    if (w.x) add('self', { kind: 'self' });
+    return out;
   }
 }
 
