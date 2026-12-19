@@ -27,8 +27,8 @@ export class WasdCameraPlugin implements Plugin {
     const c = this.ctx.camera, h = this.held;
     let { yaw, pitch, zoom } = c;
     // Speeds are units per millisecond: yaw 0.8 -> about 800 units/s (a full turn is 2048).
-    if (h.has('KeyA')) yaw -= this.cfg.yawSpeed * dtMs;
-    if (h.has('KeyD')) yaw += this.cfg.yawSpeed * dtMs;
+    if (h.has('KeyA')) yaw += this.cfg.yawSpeed * dtMs;
+    if (h.has('KeyD')) yaw -= this.cfg.yawSpeed * dtMs;
     if (h.has('KeyW')) pitch += this.cfg.pitchSpeed * dtMs;
     if (h.has('KeyS')) pitch -= this.cfg.pitchSpeed * dtMs;
     if (h.has('KeyQ')) zoom += this.cfg.zoomSpeed * dtMs;
