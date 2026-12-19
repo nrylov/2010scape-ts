@@ -15,6 +15,17 @@ await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, nul
 await p.waitForTimeout(3000);
 // record every hit mask as the world decodes it
 await p.evaluate(() => { const w = (window as any).__session.world, log: any[] = []; (window as any).__hits = log; const prev = w.onHit; w.onHit = (npc: boolean, i: number, h: any) => { log.push({ npc, i, damage: h.damage, type: h.type, ratio: h.ratio }); prev?.(npc, i, h); }; });
+// tick-timing log: tick = count of PlayerInfo (op 26) packets; every event is tagged with it. Anim changes are diffed after each info packet (animation masks decode inside it).
+await p.evaluate(() => {
+  const sess = (window as any).__session, w = sess.world, ev: any[] = []; (window as any).__ev = ev; let tick = 0; const seen = new Map<string, number>(); const t0 = performance.now();
+  const prevHit = w.onHit; w.onHit = (npc: boolean, i: number, h: any) => { ev.push({ tick, ms: Math.round(performance.now() - t0), what: 'hit', actor: (npc ? 'npc' : 'player') + i, dmg: h.damage, type: h.type }); prevHit?.(npc, i, h); };
+  sess.onPacket((op: number) => {
+    if (op !== 26 && op !== 112) return;
+    if (op === 26) tick++;
+    const chk = (key: string, a: any) => { if (a && seen.get(key) !== a.version) { seen.set(key, a.version); ev.push({ tick, ms: Math.round(performance.now() - t0), what: 'anim', actor: key, id: a.id, delay: a.delay }); } };
+    chk('self', w.playerAnimation); for (const [i, a] of w.npcAnimations) chk('npc' + i, a); for (const [i, a] of w.animations) chk('player' + i, a);
+  });
+});
 const clip = (name: string) => p.evaluate(async () => {
   const v = (window as any).__view, sc = v.scene, r = v.sceneCanvas.getBoundingClientRect(), keys = ['self', ...[...(window as any).__session.world.npcs.keys()].map(k => 'n' + k)];
   const h = { x: 0, y: 0, top: 0 }; for (const k of keys) if (v.hitsplats.state(k) && sc.actors.headOf(k, h)) { const s = sc.tileToScreen(h.x, h.y, h.top / 2); if (s) return { x: r.left + s.x, y: r.top + s.y, key: k }; } return null; });
@@ -41,6 +52,8 @@ if (rat) {
     if (k % 20 === 19 && !gotZero) await p.evaluate(i => (window as any).__session.npcOption(1, i), rat.index);
   }
 }
+await p.waitForTimeout(15000);
+console.log('EVENTS', JSON.stringify(await p.evaluate(() => (window as any).__ev)));
 console.log('hits decoded', JSON.stringify(await p.evaluate(() => (window as any).__hits)), JSON.stringify({ gotDamage, gotZero }));
 console.log(JSON.stringify({ errors }));
 await b.close();
