@@ -335,7 +335,7 @@ export class Painter {
             c.rotate(-snap.yaw * YAW_TO_RAD);
             c.imageSmoothingEnabled = false;
             for (const t of snap.tiles) {
-                const img = this.image(t.url);
+                const img = t.canvas ?? this.image(t.url);
                 if (img) c.drawImage(img, (t.baseX - snap.worldX) * Z, (snap.worldY - t.baseY - t.size) * Z, t.size * Z, t.size * Z);
             }
             c.restore();

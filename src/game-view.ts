@@ -6,6 +6,7 @@ import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
+import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import type { PluginManager } from './plugins/manager.ts';
 import type { KeyInfo } from './plugins/api.ts';
 
@@ -43,7 +44,7 @@ export class GameView {
     window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp, true);
     plugins.setTypingProbe(() => this.typing);
-    this.ui = new Rs623Ui(cache, () => undefined, (op, body) => session.send(op, body), {}, {});
+    this.ui = new Rs623Ui(cache, () => undefined, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() } }, {});
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     stage.appendChild(this.sceneCanvas);
@@ -98,6 +99,39 @@ export class GameView {
   }
   private walkToPointer() { const t = this.tileAtPointer(); if (t) this.session.walk(t.x, t.y); }
 
+  // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
+  private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
+  private minimapBusy = new Set<number>();
+  private async buildMinimap(centerSx: number, centerSy: number) {
+    const scene = this.scene; if (!scene) return;
+    for (let sx = centerSx - 1; sx <= centerSx + 1; sx++) for (let sy = centerSy - 1; sy <= centerSy + 1; sy++) {
+      const key = (sx << 8) | sy;
+      if (this.minimapTiles.has(key) || this.minimapBusy.has(key) || !this.session.world.regionKeys.has(key)) continue;
+      this.minimapBusy.add(key);
+      try {
+        const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4);
+        this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas });
+      } catch (e) { console.error('minimap tile failed', sx, sy, e); }
+      this.minimapBusy.delete(key);
+    }
+  }
+  private minimapSnapshot(): MinimapSnapshot | undefined {
+    const w = this.session.world;
+    if (!w.x || !this.scene) return undefined;
+    const dots = [] as { x: number; y: number; kind: number }[];
+    for (const n of w.npcs.values()) dots.push({ x: n.x + 0.5, y: n.y + 0.5, kind: 1 });
+    for (const p of w.players.values()) if (p.index !== w.index) dots.push({ x: p.x + 0.5, y: p.y + 0.5, kind: 2 });
+    return { worldX: w.x + 0.5, worldY: w.y + 0.5, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: [...this.minimapTiles.values()], icons: [], dots };
+  }
+
+  private actorList() {
+    const w = this.session.world, out: import('./render/actors/index.ts').ActorInput[] = [];
+    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection });
+    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection });
+    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null });
+    return out;
+  }
+
   private async startScene() {
     void this.loadHuffman().catch(e => console.error('chat codec unavailable', e));
     const world = this.session.world;
@@ -107,6 +141,7 @@ export class GameView {
     this.layout();
     scene.setFollow(() => ({ x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }));
     scene.onFrame = dt => this.frame(dt);
+    scene.setActorProvider(() => this.actorList());
     scene.start();
     await this.ensureRegion();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
@@ -116,7 +151,7 @@ export class GameView {
     const w = this.session.world, key = ((w.x >> 6) << 8) | (w.y >> 6);
     if (!this.scene || key === this.loadedRegion) return;
     this.loadedRegion = key;
-    try { await this.scene.loadRegion(w.x >> 6, w.y >> 6, { plane: w.plane }); } catch (e) { console.error('loadRegion failed', e); this.loadedRegion = -1; }
+    try { await this.scene.loadRegion(w.x >> 6, w.y >> 6, { plane: w.plane }); void this.buildMinimap(w.x >> 6, w.y >> 6); } catch (e) { console.error('loadRegion failed', e); this.loadedRegion = -1; }
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {

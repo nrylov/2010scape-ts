@@ -22,3 +22,13 @@ UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's
 `tools/demo.sh`, then open http://127.0.0.1:59331/ . Log in with any new username and a password of 8+ characters
 (the scratch server creates accounts on first login). Arrow keys or WASD rotate the camera (Enter toggles chat typing,
 Q/E zoom), `?quality=safe` selects the reduced graphics mode. `bun tests/demo-flow.ts` runs the same flow in WebKit.
+
+## Status (2026-12-19)
+Working in the demo: original login screen (cache widgets + CS2), real RSA/ISAAC login, native game frame and all side
+tabs, chat (type/send/echo), 3D Lumbridge region (terrain, locs, textures), players/NPCs with animations, minimap,
+click-to-walk, WASD/arrow camera plugin, high/safe quality (`?quality=safe`).
+Known gaps: animated 3D login background; lobby screen (login goes straight to the world); WebGL painter for the 2D UI
+(Canvas2D today); audio; item icons and model widgets in interfaces; entity menu options (attack/talk/take) and
+object picking; dynamic/instanced regions and upper planes; HD lighting/water/sky/shadows not verified against the
+original; mobile layout. See docs/RENDERER.md for the renderer's own list. Frame time numbers are headless WebKit on
+an Apple GPU only.

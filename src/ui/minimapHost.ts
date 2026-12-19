@@ -8,7 +8,7 @@
 
 export interface MinimapDot { x: number; y: number; kind: number }
 export interface MinimapIconRef { x: number; y: number; spriteId: number }
-export interface MinimapTileRef { url: string; baseX: number; baseY: number; size: number }
+export interface MinimapTileRef { url: string; /** Pre-rendered tile image; used instead of loading `url` when present. */ canvas?: CanvasImageSource; baseX: number; baseY: number; size: number }
 export interface MinimapSnapshot {
     /** Player position in tile units (fractional). */
     worldX: number; worldY: number; level: number;
