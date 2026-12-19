@@ -6,6 +6,8 @@ import { openGameSession } from './game/connect.ts';
 import { GameStateId } from './login/session.ts';
 import type { Session } from './game/session.ts';
 import { GameView } from './game-view.ts';
+import { PluginManager } from './plugins/manager.ts';
+import { WasdCameraPlugin } from './plugins/wasd-camera.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -22,11 +24,15 @@ async function boot() {
   const cache: ScriptCache = { files: (a, g) => repo.files(a, g) };
   const login = new Login623(cache, stage);
   (window as any).__login = login;
+  const plugins = new PluginManager();
+  plugins.register(new WasdCameraPlugin());
+  (window as any).__plugins = plugins;
+  setInterval(() => plugins.tick(), 20);
   let active: Session | undefined;
   login.onLoginRequest = (username, password) => {
     const session = openGameSession(`${proto}://${location.host}/socket`, username, password, config.login);
     (window as any).__session = session;
-    const view = new GameView(stage, session, cache);
+    const view = new GameView(stage, session, cache, plugins);
     (window as any).__view = view;
     session.loginReady.then(() => {
       active = session;
