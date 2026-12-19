@@ -12,6 +12,7 @@ import type { PluginManager } from './plugins/manager.ts';
 import type { KeyInfo } from './plugins/api.ts';
 import { OverheadText } from './overlays/overhead-text.ts';
 import { HitSplats } from './overlays/hitsplats.ts';
+import { ClickCross } from './overlays/clickcross.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
@@ -39,6 +40,9 @@ export class GameView {
   readonly sceneCanvas = document.createElement('canvas');
   private readonly overhead: OverheadText;
   private readonly hitsplats: HitSplats;
+  private readonly cross: ClickCross;
+  /** Minimap destination flag (world tile), cleared on arrival (client ch.java). */
+  private flag?: { x: number; y: number; plane: number };
   scene?: SceneRenderer;
   private viewport: { x: number; y: number; width: number; height: number } | null = null;
   private loadedRegion = -1;
@@ -56,10 +60,12 @@ export class GameView {
     stage.appendChild(this.ui.canvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
+    this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     window.addEventListener('mousemove', this.onMouseMove, true);
+    this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
     this.ui.sceneMenu = () => this.sceneEntries();
@@ -119,11 +125,13 @@ export class GameView {
     const r = this.sceneCanvas.getBoundingClientRect(), t = this.tileAtPointer();
     const px = this.pointer.x - r.left, py = this.pointer.y - r.top;
     const entries = this.plugins.menu(this.picker ? this.picker.entries(px, py, t) : []);
-    if (t) entries.push({ option: 'Walk here', target: '', run: () => this.session.walk(t.x, t.y) });
-    return entries.length ? entries : undefined;
+    if (t) entries.push({ option: 'Walk here', target: '', run: () => { this.setFlag(t.x, t.y); this.session.walk(t.x, t.y); } });
+    // Click feedback (original uba.a): cross at the pointer when the action runs; yellow = walk, red = entity action.
+    return entries.length ? entries.map(e => ({ ...e, run: () => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, !(e.option === 'Walk here' && e.target === '')); return e.run(); } })) : undefined;
   }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
   private leftClickScene() { this.sceneEntries()?.[0]?.run(); }
+  private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
 
   // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
   private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
@@ -146,6 +154,7 @@ export class GameView {
     if (!w.x || !this.scene) return undefined;
     const dots = [] as { x: number; y: number; kind: number }[];
     for (const n of w.npcs.values()) dots.push({ x: n.x + 0.5, y: n.y + 0.5, kind: 1 });
+    if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
     for (const p of w.players.values()) if (p.index !== w.index) dots.push({ x: p.x + 0.5, y: p.y + 0.5, kind: 2 });
     return { worldX: w.x + 0.5, worldY: w.y + 0.5, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: [...this.minimapTiles.values()], icons: [], dots };
   }
@@ -190,6 +199,9 @@ export class GameView {
     this.plugins.cameraUpdate(dt);
     cam.yaw = ((cam.yaw % 2048) + 2048) % 2048; cam.pitch = Math.min(1024, Math.max(128, cam.pitch));
     this.scene?.setCamera({ yaw: cam.yaw / 2048 * Math.PI * 2, pitch: cam.pitch / 2048 * Math.PI * 2, distance: 1300 / cam.zoom });
+    this.hitsplats.frame(performance.now());
+    this.overhead.frame(performance.now());
+    this.cross.frame(performance.now());
   }
   /** Fixed 765x503 frame, aspect-fitted and centred. (Resizable mode comes with the interface-size milestone.) */
   private layout() {
@@ -201,6 +213,9 @@ export class GameView {
     this.overhead.frame(performance.now());
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
+      this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+      this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+      this.cross.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
     }
     const c = this.ui.canvas.style;
     c.position = 'absolute'; c.width = `${FIXED_WIDTH * s}px`; c.height = `${FIXED_HEIGHT * s}px`;
@@ -210,7 +225,5 @@ export class GameView {
     const w = this.session.world;
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-      this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
-      this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
-  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
+  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
 }

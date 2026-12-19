@@ -78,6 +78,15 @@ export class Rs623Ui {
     onOutgoing?: (opcode: number, body: Uint8Array) => void;
     /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
     sceneMenu?: () => { option: string; target: string; run: () => void }[] | undefined;
+    /** Left click on the minimap (content type 1338): the host walks to the clicked world tile. */
+    onMinimapWalk?: (x: number, y: number) => void;
+    private minimapTileAt(px: number, py: number): { x: number; y: number } | undefined {
+        const h = this.painter.hits.find((q) => q.widget.contentType === 1338 && px >= q.x && py >= q.y && px < q.x + q.w && py < q.y + q.h);
+        const snap = h && this.providers?.minimap?.snapshot();
+        if (!h || !snap) return undefined;
+        const dx = px - (h.x + h.w / 2), dy = py - (h.y + h.h / 2), a = -snap.yaw / 326.11, sin = Math.sin(a), cos = Math.cos(a);
+        return { x: Math.floor(snap.worldX + (dx * cos + dy * sin) / snap.zoom), y: Math.floor(snap.worldY - (-dx * sin + dy * cos) / snap.zoom) };
+    }
     displayMode = 1;
     /** Logical size of the interface space: 765x503 for the game frame, the whole stage for the login screens. */
     logicalWidth = FIXED_WIDTH;
@@ -89,7 +98,7 @@ export class Rs623Ui {
         cacheSystem: ScriptCache,
         getItemIconRenderer: () => ItemIconRenderer | undefined = () => undefined,
         transport: Rs623Transport = () => {},
-        providers: Rs623GameProviders = {},
+        private readonly providers: Rs623GameProviders = {},
         options: { gamePackets?: boolean; directLogin?: boolean } = {},
     ) {
         this.out = new Rs623Outgoing((op, body) => { this.onOutgoing?.(op, body); transport(op, body); });
@@ -365,6 +374,8 @@ export class Rs623Ui {
             swallow(ev);
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
+            const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
+            if (mt) { this.onMinimapWalk!(mt.x, mt.y); return; }
             if (top) this.input.perform(top); else this.input.cancelTarget();
             this.dirty = true;
         };
