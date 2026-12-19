@@ -26,15 +26,17 @@ async function boot() {
   login.onLoginRequest = (username, password) => {
     const session = openGameSession(`${proto}://${location.host}/socket`, username, password, config.login);
     (window as any).__session = session;
+    const view = new GameView(stage, session, cache);
+    (window as any).__view = view;
     session.loginReady.then(() => {
       active = session;
       login.session.receiveResponse(2);
       login.setVisible(false);
-      const view = new GameView(stage, session, cache);
-      (window as any).__view = view;
+      view.show();
       status.textContent = 'in world';
     }, () => {
       // Server rejections carry the original response code; transport failures map to "could not connect" (-5 path).
+      view.dispose();
       login.session.receiveResponse(session.responseCode || -5);
       login.session.setState(GameStateId.Login);
     });
