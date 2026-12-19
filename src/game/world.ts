@@ -78,6 +78,8 @@ export class ClientWorld {
   readonly groundItems: GroundItem[] = [];
   /** Packets decoded so far, by opcode (diagnostics). */
   readonly hits: { npc: boolean; index: number; damage: number; type: number }[] = [];
+  /** Force-chat update mask (player 0x800, NPC 0x20): server-set overhead text. */
+  onForceChat?: (npc: boolean, index: number, text: string) => void;
   readonly projectiles: { id: number; x: number; y: number; target: number; startHeight: number; endHeight: number; delay: number; arrival: number }[] = [];
   readonly seen = new Map<number, number>();
   readonly sounds: { kind: 'synth' | 'vorbis'; id: number; repeat: number; delay: number; volume: number; rate: number }[] = [];
@@ -446,7 +448,7 @@ export class ClientWorld {
     if (mask & 0x8000) r.sub8();
     if (mask & 0x100) { const n = r.u8(); r.take(n * 5); }
     if (mask & 0x200) { r.addLe16(); r.u8(); r.neg8(); }
-    if (mask & 0x800) r.text();
+    if (mask & 0x800) this.onForceChat?.(false, i, r.text());
     if (mask & 0x2) { this.recordHit(false, i, r.smart(), r.u8()); r.neg8(); }
     if (mask & 0x1000) { r.addLe16(); r.i32(); r.add8(); }
     if (mask & 0x8) { r.u16(); r.i32(); r.neg8(); }
@@ -518,7 +520,7 @@ export class ClientWorld {
       let mask = r.u8();
       if (mask & 1) mask |= r.u8() << 8;
       if (mask & 0x800) { r.addLe16(); r.inverse32(); r.u8(); }
-      if (mask & 0x20) r.text();
+      if (mask & 0x20) this.onForceChat?.(true, index, r.text());
       if (mask & 2) this.npcs.get(index)!.id = r.u16();
       if (mask & 4) {
         const ids = [r.add16(), r.add16(), r.add16(), r.add16()];
