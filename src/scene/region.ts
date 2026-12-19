@@ -171,6 +171,10 @@ export class SceneData {
   private field(arr: 'underlays' | 'overlays' | 'shapes' | 'rotations' | 'settings', plane: number, x: number, y: number): number {
     const t = this.sq(x, y); return t ? t[arr][tileIndex(plane, x & 63, y & 63)] : 0;
   }
+  /** Raw terrain fields of one tile (absolute coordinates; the square must have been loaded with syncTerrain). */
+  tileInfo(plane: number, x: number, y: number) {
+    return { underlay: this.field('underlays', plane, x, y), overlay: this.field('overlays', plane, x, y), shape: this.field('shapes', plane, x, y), rotation: this.field('rotations', plane, x, y), settings: this.field('settings', plane, x, y) };
+  }
   environment(sx: number, sy: number): RegionEnvironment { return this.terrainSync.get((sx << 8) | sy)?.env ?? DEFAULT_ENV; }
   /** Bilinear ground height in scene units at a fractional world position (1 tile = 128 units), plane 0 / bridge aware. */
   groundHeight(worldX: number, worldZ: number): number {
@@ -592,6 +596,23 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
   });
   return mesh;
 
+}
+
+/** Tile-local (0..1, y north) triangles of a tile model shape after rotation: `overlay` selects the overlay colour. */
+export function tileShapeTriangles(shape: number, rotation: number): { overlay: boolean; pts: [number, number][] }[] {
+  const pos: Record<number, [number, number]> = { 1: [0, 0], 2: [.5, 0], 3: [1, 0], 4: [1, .5], 5: [1, 1], 6: [.5, 1], 7: [0, 1], 8: [0, .5], 9: [.5, .25], 10: [.75, .5], 11: [.5, .75], 12: [.25, .5], 13: [.25, .25], 14: [.75, .25], 15: [.75, .75], 16: [.25, .75] };
+  const verts = SHAPE_VERTICES[shape].map(vi => {
+    if ((vi & 1) === 0 && vi <= 8) vi = ((vi - rotation - rotation - 1) & 7) + 1;
+    if (vi > 8 && vi <= 12) vi = ((vi - 9 - rotation) & 3) + 9;
+    if (vi > 12 && vi <= 16) vi = ((vi - 13 - rotation) & 3) + 13;
+    return pos[vi];
+  });
+  const faces = SHAPE_FACES[shape], out: { overlay: boolean; pts: [number, number][] }[] = [];
+  for (let f = 0; f < faces.length; f += 4) {
+    const idx = [faces[f + 1], faces[f + 2], faces[f + 3]].map(i => (i < 4 ? (i - rotation) & 3 : i));
+    out.push({ overlay: faces[f] === 1, pts: idx.map(i => verts[i]) as [number, number][] });
+  }
+  return out;
 }
 
 export { rgbToHsl };

@@ -17,6 +17,7 @@ import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
+import { renderMinimap } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 
 export type Quality = 'high' | 'safe';
@@ -149,6 +150,11 @@ export class SceneRenderer {
   setActors(list: readonly ActorInput[]) { this.actors.setActors(list, performance.now()); }
   /** Per-frame provider alternative to setActors: called at the start of every render(). */
   setActorProvider(fn: (() => readonly ActorInput[]) | undefined) { this.actorProvider = fn; }
+  /**
+   * Top-down north-up minimap of the loaded squares centred on a world tile, `sizePx` square, `pxPerTile` pixels per tile
+   * (the original fixed minimap uses 4). Async because wall locs are resolved from the cache. Draw it rotated by the camera yaw.
+   */
+  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane); }
   setQuality(q: Quality) { this.quality = q; }
   get environment(): RegionEnvironment { return this.env; }
 
@@ -293,7 +299,7 @@ export class SceneRenderer {
   }
 
   /** Blocks until the GPU finished the last frame and returns the elapsed wall time; for benchmarks only. */
-  measureFrame(): number { const t = performance.now(); this.render(t); this.gl.finish(); this.gl.readPixels(0, 0, 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, this.sync); const ms = performance.now() - t; this.stats.frameMs = ms; return ms; }
+  measureFrame(): number { const t = performance.now(); this.render(t); this.gl.finish(); this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null); this.gl.readPixels(0, 0, 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, this.sync); const ms = performance.now() - t; this.stats.frameMs = ms; return ms; }
 }
 
 function aabbVisible(m: Float32Array, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {

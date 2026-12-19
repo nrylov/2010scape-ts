@@ -1,0 +1,79 @@
+/**
+ * Top-down minimap image from the loaded terrain: classic client look (blended underlay / overlay colours at fixed light 96
+ * with the minimap palette brightness, tile-shape overlays, wall lines). North is up. Scene icons (map-scene sprites) and
+ * dynamic dots are not drawn here.
+ */
+import { adjustOverlayLight, adjustUnderlayLight, hslPalette, packHsl } from './color.ts';
+import { tileShapeTriangles, type SceneData } from './region.ts';
+
+const WALL = 0xeeeeee, DOOR = 0xee0000;
+
+export async function renderMinimap(data: SceneData, centerX: number, centerY: number, sizePx: number, pxPerTile = 4, plane = 0): Promise<HTMLCanvasElement> {
+  const [underlays, overlays] = await data.floors();
+  const tiles = Math.ceil(sizePx / pxPerTile) + 1, half = Math.floor(tiles / 2);
+  const x0 = Math.floor(centerX) - half, y0 = Math.floor(centerY) - half;
+  const pal = hslPalette(0.95);
+  const canvas = document.createElement('canvas'); canvas.width = sizePx; canvas.height = sizePx;
+  const g = canvas.getContext('2d')!;
+  const img = g.createImageData(sizePx, sizePx), px = new Uint32Array(img.data.buffer);
+  px.fill(0xff000000);
+  const rgbOf = (hsl: number) => (hsl < 0 ? 0 : pal[hsl & 0xffff]);
+  const abgr = (rgb: number) => 0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255);
+  // blended underlay colours over the window (+5 radius), classic 10-wide window
+  const R = 5, W = tiles + 2 * R + 2, bx0 = x0 - R - 1, by0 = y0 - R - 1;
+  const uid = new Uint8Array(W * W);
+  for (let i = 0; i < W; i++) for (let j = 0; j < W; j++) uid[i * W + j] = data.tileInfo(plane, bx0 + i, by0 + j).underlay;
+  const blended = (x: number, y: number): number => {
+    const i = x - bx0, j = y - by0;
+    if (!uid[i * W + j]) return -1;
+    let h = 0, s = 0, l = 0, m = 0, n = 0;
+    for (let a = i - 4; a <= i + 5; a++) for (let b = j - 4; b <= j + 5; b++) { if (a < 0 || b < 0 || a >= W || b >= W) continue; const u = uid[a * W + b]; if (!u) continue; const d = underlays.get(u - 1); if (!d) continue; h += d.hue; s += d.saturation; l += d.lightness; m += d.hueMultiplier; n++; }
+    return n ? packHsl(((h * 256) / m) | 0, (s / n) | 0, (l / n) | 0) : -1;
+  };
+  const originPx = (sizePx - tiles * pxPerTile) >> 1; // centre the tile grid
+  const cx = (tx: number) => originPx + (tx - x0) * pxPerTile, cy = (ty: number) => originPx + (tiles - 1 - (ty - y0)) * pxPerTile; // y flipped: north up
+  for (let tx = x0; tx < x0 + tiles; tx++) for (let ty = y0; ty < y0 + tiles; ty++) {
+    const t = data.tileInfo(plane, tx, ty);
+    const ub = t.underlay ? blended(tx, ty) : -1;
+    const underRgb = ub === -1 ? 0 : rgbOf(adjustUnderlayLight(ub, 96));
+    let overRgb = -1;
+    if (t.overlay) { const o = overlays.get(t.overlay - 1); if (o && !o.hidden) overRgb = rgbOf(adjustOverlayLight(o.secondaryRgb !== -1 ? rgbToHslLocal(o.secondaryRgb) : o.hsl, 96)); }
+    if (!t.underlay && !t.overlay) continue;
+    const tris = t.overlay ? tileShapeTriangles(t.shape + 1, t.rotation) : null;
+    for (let i = 0; i < pxPerTile; i++) for (let j = 0; j < pxPerTile; j++) {
+      const sx = (i + 0.5) / pxPerTile, sy = (j + 0.5) / pxPerTile;
+      let useOverlay = false;
+      if (tris) for (const f of tris) if (f.overlay && inside(sx, sy, f.pts)) { useOverlay = true; break; }
+      const rgb = useOverlay ? overRgb : underRgb;
+      if (rgb < 0 || (useOverlay && overRgb === -1)) { if (ub === -1) continue; }
+      const X = cx(tx) + i, Y = cy(ty) + (pxPerTile - 1 - j);
+      if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(useOverlay ? overRgb : underRgb);
+    }
+  }
+  // walls
+  const sqs = new Set<number>();
+  for (let tx = x0; tx < x0 + tiles; tx += 32) for (let ty = y0; ty < y0 + tiles; ty += 32) { sqs.add((tx >> 6) << 8 | (ty >> 6)); }
+  for (const [tx, ty] of [[x0, y0], [x0 + tiles, y0], [x0, y0 + tiles], [x0 + tiles, y0 + tiles]]) sqs.add((tx >> 6) << 8 | (ty >> 6));
+  const put = (X: number, Y: number, rgb: number) => { if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(rgb); };
+  for (const key of sqs) {
+    for (const p of await data.placements(key >> 8, key & 255)) {
+      if (p.plane !== plane || p.x < x0 || p.y < y0 || p.x >= x0 + tiles || p.y >= y0 + tiles || (p.shape > 3 && p.shape !== 9)) continue;
+      const lt = await data.resolveLoc(p.id); if (!lt) continue;
+      const rgb = lt.solid === false ? DOOR : WALL, X = cx(p.x), Y = cy(p.y), n = pxPerTile;
+      const edge = (r: number) => { for (let k = 0; k < n; k++) { if (r === 0) put(X, Y + k, rgb); else if (r === 1) put(X + k, Y, rgb); else if (r === 2) put(X + n - 1, Y + k, rgb); else put(X + k, Y + n - 1, rgb); } };
+      if (p.shape === 0) edge(p.rotation); else if (p.shape === 2) { edge(p.rotation); edge((p.rotation + 1) & 3); }
+      else if (p.shape === 1 || p.shape === 3) put(p.rotation === 0 || p.rotation === 3 ? X : X + n - 1, p.rotation < 2 ? Y : Y + n - 1, rgb);
+      else if (p.shape === 9) for (let k = 0; k < n; k++) put(p.rotation & 1 ? X + n - 1 - k : X + k, Y + k, rgb);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function inside(x: number, y: number, p: [number, number][]): boolean {
+  const [a, b, c] = p, d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+  if (!d) return false;
+  const u = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d, v = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d;
+  return u >= 0 && v >= 0 && u + v <= 1;
+}
+import { rgbToHsl as rgbToHslLocal } from './color.ts';

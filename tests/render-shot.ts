@@ -34,5 +34,9 @@ const perf = await page.evaluate(() => {
   times.sort((a, b) => a - b);
   return { loadMs: (window as any).__loadMs, p50: times[60], p95: times[114], max: times[119], stats: s.stats, quality: s.quality, canvas: [s.canvas.width, s.canvas.height] };
 });
+if (process.env.MINIMAP) {
+  const url = await page.evaluate(async () => { const c = await (window as any).__scene.renderMinimap(3222, 3218, 292, 4); return c.toDataURL('image/png'); });
+  const { writeFileSync } = await import('node:fs'); writeFileSync(process.env.MINIMAP, Buffer.from(url.split(',')[1], 'base64')); console.log('minimap', process.env.MINIMAP);
+}
 console.log('screenshot', out); console.log(JSON.stringify(perf)); if (errors.length) console.log('console:', errors.slice(0, 10));
 await browser.close();
