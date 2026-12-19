@@ -173,7 +173,9 @@ export class Rs623Ui {
         };
         this.raf = requestAnimationFrame(loop);
         this.tickTimer = window.setInterval(() => {
-            this.cycle++;
+            // The original client cycle is 20 ms; the host tick runs every 30 ms, so derive the clock (op 3300) from time
+            // or every cycle-based script (text caret blink, 40-cycle period) would run 1.5x slow.
+            this.cycle = Math.floor(performance.now() / 20);
             // Hold the tick while a server packet batch is still arriving, so interface onLoad scripts see all of it.
             // onLoad scripts read vars (tutorial progress, selected tab...) that the server sends after opening the frame, with
             // gaps of >100 ms between network frames: run them only after a longer quiet period, or the tab icons stay hidden.
@@ -372,10 +374,10 @@ export class Rs623Ui {
             this.input.press(p.x, p.y);
             if (!over) { return; }
             swallow(ev);
-            if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
-            const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
             const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
             if (mt) { this.onMinimapWalk!(mt.x, mt.y); return; }
+            if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
+            const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
             if (top) this.input.perform(top); else this.input.cancelTarget();
             this.dirty = true;
         };

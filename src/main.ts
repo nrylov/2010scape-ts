@@ -24,6 +24,7 @@ async function boot() {
   status.textContent = 'verifying cache…';
   await repo.initialise();
   const cache = { files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), table: (a: number) => repo.table(a) } satisfies ScriptCache & SceneCache;
+  (window as any).__cache = cache;
   const login = new Login623(cache, stage);
   (window as any).__login = login;
   const titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]])));

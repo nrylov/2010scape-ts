@@ -22,6 +22,8 @@ export class HostCommands {
     readonly chat = new ChatHistory();
     /** Display name of the local player (5015/5020). */
     localName = "";
+    /** Live source for the name (the world handshake delivers it after the host is built); wins over localName when non-empty. */
+    localNameProvider?: () => string;
     /** chat_sendpublic (5008): typed chat text or "::command", sent by the host as the original client does. */
     onSendChat?: (text: string) => void;
     onChatType?: (type: number) => void;
@@ -139,7 +141,7 @@ export class HostCommands {
             case 3327: I(0); return true;                               // local player is female
             case 3329: I(0); return true;
             case 3335: I(0); return true;                               // language (0 = English)
-            case 3340: I(0); return true;
+            case 3340: I(typeof document !== "undefined" && document.hasFocus() ? 1 : 0); return true; // window focused (rea.h in ot.java)
             case 3616: case 3618: case 3629: I(1); return true;
             // ---- friend / ignore / clan chat lists (loaded, empty) ----
             case 3600: I(0); return true;                               // friend count
@@ -207,7 +209,7 @@ export class HostCommands {
             case 5023: { const l = this.chat.line(pi()); I(l ? l.time : -1); return true; }
             case 5024: { const l = this.chat.line(pi()); I(l ? l.time : -1); return true; }
             case 5025: { const l = this.chat.line(pi()); S(l?.raw ?? ""); return true; }
-            case 5015: case 5020: S(this.localName); return true;      // local player name
+            case 5015: case 5020: S(this.localNameProvider?.() || this.localName); return true;      // local player name
             case 5017: I(this.chat.count); return true;                 // chat history length
             case 5006: { this.onChatType?.(pi()); return true; }        // chat_settype: 0 public, 1 clan (client packet 72)
             case 5008: { this.onSendChat?.(ps()); return true; }        // chat_sendpublic

@@ -118,7 +118,8 @@ export interface PainterServices {
     attachment(widgetId: number): number | undefined;
 }
 
-const MOD_ICON_WIDTH = 13;
+/** Sprite group 'name_icons' (cache archive 8; chat/name icons referenced by <img=n>, as in the client's wfa.java). */
+const NAME_ICONS_SPRITE = 1455;
 
 const CONTENT_MINIMAP = 1338, CONTENT_COMPASS = 1339;
 const YAW_TO_RAD = 1 / 326.11;
@@ -143,6 +144,7 @@ export class Painter {
 
     /** Paint the whole tree rooted at the top interface. */
     paint(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+        this.s.state.flushLayout(); // a running script may have deferred its relayout
         ctx.clearRect(0, 0, width, height);
         this.hits = [];
         this.animating = false;
@@ -177,7 +179,9 @@ export class Painter {
         const x = ox + w.layout.x, y = oy + w.layout.y, ww = w.layout.width, hh = w.layout.height;
         // intersect clip
         const cx0 = Math.max(clip[0], x), cy0 = Math.max(clip[1], y);
-        const cx1 = Math.min(clip[2], x + ww), cy1 = Math.min(clip[3], y + hh);
+        // Lines include both end points (a vertical caret has width 0), so their extent is one pixel larger.
+        const lx = w.type === 9 ? 1 : 0;
+        const cx1 = Math.min(clip[2], x + ww + lx), cy1 = Math.min(clip[3], y + hh + lx);
         const visible = cx1 > cx0 && cy1 > cy0;
         if (visible && w.type !== 0) {
             ctx.save();
@@ -220,7 +224,18 @@ export class Painter {
                 ctx.globalAlpha = 1; break;
             }
             case 9: {
-                ctx.globalAlpha = alpha; ctx.strokeStyle = rgb(w.colour); ctx.lineWidth = Math.max(1, w.lineWidth);
+                ctx.globalAlpha = alpha;
+                if (w.lineWidth <= 1) {
+                    // The original draws 1-pixel lines pixel-exactly (no anti-aliasing); canvas strokes on integer coordinates would
+                    // blur into two half-covered columns, which made the 1-px text caret (137:56, 596:60 style widgets) nearly invisible.
+                    ctx.fillStyle = rgb(w.colour);
+                    let x0 = Math.round(x), y0 = w.lineDirection ? Math.round(y + hh) : Math.round(y), x1 = Math.round(x + ww), y1 = w.lineDirection ? Math.round(y) : Math.round(y + hh);
+                    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+                    let err = dx + dy;
+                    for (;;) { ctx.fillRect(x0, y0, 1, 1); if (x0 === x1 && y0 === y1) break; const e2 = 2 * err; if (e2 >= dy) { err += dy; x0 += sx; } if (e2 <= dx) { err += dx; y0 += sy; } }
+                    ctx.globalAlpha = 1; break;
+                }
+                ctx.strokeStyle = rgb(w.colour); ctx.lineWidth = Math.max(1, w.lineWidth);
                 ctx.beginPath();
                 if (w.lineDirection) { ctx.moveTo(x, y + hh); ctx.lineTo(x + ww, y); } else { ctx.moveTo(x, y); ctx.lineTo(x + ww, y + hh); }
                 ctx.stroke(); ctx.globalAlpha = 1; break;
@@ -392,7 +407,7 @@ export class Painter {
         // line's origin to its baseline), `ascent` is `d`, `descent` is `h`. Vertical placement is the original's formula for
         // the baseline of the first line; the glyphs are drawn relative to the baseline minus `g`.
         const lineHeight = w.lineHeight || m.baseline;
-        const imgW = () => MOD_ICON_WIDTH;
+        const imgW = (n: number) => this.nameIconWidth(n);
         const lines = wrapText(m, w.text, ww > 0 ? ww : undefined, imgW);
         const n = lines.length;
         // Vertical placement exactly as the client's drawLines (la.java): 0 top, 1 centre, 2 bottom, 3 distribute the leftover
@@ -417,6 +432,11 @@ export class Painter {
         }
     }
 
+    private nameIconWidth(n: number): number {
+        const icons = this.sprites.get(NAME_ICONS_SPRITE);
+        return icons && n >= 0 && n < icons.sheet.frames.length ? icons.sheet.width : 0;
+    }
+
     /** Draws one line (with <col>/<shad> tags) with the pen starting at x and the baseline at y. */
     drawLine(ctx: CanvasRenderingContext2D, font: NativeFont, text: string, x: number, baseline: number, state: { c: number; shadow: number; base: number; under?: number; strike?: number }) {
         const m = font.metrics;
@@ -436,7 +456,11 @@ export class Painter {
                 else if (tag.startsWith("str=")) { const v = parseInt(tag.slice(4), 16); if (!Number.isNaN(v)) state.strike = v & 0xffffff; }
                 else if (tag === "str") state.strike = state.c;
                 else if (tag === "/str") state.strike = -1;
-                else if (tag.startsWith("img=")) { pen += MOD_ICON_WIDTH; prev = -1; }
+                else if (tag.startsWith("img=")) {
+                    // la.java: icon top = baseline - icon height; the pen advances by the sprite width
+                    const n = Number(tag.slice(4)), icons = this.sprites.get(NAME_ICONS_SPRITE), f = icons?.sheet.frames[n];
+                    if (icons && f) { const cv = icons.frames[n]; if (cv && f.width && f.height) ctx.drawImage(cv, pen + f.offsetX, baseline - icons.sheet.height + f.offsetY); pen += icons.sheet.width; prev = -1; }
+                }
                 continue;
             }
             const ch = t.character;

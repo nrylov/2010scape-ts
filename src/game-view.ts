@@ -54,18 +54,19 @@ export class GameView {
     window.addEventListener('keyup', this.onKeyUp, true);
     plugins.setTypingProbe(() => this.typing);
     this.ui = new Rs623Ui(cache, () => undefined, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() } }, {});
+    this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     stage.appendChild(this.sceneCanvas);
-    stage.appendChild(this.ui.canvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
+    stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
-    window.addEventListener('mousemove', this.onMouseMove, true);
     this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
+    window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
     this.ui.sceneMenu = () => this.sceneEntries();
@@ -92,11 +93,12 @@ export class GameView {
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
   private publicChat(body: Uint8Array) {
     if (!this.huffman) return;
-    const r = new Reader(body), index = r.u16(); r.u16(); r.u8();
+    const r = new Reader(body), index = r.u16(), effects = r.u16(); r.u8();
     const length = r.smart();
     const text = decodeText(this.huffman.decompress(body, r.pos, length).text);
     const w = this.session.world, p = w.players.get(index);
     const name = p?.name ?? (index === w.index ? this.username : '');
+    this.overhead.say(index === w.index ? 'self' : `p${index}`, text, effects);
     this.ui.commands.chat.add(2, text, name, name, name, 0);
     this.ui.runtime.markChat();
   }
@@ -129,9 +131,9 @@ export class GameView {
     // Click feedback (original uba.a): cross at the pointer when the action runs; yellow = walk, red = entity action.
     return entries.length ? entries.map(e => ({ ...e, run: () => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, !(e.option === 'Walk here' && e.target === '')); return e.run(); } })) : undefined;
   }
+  private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
   private leftClickScene() { this.sceneEntries()?.[0]?.run(); }
-  private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
 
   // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
   private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
@@ -152,18 +154,25 @@ export class GameView {
   private minimapSnapshot(): MinimapSnapshot | undefined {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
+    if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
     const dots = [] as { x: number; y: number; kind: number }[];
     for (const n of w.npcs.values()) dots.push({ x: n.x + 0.5, y: n.y + 0.5, kind: 1 });
-    if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
     for (const p of w.players.values()) if (p.index !== w.index) dots.push({ x: p.x + 0.5, y: p.y + 0.5, kind: 2 });
-    return { worldX: w.x + 0.5, worldY: w.y + 0.5, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: [...this.minimapTiles.values()], icons: [], dots };
+    return { worldX: w.x + 0.5, worldY: w.y + 0.5, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: [...this.minimapTiles.values()], icons: [], dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
+  }
+
+  /** Server face-entity value -> actor id: 32768 + n is player index n, other values are NPC indices; null/0xffff = none. */
+  private faceTargetId(v: number | null | undefined): string | null {
+    if (v == null || v === 0xffff) return null;
+    if (v >= 32768) { const i = v - 32768; return i === this.session.world.index ? 'self' : `p${i}`; }
+    return `n${v}`;
   }
 
   private actorList() {
     const w = this.session.world, out: import('./render/actors/index.ts').ActorInput[] = [];
-    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection });
-    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection });
-    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null });
+    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection, faceTarget: this.faceTargetId(w.faceEntity) });
+    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection, faceTarget: this.faceTargetId(p.faceEntity) });
+    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null });
     return out;
   }
 
@@ -174,7 +183,7 @@ export class GameView {
     (window as any).__scene = scene;
     this.sceneCanvas.style.display = '';
     this.layout();
-    scene.setFollow(() => ({ x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }));
+    scene.setFollow(() => { const p = scene.actors.positionOf('self'); return p ? { x: p.x + 0.5, y: p.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }; });
     scene.onFrame = dt => this.frame(dt);
     scene.setActorProvider(() => this.actorList());
     this.picker = new EntityPicker(this.cache, () => this.scene, this.session);
@@ -194,14 +203,14 @@ export class GameView {
   private frame(dt: number) {
     const cam = this.plugins.camera;
     const held = this.arrows;
-    if (held.has('ArrowLeft')) cam.yaw -= 0.5 * dt; if (held.has('ArrowRight')) cam.yaw += 0.5 * dt;
+    if (held.has('ArrowLeft')) cam.yaw += 0.5 * dt; if (held.has('ArrowRight')) cam.yaw -= 0.5 * dt;
     if (held.has('ArrowUp')) cam.pitch += 0.3 * dt; if (held.has('ArrowDown')) cam.pitch -= 0.3 * dt;
     this.plugins.cameraUpdate(dt);
-    cam.yaw = ((cam.yaw % 2048) + 2048) % 2048; cam.pitch = Math.min(1024, Math.max(128, cam.pitch));
-    this.scene?.setCamera({ yaw: cam.yaw / 2048 * Math.PI * 2, pitch: cam.pitch / 2048 * Math.PI * 2, distance: 1300 / cam.zoom });
     this.hitsplats.frame(performance.now());
     this.overhead.frame(performance.now());
     this.cross.frame(performance.now());
+    cam.yaw = ((cam.yaw % 2048) + 2048) % 2048; cam.pitch = Math.min(1024, Math.max(128, cam.pitch));
+    this.scene?.setCamera({ yaw: cam.yaw / 2048 * Math.PI * 2, pitch: cam.pitch / 2048 * Math.PI * 2, distance: 1300 / cam.zoom });
   }
   /** Fixed 765x503 frame, aspect-fitted and centred. (Resizable mode comes with the interface-size milestone.) */
   private layout() {
@@ -209,8 +218,6 @@ export class GameView {
     const v = this.viewport;
     if (v && this.scene) {
       const sc = this.sceneCanvas.style, ox = (this.stage.clientWidth - FIXED_WIDTH * s) / 2, oy = (this.stage.clientHeight - FIXED_HEIGHT * s) / 2;
-    this.hitsplats.frame(performance.now());
-    this.overhead.frame(performance.now());
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);

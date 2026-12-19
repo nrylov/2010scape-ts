@@ -81,7 +81,9 @@ export class NativeInterfaces {
         const id = stack.popInt(), width = opcode === 4125 ? 0 : stack.popInt(), text = stack.popString();
         if (text === null) throw new Error('Null native font text');
         const font = (await this.assets.font(id)).metrics;
-        const imageWidth = () => 13; // inline <img> mod icons: nominal width until the icon sprite sheet is wired
+        // inline <img=n> chat icons come from sprite group 'name_icons' (archive 8 group 1455); advance = sprite width (gda.java A())
+        const icons = text.includes('<img=') ? await this.assets.sprite(1455).catch(() => null) : null;
+        const imageWidth = (n: number) => icons && n >= 0 && n < icons.frames.length ? icons.width : 0;
         stack.pushInt(opcode === 4125 ? measureText(font,text,imageWidth) : opcode === 4108 ? wrapText(font,text,width,imageWidth).length : Math.max(0,...wrapText(font,text,width,imageWidth).map(line => measureText(font,line,imageWidth)))); return true;
       }
       return await this.commands.execute(opcode,secondary,stack) || await queries.execute(opcode,secondary,stack) || await itemQueries.execute(opcode,secondary,stack)
@@ -111,8 +113,11 @@ export class NativeInterfaces {
     log.ids.push(id);
     if (log.ids.length > 512) { log.ids.splice(0,256); log.base += 256; }
   }
-  private run(invocation: ScriptInvocation, depth = 0): Promise<ScriptResult> {
-    this.depth = depth; return this.vm.run({instructionLimit:1_000_000,...invocation,signal:this.controller.signal});
+  private async run(invocation: ScriptInvocation, depth = 0): Promise<ScriptResult> {
+    this.depth = depth;
+    this.state.beginBatch(); // coalesce the script's relayout calls into one pass (see InterfaceState.relayout)
+    try { return await this.vm.run({instructionLimit:1_000_000,...invocation,signal:this.controller.signal}); }
+    finally { this.state.endBatch(); }
   }
   script(invocation: ScriptInvocation) { return this.enqueue(() => this.run(invocation)); }
   private async hook(widget: WidgetInstance, command: number, event: Partial<WidgetEventContext> = {}, depth = 0) {
