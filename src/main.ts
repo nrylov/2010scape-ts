@@ -34,6 +34,7 @@ async function boot() {
     const session = openGameSession(`${proto}://${location.host}/socket`, username, password, config.login);
     (window as any).__session = session;
     const view = new GameView(stage, session, cache, plugins);
+    view.username = username;
     (window as any).__view = view;
     session.loginReady.then(() => {
       active = session;

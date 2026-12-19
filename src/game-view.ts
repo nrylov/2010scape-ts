@@ -1,5 +1,8 @@
 import type { Session } from './game/session.ts';
 import type { ScriptCache } from './ui/script.ts';
+import { Huffman, decodeText } from './game/shared/huffman.ts';
+import { Reader } from './game/shared/binary.ts';
+import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
@@ -19,7 +22,11 @@ export class GameView {
   private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing });
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (this.ui.canvas.style.display === 'none') return;
-    if (e.code === 'Enter' || e.code === 'NumpadEnter') { this.typing = !this.typing; return; }
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      // Outside typing mode Enter only enters it (the empty Enter must not reach the chat scripts); inside, Enter submits and leaves it.
+      if (!this.typing) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); return; }
+      this.typing = false; this.update(); return;
+    }
     if (e.code === 'Escape') { this.typing = false; return; }
     if (e.code.startsWith('Arrow') && !this.typing) { this.arrows.add(e.code); }
     if (this.plugins.keyDown(this.keyInfo(e))) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -45,7 +52,7 @@ export class GameView {
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { if (op === 61) this.publicChat(body); void this.ui.packet(op, body); });
     this.off = session.subscribe(() => this.update());
     window.addEventListener('resize', this.onResize);
   }
@@ -54,7 +61,29 @@ export class GameView {
     void this.session.ready.then(() => this.startScene()).catch(e => console.error('scene start failed', e));
   }
 
+  username = '';
+  private huffman?: Huffman;
+  /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
+  private publicChat(body: Uint8Array) {
+    if (!this.huffman) return;
+    const r = new Reader(body), index = r.u16(); r.u16(); r.u8();
+    const length = r.smart();
+    const text = decodeText(this.huffman.decompress(body, r.pos, length).text);
+    const w = this.session.world, p = w.players.get(index);
+    const name = p?.name ?? (index === w.index ? this.username : '');
+    this.ui.commands.chat.add(2, text, name, name, name, 0);
+    this.ui.runtime.markChat();
+  }
+
+  private async loadHuffman() {
+    const group = (await this.cache.table(10)).names.get(nameHash('huffman'));
+    if (group === undefined) throw new Error('World cache has no text codec');
+    this.huffman = new Huffman((await this.cache.files(10, group)).values().next().value!);
+    this.ui.setHuffman(this.huffman);
+  }
+
   private async startScene() {
+    void this.loadHuffman().catch(e => console.error('chat codec unavailable', e));
     const world = this.session.world;
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene;
@@ -98,7 +127,7 @@ export class GameView {
   }
   private update() {
     const w = this.session.world;
-    this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}`;
+    this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
   dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.ui.dispose(); }
 }

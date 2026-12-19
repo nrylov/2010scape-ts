@@ -14,8 +14,7 @@ import { rs623Bus } from "./bus";
 import { HostCommands } from "./hostCommands";
 import { Rs623ItemIcons } from "./itemIconsImpl";
 import type { ItemIconRenderer } from "./itemIconsImpl";
-type Huffman = { compress(a: Uint8Array, b: number, c: number, d: Uint8Array, e: number): number };
-const tryLoadOsrsHuffman = (_c: unknown): Huffman | undefined => undefined; // chat comes in a later milestone
+import type { Huffman } from "../game/shared/huffman";
 import { parseChatPrefix } from "./chat";
 import { Rs623Outgoing, type Rs623Transport } from "./outgoing";
 import { Rs623Menu, MENU_FONT, mouseOverText } from "./menu";
@@ -49,6 +48,7 @@ export class Rs623Ui {
     private readonly baseLevels = new Array<number>(25).fill(1);
     private readonly xp = new Array<number>(25).fill(0);
     private dirty = true;
+    private lastKeyAt = -1e9;
     private raf = 0;
     private tickTimer = 0;
     private unsubscribe?: () => void;
@@ -61,6 +61,8 @@ export class Rs623Ui {
     private inputTimer = 0;
     private cacheSystem: ScriptCache;
     private huffman: Huffman | undefined;
+    /** Text codec (cache index 10 "huffman"); chat cannot be sent until the host provides it. */
+    setHuffman(h: Huffman) { this.huffman = h; }
     /** Login/lobby screens (options.gamePackets === false): press and release reach every widget under the pointer, not just
      * the topmost, and the game's input model (menu, drag, keys) is not used; see attachLoginInput. */
     private readonly stackedPointer: boolean;
@@ -157,6 +159,7 @@ export class Rs623Ui {
         const loop = (t: number) => {
             this.raf = requestAnimationFrame(loop);
             // Minimap, compass and animated models change without server input: repaint them at ~25 fps.
+            if (t - this.lastKeyAt < 500) this.dirty = true;
             if (this.dirty || (this.painter.animating && t - lastAnim >= 40)) { this.dirty = false; lastAnim = t; try { this.paint(); } catch (e) { this.noteError(e); this.dirty = true; } }
         };
         this.raf = requestAnimationFrame(loop);
@@ -215,12 +218,9 @@ export class Rs623Ui {
     /** chat_sendpublic: colour/effect prefixes are stripped like ot.a; the text goes out Huffman-coded (client packet 34). */
     sendPublicChat(raw: string) {
         const { colour, effect, text } = parseChatPrefix(raw);
-        this.huffman ??= tryLoadOsrsHuffman(this.cacheSystem);
         const bytes = Uint8Array.from(Array.from(text.slice(0, 80), (ch) => ch.charCodeAt(0) & 255));
         if (!this.huffman) { console.warn("[rs623 ui] chat Huffman table unavailable; message not sent"); return; }
-        const dst = new Uint8Array(bytes.length * 2 + 8);
-        const end = this.huffman.compress(bytes, 0, bytes.length, dst, 0);
-        this.out.publicChat(colour, effect, bytes.length, dst.subarray(0, end));
+        this.out.publicChat(colour, effect, bytes.length, this.huffman.compress(bytes));
     }
 
     // ---- debug hooks (also used by tests/screenshots) ----
@@ -390,6 +390,7 @@ export class Rs623Ui {
             if (!this.input.wantsKeys()) return;
             if (ev.key === "Escape" && this.menu.open) { this.menu.close(); this.dirty = true; swallow(ev); return; }
             this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0);
+            this.lastKeyAt = performance.now(); // widget hooks run on the next input step; keep repainting until they settle
             const code = AWT[ev.keyCode] ?? ev.keyCode;
             if (typed || code === 10 || code === 8 || code === 127 || code === 9 || (ev.keyCode >= 112 && ev.keyCode <= 123)) { ev.stopImmediatePropagation(); ev.preventDefault(); }
         };
