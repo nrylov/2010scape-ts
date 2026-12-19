@@ -75,6 +75,7 @@ export class WidgetCommands {
       this.state.changed(widget); return true;
     }
     if (GETTERS.has(opcode)) {
+      this.state.flushLayout();
       switch (opcode) {
         case 1500: push(widget.layout.x); break; case 1501: push(widget.layout.y); break;
         case 1502: push(widget.layout.width); break; case 1503: push(widget.layout.height); break;

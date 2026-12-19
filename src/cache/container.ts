@@ -1,5 +1,6 @@
 import { CacheReader } from './binary.ts';
 import { bunzip2 } from './bzip2.ts';
+import { time } from '../scene/prof.ts';
 
 const MAX_OUTPUT = 32 * 1024 * 1024;
 
@@ -19,7 +20,7 @@ export async function decodeContainer(raw: Uint8Array): Promise<Uint8Array> {
   if (r.remaining === 2) r.take(2);
   let output: Uint8Array;
   if (compression === 0) output = payload.slice();
-  else if (compression === 1) output = bunzip2(payload, uncompressedLength);
+  else if (compression === 1) output = time('cache.bzip2', () => bunzip2(payload, uncompressedLength));
   else output = await gunzipBounded(payload, uncompressedLength);
   if (output.length !== uncompressedLength) throw new Error(`Container decompression length mismatch: ${output.length} != ${uncompressedLength}`);
   return output;

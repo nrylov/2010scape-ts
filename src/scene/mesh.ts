@@ -59,3 +59,44 @@ export interface SquareMesh {
   minY: number; maxY: number;
   diagnostics: string[];
 }
+
+import { slice } from './sched.ts';
+
+/** A spatial cell of a square's vertex buffer: a contiguous triangle range plus exact bounds (batch-relative GL units) for culling. */
+export interface MeshCell { first: number; count: number; alpha: boolean; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
+export const CELL_TILES = 16;
+const CELL_UNITS = CELL_TILES * 128, CELLS_PER_SIDE = 64 / CELL_TILES;
+
+/**
+ * Reorders a square's triangles into CELL_TILES x CELL_TILES spatial cells (stable within a cell, opaque section first, then the
+ * alpha section) so the renderer can frustum- and distance-cull below square granularity: the whole 3x3 squares used to be drawn
+ * (2.3M vertices) whenever any part of them was visible, whatever the draw distance. Cell bounds are exact vertex extents.
+ */
+export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, totalVertices: number): Promise<{ data: Uint8Array; cells: MeshCell[] }> {
+  const out = new Uint8Array(data.byteLength);
+  const src32 = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dst32 = new Uint32Array(out.buffer);
+  const srcF = new Float32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dstF = new Float32Array(out.buffer);
+  const cells: MeshCell[] = [];
+  const TRI_WORDS = 27, N = CELLS_PER_SIDE * CELLS_PER_SIDE;
+  for (const [from, to, alpha] of [[0, opaqueVertices, false], [opaqueVertices, totalVertices, true]] as const) {
+    const tris = (to - from) / 3; if (tris <= 0) continue;
+    const cellOf = new Uint8Array(tris), counts = new Uint32Array(N);
+    for (let t = 0; t < tris; t++) {
+      if ((t & 16383) === 16383) await slice();
+      const w = (from + t * 3) * 9, cx = Math.min(CELLS_PER_SIDE - 1, Math.max(0, Math.floor(srcF[w] / CELL_UNITS))), cz = Math.min(CELLS_PER_SIDE - 1, Math.max(0, Math.floor(-srcF[w + 2] / CELL_UNITS)));
+      const c = cx * CELLS_PER_SIDE + cz; cellOf[t] = c; counts[c]++;
+    }
+    const start = new Uint32Array(N), fill = new Uint32Array(N); let acc = from / 3;
+    for (let c = 0; c < N; c++) { start[c] = acc; acc += counts[c]; }
+    for (let t = 0; t < tris; t++) { if ((t & 8191) === 8191) await slice(); const c = cellOf[t], d = (start[c] + fill[c]++) * TRI_WORDS, s = (from + t * 3) * 9; for (let k = 0; k < TRI_WORDS; k++) dst32[d + k] = src32[s + k]; }
+    for (let c = 0; c < N; c++) {
+      if (!counts[c]) continue;
+      const first = start[c] * 3, count = counts[c] * 3;
+      let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
+      await slice();
+      for (let v = first; v < first + count; v++) { const w = v * 9, x = dstF[w], y = dstF[w + 1], z = dstF[w + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+      cells.push({ first, count, alpha, x0, x1, y0, y1, z0, z1 });
+    }
+  }
+  return { data: out, cells };
+}

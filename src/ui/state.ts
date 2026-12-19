@@ -24,6 +24,8 @@ export interface WidgetInstance extends WidgetDefinition {
   itemId: number; itemCount: number; itemCountMode: number; itemAlternate: boolean;
   animationFrame: number; animationCycle: number;
   revision: number;
+  /** relayout pass that last visited this widget (replaces a per-pass Set) */
+  layoutPass?: number;
   alive: boolean;
 }
 export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, WidgetDefinition>>; }
@@ -142,23 +144,37 @@ export class InterfaceState {
     this.groups.delete(group);
   }
   changed(widget: WidgetInstance) { if (!widget.alive) throw new Error('Widget is no longer live'); widget.revision++; }
+  /**
+   * Re-lays out every live widget. While a script batch is open (see beginBatch) the work is deferred and coalesced into one
+   * pass: scripts that build hundreds of components (cc_create + cc_setposition ...) used to relayout the whole tree per
+   * command, O(n^2) with a Set allocation per widget. Readers of layout results call flushLayout() first.
+   */
   relayout() {
-    const done = new Set<WidgetInstance>(), visiting = new Set<WidgetInstance>();
+    if (this.batchDepth > 0) { this.layoutDirty = true; return; }
+    this.layoutDirty = false; this.layoutNow();
+  }
+  private batchDepth = 0; private layoutDirty = false; private layoutPass = 0;
+  beginBatch() { this.batchDepth++; }
+  endBatch() { if (--this.batchDepth === 0 && this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
+  /** Applies a deferred relayout now (cheap when nothing is pending). */
+  flushLayout() { if (this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
+  private layoutNow() {
+    const pass = ++this.layoutPass, stack: WidgetInstance[] = [];
     const update = (widget: WidgetInstance, dynamicParent?: WidgetInstance) => {
-      if (done.has(widget)) return;
-      if (visiting.has(widget) || visiting.size >= 128) throw new Error('Cyclic or excessive widget parent chain');
-      visiting.add(widget);
+      if (widget.layoutPass === pass) return;
+      if (stack.includes(widget) || stack.length >= 128) throw new Error('Cyclic or excessive widget parent chain');
+      stack.push(widget);
       const parent = dynamicParent ?? (widget.parent !== -1 ? this.groups.get(widget.parent >>> 16)?.get(widget.parent & 65535) : undefined);
-      const attachment = !parent ? [...this.attachments].find(([, group]) => group === widget.id >>> 16) : undefined;
-      const host = parent ?? (attachment ? this.groups.get(attachment[0] >>> 16)?.get(attachment[0] & 65535) : undefined);
+      let host = parent;
+      if (!host) for (const [anchor, group] of this.attachments) if (group === widget.id >>> 16) { host = this.groups.get(anchor >>> 16)?.get(anchor & 65535); break; }
       if (host) update(host);
       widget.layout = layoutWidget(widget, host ? host.scrollWidth || host.layout.width : this.width, host ? host.scrollHeight || host.layout.height : this.height, widget.layout);
       widget.scrollX = Math.max(0, Math.min(widget.scrollX, widget.scrollWidth - widget.layout.width));
       widget.scrollY = Math.max(0, Math.min(widget.scrollY, widget.scrollHeight - widget.layout.height));
-      visiting.delete(widget); done.add(widget);
+      stack.pop(); widget.layoutPass = pass;
       for (const child of widget.children) if (child) update(child, widget);
     };
-    for (const widget of this.all()) update(widget);
+    for (const group of this.groups.values()) for (const widget of group.values()) update(widget);
   }
   reset() {
     this.epoch++;

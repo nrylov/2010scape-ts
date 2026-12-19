@@ -2,6 +2,7 @@ import { xtea } from './xtea.ts';
 import { decodeContainer } from './container.ts';
 import { crc32 } from './crc32.ts';
 import { whirlpool } from './whirlpool.ts';
+import { time } from '../scene/prof.ts';
 import { decodeReferenceTable, splitGroup, type ReferenceTable } from './reference.ts';
 
 export interface PublicKey { modulus: string; exponent?: string; }
@@ -41,8 +42,8 @@ export class CacheRepository {
         const entry = this.master?.[archive];
         if (!entry || !entry.crc && entry.hash.every(byte => byte === 0)) throw new Error(`Archive ${archive} is absent`);
         const raw = await this.source.request(255, archive);
-        if (crc32(raw) !== entry.crc || !same(whirlpool(raw), entry.hash)) throw new Error(`Archive ${archive} checksum failed`);
-        const decoded = decodeReferenceTable(await decodeContainer(raw));
+        if (crc32(raw) !== entry.crc || !same(time('cache.whirlpool(table)', () => whirlpool(raw)), entry.hash)) throw new Error(`Archive ${archive} checksum failed`);
+        const plain = await decodeContainer(raw), decoded = time('cache.refTable', () => decodeReferenceTable(plain));
         if (decoded.version !== entry.version) throw new Error(`Archive ${archive} version mismatch`);
         return decoded;
       })();
@@ -59,7 +60,7 @@ export class CacheRepository {
         const table = await this.table(archive), entry = table.groups.get(group);
         if (!entry) throw new Error(`Cache group ${cacheKey} is absent`);
         const raw = await this.source.request(archive, group);
-        if (crc32(raw) !== entry.crc || entry.whirlpool && !same(whirlpool(raw), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`);
+        if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`);
         let bytes = raw;
         if (key && (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295))) throw new Error('Invalid map XTEA key');
         if (key?.some(k => k !== 0)) {
@@ -67,9 +68,9 @@ export class CacheRepository {
           bytes = raw.slice();
           const length = new DataView(raw.buffer, raw.byteOffset + 1, 4).getUint32(0) + (raw[0] === 0 ? 0 : 4);
           const blockLength = Math.floor(length / 8) * 8;
-          bytes.set(xtea(raw.subarray(5, 5 + blockLength), key, true), 5);
+          bytes.set(time('cache.xtea', () => xtea(raw.subarray(5, 5 + blockLength), key, true)), 5);
         }
-        return splitGroup(await decodeContainer(bytes), entry.files);
+        const plain = await decodeContainer(bytes); return time('cache.split', () => splitGroup(plain, entry.files));
       })();
       if (this.groups.size >= 64) this.groups.delete(this.groups.keys().next().value!);
       this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));

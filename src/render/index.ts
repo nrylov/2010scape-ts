@@ -12,7 +12,8 @@
 import { SceneData, type RegionOptions, type SceneCache } from '../scene/region.ts';
 import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
-import { VERTEX_STRIDE, type SquareMesh } from '../scene/mesh.ts';
+import { VERTEX_STRIDE, bucketIntoCells, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
+import { slice } from '../scene/sched.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
@@ -21,17 +22,17 @@ import { renderMinimap } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 
 export type Quality = 'high' | 'safe';
-export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; }
+export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
 export const QUALITY: Record<Quality, QualitySettings> = {
-  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: 36, water: true, textures: true },
-  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true },
+  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: 36, water: true, textures: true, renderScale: 1 },
+  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, renderScale: 0.75 },
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
 export interface LoadRegionOptions { radius?: number; plane?: number; onProgress?: (done: number, total: number) => void; }
 export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; }
 
-interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; }
+interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; }
 
 export type { CameraState, SceneCache };
 export { QUALITY as QUALITY_PRESETS };
@@ -94,7 +95,7 @@ export class SceneRenderer {
       if (!this.batches.has(key)) {
         const mesh = await this.data.buildSquare(sx, sy, plane);
         await this.textures.prepare(mesh.data);
-        this.upload(mesh);
+        await this.upload(mesh);
       }
       options.onProgress?.(++done, squares.length);
     }
@@ -157,11 +158,14 @@ export class SceneRenderer {
    * (the original fixed minimap uses 4). Async because wall locs are resolved from the cache. Draw it rotated by the camera yaw.
    */
   renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane); }
-  setQuality(q: Quality) { this.quality = q; }
+  setQuality(q: Quality) { this.quality = q; if (this.lastSize) this.resize(...this.lastSize); }
   get environment(): RegionEnvironment { return this.env; }
 
+  private lastSize?: [number, number, number];
   resize(width: number, height: number, dpr = 1) {
-    const w = Math.max(1, Math.floor(width * dpr)), h = Math.max(1, Math.floor(height * dpr));
+    this.lastSize = [width, height, dpr];
+    const k = QUALITY[this.quality].renderScale;
+    const w = Math.max(1, Math.floor(width * dpr * k)), h = Math.max(1, Math.floor(height * dpr * k));
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
   }
   start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
@@ -179,11 +183,17 @@ export class SceneRenderer {
     for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
-  private upload(mesh: SquareMesh) {
+  private async upload(mesh: SquareMesh) {
     const gl = this.gl, key = (mesh.sx << 8) | mesh.sy;
     this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
+    const { data, cells } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices);
+    mesh.data = data;
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
-    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+    // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
+    const CHUNK = 1 << 20;
+    for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(); }
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     const S = VERTEX_STRIDE;
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
@@ -192,7 +202,7 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    this.batches.set(key, { mesh, vao, vbo });
+    this.batches.set(key, { mesh, vao, vbo, cells });
   }
 
   private ensureTarget(w: number, h: number, samples: number) {
@@ -266,36 +276,44 @@ export class SceneRenderer {
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1); gl.activeTexture(gl.TEXTURE0); }
 
-    // visible batches (frustum + distance)
+    // visible cells (frustum + distance), per 16x16-tile cell of every loaded square
     const vp = this.viewProj;
-    const visible: Batch[] = [];
+    const visibleOpaque: [Batch, MeshCell][] = [], visibleAlpha: [Batch, MeshCell][] = [];
+    let visibleBatches = 0;
+    const reach = far + 512; // = the projection's far plane, so culling never changes the picture
     for (const b of this.batches.values()) {
-      const m = b.mesh, x0 = m.originX * 128, z0 = -(m.originY * 128 + 64 * 128), x1 = x0 + 64 * 128, z1 = z0 + 64 * 128;
-      const cx = Math.max(x0, Math.min(eye[0], x1)), cz = Math.max(z0, Math.min(eye[2], z1));
-      if (Math.hypot(cx - eye[0], cz - eye[2]) > far + 256) continue;
-      if (!aabbVisible(vp, x0, m.minY, z0, x1, m.maxY + 1, z1)) continue;
-      visible.push(b);
+      const m = b.mesh, ox = m.originX * 128, oz = -(m.originY * 128);
+      const bx0 = ox, bz0 = oz - 64 * 128, bx1 = ox + 64 * 128, bz1 = oz;
+      const nx = Math.max(bx0, Math.min(eye[0], bx1)), nz = Math.max(bz0, Math.min(eye[2], bz1));
+      if (Math.hypot(nx - eye[0], nz - eye[2]) > reach) continue;
+      let any = false;
+      for (const c of b.cells) {
+        const x0 = ox + c.x0, x1 = ox + c.x1, z0 = oz + c.z0, z1 = oz + c.z1;
+        const dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1);
+        if (dx * dx + dz * dz > reach * reach) continue;
+        if (!aabbVisible(vp, x0, c.y0, z0, x1, c.y1 + 1, z1)) continue;
+        (c.alpha ? visibleAlpha : visibleOpaque).push([b, c]); any = true;
+      }
+      if (any) visibleBatches++;
     }
     let draws = 0, verts = 0;
     gl.uniform1i(u.u_pass, 0);
     gl.disable(gl.BLEND);
     gl.uniform1f(u.u_yaw, 0);
-    for (const b of visible) {
-      gl.bindVertexArray(b.vao);
-      gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
-      if (b.mesh.opaqueVertices) { gl.drawArrays(gl.TRIANGLES, 0, b.mesh.opaqueVertices); draws++; verts += b.mesh.opaqueVertices; }
-    }
+    let bound: Batch | undefined;
+    const drawCells = (list: [Batch, MeshCell][]) => {
+      for (const [b, c] of list) {
+        if (bound !== b) { bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128)); }
+        gl.drawArrays(gl.TRIANGLES, c.first, c.count); draws++; verts += c.count;
+      }
+      bound = undefined;
+    };
+    drawCells(visibleOpaque);
     this.actors.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    for (const b of visible) {
-      const n = b.mesh.totalVertices - b.mesh.opaqueVertices;
-      if (!n) continue;
-      gl.bindVertexArray(b.vao);
-      gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
-      gl.drawArrays(gl.TRIANGLES, b.mesh.opaqueVertices, n); draws++; verts += n;
-    }
+    drawCells(visibleAlpha);
     this.actors.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
@@ -306,7 +324,7 @@ export class SceneRenderer {
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
     const cpu = performance.now() - t0;
-    this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches: visible.length };
+    this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches };
   }
 
   /** Blocks until the GPU finished the last frame and returns the elapsed wall time; for benchmarks only. */

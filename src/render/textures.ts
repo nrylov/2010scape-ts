@@ -7,6 +7,8 @@
  * square, so only the textures that are on screen are ever generated.
  */
 import type { SceneCache } from '../scene/region.ts';
+import { time } from '../scene/prof.ts';
+import { slice } from '../scene/sched.ts';
 import type { MaterialTable } from '../scene/materials.ts';
 import { ByteBuffer } from './texgen/ByteBuffer.ts';
 import { IndexedSprite } from './texgen/IndexedSprite.ts';
@@ -44,6 +46,17 @@ export function decodeSprite(bytes: Uint8Array): IndexedSprite {
   sprite.width = width; sprite.height = height; sprite.xOffset = xo[0]; sprite.yOffset = yo[0]; sprite.subWidth = ws[0]; sprite.subHeight = hs[0];
   sprite.palette = palette; sprite.pixels = pixels;
   return sprite;
+}
+
+/** 2x2 box filter of an RGBA8 image `size` pixels wide (what generateMipmap does for UNSIGNED_BYTE RGBA). */
+function halve(src: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
+  const n = size >> 1, out = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const a = ((2 * y) * size + 2 * x) * 4, b = a + 4, c = a + size * 4, d = c + 4, o = (y * n + x) * 4;
+    out[o] = (src[a] + src[b] + src[c] + src[d] + 2) >> 2; out[o + 1] = (src[a + 1] + src[b + 1] + src[c + 1] + src[d + 1] + 2) >> 2;
+    out[o + 2] = (src[a + 2] + src[b + 2] + src[c + 2] + src[d + 2] + 2) >> 2; out[o + 3] = (src[a + 3] + src[b + 3] + src[c + 3] + src[d + 3] + 2) >> 2;
+  }
+  return out;
 }
 
 export class TextureAtlas implements TextureLoader {
@@ -107,7 +120,7 @@ export class TextureAtlas implements TextureLoader {
       const file = (await this.cache.files(9, id)).get(0);
       if (file) {
         const buf = new ByteBuffer(file);
-        const texture = new ProceduralTexture(buf, true);
+        const texture = time('tex.parseDef', () => new ProceduralTexture(buf, true));
         buf.readUnsignedByte(); const flipV = buf.readUnsignedByte() === 1; buf.readUnsignedByte(); buf.readUnsignedByte(); buf.readUnsignedByte();
         const animU = buf.readByte(), animV = buf.readByte();
         def = { id, texture, flipV, animU, animV };
@@ -115,7 +128,7 @@ export class TextureAtlas implements TextureLoader {
         for (const dep of texture.textureDependencies) await this.load(dep);
         for (const s of texture.spriteDependencies) if (!this.sprites.has(s)) {
           const f = (await this.cache.files(8, s)).get(0);
-          if (f) this.sprites.set(s, decodeSprite(f));
+          if (f) this.sprites.set(s, time('tex.decodeSprite', () => decodeSprite(f)));
         }
       }
     } catch (e) { console.warn('texture', id, e); def = null; this.failed.add(id); }
@@ -126,24 +139,25 @@ export class TextureAtlas implements TextureLoader {
   /** Makes sure every material referenced by a square's vertex buffer (id + 1 at word 8) has a layer. */
   prepare(data: Uint8Array): Promise<void> {
     const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
-    const wanted = new Set<number>();
-    for (let i = 16; i < u16.length; i += 18) if (u16[i]) wanted.add(u16[i] - 1);
+    // bitmap instead of a Set: this scans every vertex of a square (hundreds of thousands)
+    const seen = new Uint8Array(65536), wanted: number[] = [];
+    for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } }
     const run = async () => {
       const gl = this.gl;
       let uploaded = false;
       for (const id of wanted) {
+        await slice();
         if (this.layerOf.has(id) || this.failed.has(id)) continue;
         if (this.layerOf.size >= LAYERS) break;
         const def = await this.load(id);
         if (!def) continue;
         const t0 = performance.now();
         let argb: Int32Array;
-        try { argb = def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, 1.0); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
-        const rgba = new Uint8Array(SIZE * SIZE * 4);
-        for (let i = 0; i < argb.length; i++) { const p = argb[i]; rgba[i * 4] = (p >> 16) & 255; rgba[i * 4 + 1] = (p >> 8) & 255; rgba[i * 4 + 2] = p & 255; rgba[i * 4 + 3] = (p >>> 24) & 255; }
+        try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, 1.0)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
+        const rgba = time('tex.toRgba', () => { const r = new Uint8Array(SIZE * SIZE * 4); for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = (p >>> 24) & 255; } return r; });
         const layer = this.layerOf.size;
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SIZE, SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        time('tex.upload', () => { gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SIZE, SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba); let src: Uint8Array<ArrayBuffer> = rgba; for (let lvl = 1, n = SIZE >> 1; n >= 1; lvl++, n >>= 1) { src = halve(src, n * 2); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, lvl, 0, 0, layer, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, src); } }); // CPU box-filter mip chain: no whole-array generateMipmap (256 layers) per batch
         this.layerOf.set(id, layer);
         let mr = 0, mg = 0, mb = 0, n = 0;
         for (let i = 0; i < argb.length; i++) { const p = argb[i]; if ((p >>> 24) >= 128) { mr += (p >> 16) & 255; mg += (p >> 8) & 255; mb += p & 255; n++; } }
@@ -156,7 +170,7 @@ export class TextureAtlas implements TextureLoader {
         this.generationMs += performance.now() - t0;
         uploaded = true;
       }
-      if (uploaded) { gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture); gl.generateMipmap(gl.TEXTURE_2D_ARRAY); }
+      void uploaded;
     };
     this.pending = this.pending.then(run);
     return this.pending;

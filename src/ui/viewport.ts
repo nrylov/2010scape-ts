@@ -57,6 +57,7 @@ export class ViewportCommands {
         return true;
       }
       case 6203: {
+        this.state.flushLayout();
         const viewport = this.state.all().find(widget => widget.id >>> 16 === this.state.top && widget.contentType === 1337);
         if (!viewport) throw new Error('Native scene viewport has not loaded');
         const fit = this.fit(viewport.layout.width,viewport.layout.height); stack.pushInt(fit.width); stack.pushInt(fit.height); return true;

@@ -12,6 +12,8 @@ import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHs
 import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, generatedHeight, tileIndex, DEFAULT_ENV,
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
 import { decodeModel, type DecodedModel } from './model.ts';
+import { time } from './prof.ts';
+import { slice } from './sched.ts';
 import { FLAG_FLOOR_NORM, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { MaterialTable } from './materials.ts';
 
@@ -90,7 +92,7 @@ export class SceneData {
         if (sx < 0 || sy < 0 || sx > 255 || sy > 255) return undefined;
         const g = await this.groupFor('m', sx, sy); if (g === undefined) return undefined;
         const f = await this.cache.files(5, g); const bytes = f.get(0) ?? f.values().next().value;
-        return bytes ? decodeTerrain(bytes) : undefined;
+        return bytes ? time('decodeTerrain', () => decodeTerrain(bytes)) : undefined;
       })();
       this.terrains.set(key, p);
     }
@@ -103,7 +105,7 @@ export class SceneData {
       p = (async () => {
         const g = await this.groupFor('l', sx, sy); if (g === undefined) return [];
         const f = await this.cache.files(5, g, this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
-        return bytes ? decodePlacements(bytes, sx, sy) : [];
+        return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
       })();
       this.placementsCache.set(key, p);
     }
@@ -118,7 +120,7 @@ export class SceneData {
     let p = this.locTypes.get(id);
     if (!p) {
       p = (async () => {
-        try { const data = (await this.cache.files(16, id >>> 8)).get(id & 255); return data ? decodeLocType(id, data) : undefined; }
+        try { const data = (await this.cache.files(16, id >>> 8)).get(id & 255); return data ? time('decodeLocType', () => decodeLocType(id, data)) : undefined; }
         catch (e) { this.diagnostics.push(`loc ${id}: ${(e as Error).message}`); return undefined; }
       })();
       this.locTypes.set(id, p);
@@ -141,7 +143,7 @@ export class SceneData {
     let p = this.models.get(id);
     if (!p) {
       p = (async () => {
-        try { const data = (await this.cache.files(7, id)).get(0); return data ? decodeModel(data) : undefined; }
+        try { const data = (await this.cache.files(7, id)).get(0); return data ? time('decodeModel', () => decodeModel(data)) : undefined; }
         catch (e) { this.diagnostics.push(`model ${id}: ${(e as Error).message}`); return undefined; }
       })();
       this.models.set(id, p);
@@ -217,6 +219,7 @@ export class SceneData {
     const draw: { q: Prepared; mesh: LocMesh | null; px: number; pz: number; py: number; type: number; rotation: number; contour: boolean }[] = [];
     const heightAtCorner = (hp: number, x: number, y: number) => this.height(hp, x, y);
     for (const q of prepared) {
+      await slice();
       const { p, type: lt } = q;
       let sizeX = lt.sizeX, sizeY = lt.sizeY;
       if (p.rotation === 1 || p.rotation === 3) { sizeX = lt.sizeY; sizeY = lt.sizeX; }
@@ -226,7 +229,7 @@ export class SceneData {
       const tileCx = p.x * TILE + 64, tileCz = p.y * TILE + 64;
       const shape = p.shape, rot = p.rotation;
       const add = (modelType: number, rotation: number, px: number, pz: number) => {
-        const m = this.locMesh(lt, modelType, rotation);
+        const m = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
         draw.push({ q, mesh: m, px, pz, py: centerHeight, type: modelType, rotation, contour: lt.contourType === 1 });
       };
       const occ = (x: number, y: number, v: number) => setOcc(x, y, v);
@@ -303,8 +306,9 @@ export class SceneData {
     for (const { tilePlane } of planesToDraw) {
       const blendedBase = blendFor(tilePlane), blendedBridge = tilePlane + 1 <= 3 ? blendFor(tilePlane + 1) : undefined;
       for (let x = ox; x < ox + 64; x++) for (let y = oy; y < oy + 64; y++) {
+        if (y === oy) await slice();
         const bridged = this.bridged(x, y);
-        this.emitTile(x, y, tilePlane, blendedBase, NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials);
+        time('mesh.tile', () => this.emitTile(x, y, tilePlane, blendedBase, NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials));
         if (bridged && blendedBridge) this.emitTile(x, y, tilePlane + 1, blendedBridge, NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials);
       }
     }
@@ -312,7 +316,8 @@ export class SceneData {
     // --- locs
     for (const d of draw) {
       if (!d.mesh) continue;
-      this.emitLoc(d.mesh, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit);
+      await slice();
+      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
 
     const o = opaque.finish(), a = alpha.finish();
