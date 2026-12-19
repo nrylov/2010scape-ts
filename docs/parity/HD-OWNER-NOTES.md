@@ -23,3 +23,9 @@ through the tree), whereas the original shows uniform dark green leaf texture wi
 against the original client: loc model recolour/retexture tables (recolorFrom/To, retextureFrom/To applied per loc type),
 multi-model/shape selection (loc `types`/shape ids choose models), face colour vs texture priority, alpha/transparent
 foliage faces (render types), model scaling/offset opcodes, and texture id -> material mapping for the leaf texture.
+
+## Login title scene (owner, same day)
+local/ref-owner/title-scene-ours.png: in the animated 3D login background many things are not rendering correctly (e.g. heavy
+flat fog wall hiding the distance, objects/props missing or mis-shaded, teal-tinted ground). Treat as part of the same
+fidelity workstream: the title scene (region 37_69 area) exercises fog, skybox/sky colour, custom lighting from the
+region environment record, and special models. Verify it against the regular client's login screen.
