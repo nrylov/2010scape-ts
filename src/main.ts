@@ -2,6 +2,10 @@ import { CacheConnection } from './net/js5.ts';
 import { CacheRepository } from './cache/repository.ts';
 import { Login623 } from './login/Login623.ts';
 import type { ScriptCache } from './ui/script.ts';
+import { openGameSession } from './game/connect.ts';
+import { GameStateId } from './login/session.ts';
+import type { Session } from './game/session.ts';
+import { GameView } from './game-view.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -18,6 +22,24 @@ async function boot() {
   const cache: ScriptCache = { files: (a, g) => repo.files(a, g) };
   const login = new Login623(cache, stage);
   (window as any).__login = login;
+  let active: Session | undefined;
+  login.onLoginRequest = (username, password) => {
+    const session = openGameSession(`${proto}://${location.host}/socket`, username, password, config.login);
+    (window as any).__session = session;
+    session.loginReady.then(() => {
+      active = session;
+      login.session.receiveResponse(2);
+      login.setVisible(false);
+      const view = new GameView(stage, session, cache);
+      (window as any).__view = view;
+      status.textContent = 'in world';
+    }, () => {
+      // Server rejections carry the original response code; transport failures map to "could not connect" (-5 path).
+      login.session.receiveResponse(session.responseCode || -5);
+      login.session.setState(GameStateId.Login);
+    });
+  };
+  void active;
   await login.start();
   status.textContent = 'ready';
   if (!params.has('debug')) setTimeout(() => (status.style.display = 'none'), 1500);

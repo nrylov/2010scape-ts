@@ -88,7 +88,7 @@ export class Rs623Ui {
         getItemIconRenderer: () => ItemIconRenderer | undefined = () => undefined,
         transport: Rs623Transport = () => {},
         providers: Rs623GameProviders = {},
-        options: { gamePackets?: boolean } = {},
+        options: { gamePackets?: boolean; directLogin?: boolean } = {},
     ) {
         this.out = new Rs623Outgoing((op, body) => { this.onOutgoing?.(op, body); transport(op, body); });
         this.canvas.width = FIXED_WIDTH; this.canvas.height = FIXED_HEIGHT;
@@ -112,7 +112,7 @@ export class Rs623Ui {
             weight: () => 0,
             displayMode: () => self.displayMode,
             // 5420 answers 0 on the login host so the title logs in through the lobby (5615); the game layer answers 1.
-            restrictedApplet: () => options.gamePackets === false,
+            restrictedApplet: () => options.gamePackets === false && !options.directLogin,
             worldFlags: () => 0,
             accountCredit: () => 0,
             messageType: (line) => self.commands?.chat.line(line)?.type ?? -1,

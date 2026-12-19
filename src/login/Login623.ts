@@ -46,7 +46,7 @@ export class Login623 {
     onLoginRequest?: (username: string, password: string, type: "lobby" | "world") => void;
 
     constructor(cache: ScriptCache, private readonly stage: HTMLElement) {
-        this.ui = new Rs623Ui(cache, () => undefined, undefined, {}, { gamePackets: false });
+        this.ui = new Rs623Ui(cache, () => undefined, undefined, {}, { gamePackets: false, directLogin: true });
         this.commands = new LoginCommands({
             session: this.session,
             camera: this.camera,
@@ -104,6 +104,13 @@ export class Login623 {
         if (e.ctrlKey || e.metaKey) return;
         const ch = e.key.length === 1 ? e.key.charCodeAt(0) : 0;
         if (ch) { void this.ui.runtime.keyEvent(0, ch); e.preventDefault(); }
+    }
+
+    /** Show or hide the login screens (hidden while in the world). Key capture stops while hidden. */
+    setVisible(visible: boolean) {
+        this.ui.canvas.style.display = visible ? "" : "none";
+        if (visible) { window.addEventListener("keydown", this.onKeyDown, true); window.addEventListener("keypress", this.onKeyPress, true); }
+        else { window.removeEventListener("keydown", this.onKeyDown, true); window.removeEventListener("keypress", this.onKeyPress, true); }
     }
 
     dispose() {
