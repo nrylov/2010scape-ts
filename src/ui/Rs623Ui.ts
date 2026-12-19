@@ -313,6 +313,15 @@ export class Rs623Ui {
         if (!this.pointerOverUi(x, y)) this.addSceneEntries(m);
         this.hoverText = mouseOverText(m);
     }
+    /** Right-click in the 3D view: the widget entries under the pointer plus the scene entries, opened as the original menu. */
+    openSceneMenu(ev: MouseEvent) {
+        const p = this.toLogical(ev); this.input.move(p.x, p.y);
+        const m = this.input.buildMenu(this.menu, p.x, p.y);
+        this.addSceneEntries(m);
+        const f = this.painter.fonts.get(MENU_FONT);
+        if (m.count > 1 && f) m.openAt(p.x, p.y, f, this.canvas.width, this.canvas.height); else this.menu.close();
+        this.dirty = true;
+    }
     /** Entries of the 3D view (tsps world picker) are added on top of the widget entries, bottom to top. */
     private addSceneEntries(menu: Rs623Menu) {
         const entries = this.sceneMenu?.();

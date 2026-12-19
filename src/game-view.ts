@@ -6,6 +6,7 @@ import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
+import { EntityPicker } from './picking.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import type { PluginManager } from './plugins/manager.ts';
 import type { KeyInfo } from './plugins/api.ts';
@@ -51,12 +52,13 @@ export class GameView {
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     window.addEventListener('mousemove', this.onMouseMove, true);
-    this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.walkToPointer(); });
-    this.ui.sceneMenu = () => { const t = this.tileAtPointer(); return t ? [{ option: 'Walk here', target: '', run: () => this.session.walk(t.x, t.y) }] : undefined; };
+    this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
+    this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
+    this.ui.sceneMenu = () => this.sceneEntries();
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { if (op === 61) this.publicChat(body); void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
     this.off = session.subscribe(() => this.update());
     window.addEventListener('resize', this.onResize);
   }
@@ -66,6 +68,12 @@ export class GameView {
   }
 
   username = '';
+  /** Server PlayerOption (11): str option, le16 cursor, u8 top flag, sub8 slot (1-8); an empty/"null" option clears the slot. */
+  private playerOption(body: Uint8Array) {
+    const r = new Reader(body), option = r.text(); r.le16(); r.u8(); const slot = r.sub8();
+    if (!option || option === 'null') this.playerOpts.delete(slot); else this.playerOpts.set(slot, option);
+  }
+  private playerOpts = new Map<number, string>();
   private huffman?: Huffman;
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
   private publicChat(body: Uint8Array) {
@@ -97,7 +105,17 @@ export class GameView {
     const t = this.scene.screenToTile(px, py);
     return t ? { x: t.x, y: t.y } : undefined;
   }
-  private walkToPointer() { const t = this.tileAtPointer(); if (t) this.session.walk(t.x, t.y); }
+  picker?: EntityPicker;
+  /** Menu entries for the pointer position, display order (top first): entity options, then Walk here. */
+  private sceneEntries() {
+    const r = this.sceneCanvas.getBoundingClientRect(), t = this.tileAtPointer();
+    const px = this.pointer.x - r.left, py = this.pointer.y - r.top;
+    const entries = this.plugins.menu(this.picker ? this.picker.entries(px, py, t) : []);
+    if (t) entries.push({ option: 'Walk here', target: '', run: () => this.session.walk(t.x, t.y) });
+    return entries.length ? entries : undefined;
+  }
+  /** Left click in the 3D view runs the top menu entry (the original's default action). */
+  private leftClickScene() { this.sceneEntries()?.[0]?.run(); }
 
   // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
   private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
@@ -142,6 +160,8 @@ export class GameView {
     scene.setFollow(() => ({ x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }));
     scene.onFrame = dt => this.frame(dt);
     scene.setActorProvider(() => this.actorList());
+    this.picker = new EntityPicker(this.cache, () => this.scene, this.session);
+    this.picker.playerOptions = this.playerOpts;
     scene.start();
     await this.ensureRegion();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
@@ -151,7 +171,7 @@ export class GameView {
     const w = this.session.world, key = ((w.x >> 6) << 8) | (w.y >> 6);
     if (!this.scene || key === this.loadedRegion) return;
     this.loadedRegion = key;
-    try { await this.scene.loadRegion(w.x >> 6, w.y >> 6, { plane: w.plane }); void this.buildMinimap(w.x >> 6, w.y >> 6); } catch (e) { console.error('loadRegion failed', e); this.loadedRegion = -1; }
+    try { await this.scene.loadRegion(w.x >> 6, w.y >> 6, { plane: w.plane }); void this.buildMinimap(w.x >> 6, w.y >> 6); for (let sx = (w.x >> 6) - 1; sx <= (w.x >> 6) + 1; sx++) for (let sy = (w.y >> 6) - 1; sy <= (w.y >> 6) + 1; sy++) void this.picker?.prepareSquare(sx, sy).catch(() => {}); } catch (e) { console.error('loadRegion failed', e); this.loadedRegion = -1; }
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {

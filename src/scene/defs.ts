@@ -131,6 +131,8 @@ export interface LocType {
   contourType: number; contourParam: number; decorDisplacement: number;
   recolorFrom: number[]; recolorTo: number[]; retextureFrom: number[]; retextureTo: number[];
   scaleX: number; scaleY: number; scaleZ: number; offsetX: number; offsetY: number; offsetZ: number;
+  /** Visible right-click options 1-5 (null when absent or hidden). */
+  actions: (string | null)[];
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
 }
 
@@ -139,7 +141,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null] };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -160,7 +162,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 24) { t.seqId = u16(); if (t.seqId === 65535) t.seqId = -1; }
     else if (op === 28) t.decorDisplacement = r.u8();
     else if (op === 29) t.ambient = r.i8();
-    else if ((op >= 30 && op < 35) || (op >= 150 && op < 155)) r.text();
+    else if ((op >= 30 && op < 35) || (op >= 150 && op < 155)) { const a = r.text(); t.actions[op < 35 ? op - 30 : op - 150] = !a || a.toLowerCase() === 'hidden' ? null : a; }
     else if (op === 39) t.contrast = r.i8() * 5;
     else if (op === 40 || op === 41) {
       const n = r.u8(), from: number[] = [], to: number[] = [];

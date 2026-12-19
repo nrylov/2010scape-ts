@@ -27,6 +27,17 @@ await p.mouse.click(250, 400); await p.waitForTimeout(4000);   // click the grou
 const after = await p.evaluate(() => ({ x: (window as any).__session.world.x, y: (window as any).__session.world.y }));
 await p.screenshot({ path: 'local/demo-4-walk.png' });
 console.log('walk', before, '->', after);
+// entity menus: right-click Hans (id 0) for the menu, then left-click him to talk (opens the native dialogue interface)
+const hansAt = () => p.evaluate(() => { const v = (window as any).__view, sc = v.scene, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(); const n: any = [...w.npcs.values()].find((m: any) => m.id === 0); if (!n) return null; const s = sc.tileToScreen(n.x + 0.5, n.y + 0.5, 45); return s && { x: r.left + s.x, y: r.top + s.y }; });
+// face Hans: walk next to him first
+const hans0 = await p.evaluate(() => { const w = (window as any).__session.world, n: any = [...w.npcs.values()].find((m: any) => m.id === 0); return n && { x: n.x, y: n.y }; });
+if (hans0) { await p.evaluate(h => (window as any).__session.walk(h.x + 2, h.y), hans0); await p.waitForTimeout(6000); }
+for (let i = 0; i < 4; i++) { const h = await hansAt(); if (h) { await p.mouse.move(h.x, h.y); await p.waitForTimeout(300); } }
+const h1 = await hansAt(); console.log('hans screen', JSON.stringify(h1));
+if (h1) {
+  await p.mouse.click(h1.x, h1.y, { button: 'right' }); await p.waitForTimeout(600); await p.screenshot({ path: 'local/demo-5-npc-menu.png' });
+  await p.mouse.click(h1.x - 20, h1.y + 33); await p.waitForTimeout(7000); await p.screenshot({ path: 'local/demo-6-talk.png' });
+}
 const stats = await p.evaluate(() => (window as any).__scene.stats);
 console.log(JSON.stringify({ cam0, cam1, stats, errors }, null, 1));
 await b.close();
