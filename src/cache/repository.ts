@@ -1,0 +1,79 @@
+import { xtea } from './xtea.ts';
+import { decodeContainer } from './container.ts';
+import { crc32 } from './crc32.ts';
+import { whirlpool } from './whirlpool.ts';
+import { decodeReferenceTable, splitGroup, type ReferenceTable } from './reference.ts';
+
+export interface PublicKey { modulus: string; exponent?: string; }
+export interface GroupSource { request(archive: number, group: number): Promise<Uint8Array>; }
+interface MasterEntry { crc: number; version: number; hash: Uint8Array; }
+function same(a: Uint8Array, b: Uint8Array) { return a.length === b.length && a.every((byte, i) => byte === b[i]); }
+function big(bytes: Uint8Array): bigint { return bytes.reduce((v, b) => v * 256n + BigInt(b), 0n); }
+function power(base: bigint, exponent: bigint, modulus: bigint) {
+  let value = 1n;
+  while (exponent > 0n) { if (exponent & 1n) value = value * base % modulus; base = base * base % modulus; exponent >>= 1n; }
+  return value;
+}
+export function verifyMaster(data: Uint8Array, key: PublicKey): MasterEntry[] {
+  if (!/^[a-f0-9]{130,2048}$/i.test(key.modulus) || !/^[a-f0-9]{1,8}$/i.test(key.exponent ?? '10001')) throw new Error('Invalid public cache signing key');
+  const count = data[0], bodyLength = 1 + count * 72;
+  if (!count || data.length <= bodyLength) throw new Error('Invalid signed master index');
+  const signature = data.subarray(bodyLength), modulus = BigInt(`0x${key.modulus}`), exponent = BigInt(`0x${key.exponent ?? '10001'}`);
+  if (exponent < 3n || !(exponent & 1n) || signature.length > Math.ceil(key.modulus.length / 2) + 1 || big(signature) >= modulus) throw new Error('Invalid master index signature');
+  const recovered = power(big(signature), exponent, modulus).toString(16).padStart(130, '0');
+  const expected = '0a' + Array.from(whirlpool(data.subarray(0, bodyLength)), b => b.toString(16).padStart(2, '0')).join('');
+  if (recovered !== expected) throw new Error('Cache signature does not match this server’s public key');
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return Array.from({ length: count }, (_, index) => ({ crc: view.getInt32(1 + index * 72), version: view.getInt32(5 + index * 72), hash: data.slice(9 + index * 72, 73 + index * 72) }));
+}
+
+/** Authenticated, bounded in-memory cache. All assets come from the selected server. */
+export class CacheRepository {
+  private master?: MasterEntry[];
+  private tables = new Map<number, Promise<ReferenceTable>>();
+  private groups = new Map<string, Promise<Map<number, Uint8Array>>>();
+  constructor(private readonly source: GroupSource, private readonly signingKey: PublicKey) {}
+  async initialise() { this.master = verifyMaster(await decodeContainer(await this.source.request(255, 255)), this.signingKey); return this.master.length; }
+  table(archive: number): Promise<ReferenceTable> {
+    let table = this.tables.get(archive);
+    if (!table) {
+      table = (async () => {
+        const entry = this.master?.[archive];
+        if (!entry || !entry.crc && entry.hash.every(byte => byte === 0)) throw new Error(`Archive ${archive} is absent`);
+        const raw = await this.source.request(255, archive);
+        if (crc32(raw) !== entry.crc || !same(whirlpool(raw), entry.hash)) throw new Error(`Archive ${archive} checksum failed`);
+        const decoded = decodeReferenceTable(await decodeContainer(raw));
+        if (decoded.version !== entry.version) throw new Error(`Archive ${archive} version mismatch`);
+        return decoded;
+      })();
+      this.tables.set(archive, table);
+      table.catch(() => this.tables.delete(archive));
+    }
+    return table;
+  }
+  files(archive: number, group: number, key?: readonly number[]): Promise<Map<number, Uint8Array>> {
+    const cacheKey = `${archive}:${group}:${key?.join(',') ?? ''}`;
+    let result = this.groups.get(cacheKey);
+    if (!result) {
+      result = (async () => {
+        const table = await this.table(archive), entry = table.groups.get(group);
+        if (!entry) throw new Error(`Cache group ${cacheKey} is absent`);
+        const raw = await this.source.request(archive, group);
+        if (crc32(raw) !== entry.crc || entry.whirlpool && !same(whirlpool(raw), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`);
+        let bytes = raw;
+        if (key && (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295))) throw new Error('Invalid map XTEA key');
+        if (key?.some(k => k !== 0)) {
+          if (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295)) throw new Error('Invalid map XTEA key');
+          bytes = raw.slice();
+          const length = new DataView(raw.buffer, raw.byteOffset + 1, 4).getUint32(0) + (raw[0] === 0 ? 0 : 4);
+          const blockLength = Math.floor(length / 8) * 8;
+          bytes.set(xtea(raw.subarray(5, 5 + blockLength), key, true), 5);
+        }
+        return splitGroup(await decodeContainer(bytes), entry.files);
+      })();
+      if (this.groups.size >= 64) this.groups.delete(this.groups.keys().next().value!);
+      this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));
+    }
+    return result;
+  }
+}

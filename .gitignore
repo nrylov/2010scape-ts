@@ -1,0 +1,7 @@
+local/
+caches/
+node_modules/
+dist/
+*.dat2
+*.idx*
+.env*
