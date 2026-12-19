@@ -23,6 +23,8 @@ if (bootError) { console.log('BOOT ERROR', bootError, errors); await browser.clo
 await page.waitForTimeout(500);
 await page.evaluate(() => (window as any).__scene.render());
 await page.screenshot({ path: out });
+const pick = await page.evaluate(() => { const s = (window as any).__scene; const t = s.screenToTile(640, 400); const back = t && s.tileToScreen(t.fx, t.fy); return { t, back, cam: s.getCamera() }; });
+console.log('pick', JSON.stringify(pick));
 const perf = await page.evaluate(() => {
   const s = (window as any).__scene;
   const times: number[] = [];

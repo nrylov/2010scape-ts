@@ -49,3 +49,20 @@ export function cameraEye(s: CameraState, groundHeight: number): { eye: [number,
   const ex = tx - Math.sin(s.yaw) * cp * s.distance, ez = tz + Math.cos(s.yaw) * cp * s.distance, ey = ty + sp * s.distance;
   return { eye: [ex, ey, ez], target: [tx, ty, tz] };
 }
+
+export function invert(m: Mat4, out = new Float32Array(16)): Mat4 | undefined {
+  const a = m, b = new Float64Array(32);
+  for (let i = 0; i < 16; i++) b[i] = a[i];
+  const inv = new Float64Array(16); for (let i = 0; i < 4; i++) inv[i * 5] = 1;
+  const A = new Float64Array(16); A.set(b.subarray(0, 16));
+  for (let c = 0; c < 4; c++) {
+    let p = c; for (let r = c + 1; r < 4; r++) if (Math.abs(A[c * 4 + r]) > Math.abs(A[c * 4 + p])) p = r;
+    if (Math.abs(A[c * 4 + p]) < 1e-12) return undefined;
+    if (p !== c) for (let k = 0; k < 4; k++) { let t = A[k * 4 + c]; A[k * 4 + c] = A[k * 4 + p]; A[k * 4 + p] = t; t = inv[k * 4 + c]; inv[k * 4 + c] = inv[k * 4 + p]; inv[k * 4 + p] = t; }
+    const d = A[c * 4 + c];
+    for (let k = 0; k < 4; k++) { A[k * 4 + c] /= d; inv[k * 4 + c] /= d; }
+    for (let r = 0; r < 4; r++) if (r !== c) { const f = A[c * 4 + r]; if (f) for (let k = 0; k < 4; k++) { A[k * 4 + r] -= f * A[k * 4 + c]; inv[k * 4 + r] -= f * inv[k * 4 + c]; } }
+  }
+  for (let i = 0; i < 16; i++) out[i] = inv[i];
+  return out;
+}

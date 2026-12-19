@@ -14,7 +14,7 @@ import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
 import { VERTEX_STRIDE, type SquareMesh } from '../scene/mesh.ts';
 import { MaterialTable } from '../scene/materials.ts';
-import { DEFAULT_CAMERA, cameraEye, lookAt, multiply, perspective, type CameraState } from './camera.ts';
+import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
 
@@ -106,6 +106,41 @@ export class SceneRenderer {
   setFollow(fn: (() => { x: number; y: number } | undefined) | undefined) { this.follow = fn; }
   /** Ground height (scene units, up positive) at a fractional tile coordinate. */
   heightAt(tileX: number, tileY: number): number { return -this.data.groundHeight(tileX * 128, tileY * 128); }
+  /**
+   * Canvas CSS-pixel coordinates (relative to the canvas top-left) -> world tile under that pixel (ray vs terrain), or
+   * undefined when the ray misses the loaded ground. Uses the matrices of the last rendered frame.
+   */
+  screenToTile(px: number, py: number): { x: number; y: number; plane: number; fx: number; fy: number } | undefined {
+    const inv = invert(this.viewProj); if (!inv) return undefined;
+    const cw = this.canvas.clientWidth || this.canvas.width, ch = this.canvas.clientHeight || this.canvas.height;
+    const nx = (px / cw) * 2 - 1, ny = 1 - (py / ch) * 2;
+    const unproject = (z: number) => { const x = inv[0] * nx + inv[4] * ny + inv[8] * z + inv[12], y = inv[1] * nx + inv[5] * ny + inv[9] * z + inv[13], zz = inv[2] * nx + inv[6] * ny + inv[10] * z + inv[14], w = inv[3] * nx + inv[7] * ny + inv[11] * z + inv[15]; return [x / w, y / w, zz / w]; };
+    const a = unproject(-1), b = unproject(1);
+    const dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len = Math.hypot(dir[0], dir[1], dir[2]);
+    let t0 = 0; const step = 24, max = len;
+    let prev = a[1] - -this.data.groundHeight(a[0], -a[2]);
+    for (let t = step; t <= max; t += step) {
+      const k = t / len, x = a[0] + dir[0] * k, y = a[1] + dir[1] * k, z = a[2] + dir[2] * k;
+      const d = y - -this.data.groundHeight(x, -z);
+      if (d <= 0 && prev > 0) {
+        let lo = t0 = t - step, hi = t; // refine by bisection
+        for (let i = 0; i < 20; i++) { const mid = (lo + hi) / 2, km = mid / len; const dm = a[1] + dir[1] * km - -this.data.groundHeight(a[0] + dir[0] * km, -(a[2] + dir[2] * km)); if (dm > 0) lo = mid; else hi = mid; }
+        const kk = hi / len, wx = (a[0] + dir[0] * kk) / 128, wy = -(a[2] + dir[2] * kk) / 128;
+        return { x: Math.floor(wx), y: Math.floor(wy), plane: this.plane, fx: wx, fy: wy };
+      }
+      prev = d;
+    }
+    return undefined;
+  }
+  /** World position (fractional tile coordinates; height in scene units above ground, default 0) -> canvas CSS pixels, or undefined when behind the camera. */
+  tileToScreen(tileX: number, tileY: number, height = 0): { x: number; y: number } | undefined {
+    const g = -this.data.groundHeight(tileX * 128, tileY * 128), m = this.viewProj;
+    const x = tileX * 128, y = g + height, z = -tileY * 128;
+    const cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13], cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (cw <= 0) return undefined;
+    const cwid = this.canvas.clientWidth || this.canvas.width, chei = this.canvas.clientHeight || this.canvas.height;
+    return { x: (cx / cw * 0.5 + 0.5) * cwid, y: (0.5 - cy / cw * 0.5) * chei };
+  }
   setQuality(q: Quality) { this.quality = q; }
   get environment(): RegionEnvironment { return this.env; }
 
