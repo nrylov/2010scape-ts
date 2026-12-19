@@ -1,0 +1,24 @@
+/** WebKit: frames per second of the whole page (rAF cadence) on the login screen and in the world. usage: bun tests/fps.ts [url] [quality] */
+import { webkit } from 'playwright-core';
+import { homedir } from 'node:os';
+const quality = process.argv[3] ?? 'high';
+const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
+const p = await b.newPage({ viewport: { width: 1280, height: 800 } });
+await p.goto(`${process.argv[2] ?? 'http://127.0.0.1:59331/'}?debug&quality=${quality}`);
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
+const measure = (ms: number) => p.evaluate(ms => new Promise<{ fps: number; worst: number }>(res => { let n = 0, last = performance.now(), worst = 0; const t0 = last; const f = (t: number) => { n++; worst = Math.max(worst, t - last); last = t; if (t - t0 < ms) requestAnimationFrame(f); else res({ fps: n / ((t - t0) / 1000), worst }); }; requestAnimationFrame(f); }), ms);
+await p.waitForTimeout(6000);
+console.log('login screen (3D title scene + UI)', quality, JSON.stringify(await measure(4000)));
+await p.mouse.click(640, 454);
+await p.keyboard.type('fps' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+await p.mouse.click(640, 549);
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }).catch(() => console.log('login did not complete'));
+await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
+await p.waitForTimeout(5000);
+console.log('in world (just loaded)', quality, JSON.stringify(await measure(4000)));
+await p.waitForTimeout(8000);
+console.log('in world (settled)', quality, JSON.stringify(await measure(6000)));
+await p.keyboard.down('d'); 
+console.log('in world (camera rotating)', quality, JSON.stringify(await measure(4000)));
+await p.keyboard.up('d');
+await b.close();

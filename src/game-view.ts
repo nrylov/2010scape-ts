@@ -129,7 +129,7 @@ export class GameView {
       try {
         const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4);
         this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas });
-      } catch (e) { console.error('minimap tile failed', sx, sy, e); }
+      } catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
       this.minimapBusy.delete(key);
     }
   }
