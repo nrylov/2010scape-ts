@@ -48,6 +48,24 @@ async function boot() {
     if (keysDown.has('q')) renderer.setCamera({ yaw: c.yaw - dt * 0.002 }); if (keysDown.has('e')) renderer.setCamera({ yaw: c.yaw + dt * 0.002 });
     if (dx || dy) renderer.setCamera({ x: c.x + (Math.sin(c.yaw) * dy + Math.cos(c.yaw) * dx) * s, y: c.y + (Math.cos(c.yaw) * dy - Math.sin(c.yaw) * dx) * s });
   };
+  if (params.has('actors')) {
+    // demo actors: a player standing at the fountain path and Hans / a cook walking along it (positions advance once per 600 ms tick)
+    const bytes = [0, 255, 255, 255, 0]; // flags (male), title, skull, prayer icon, hidden
+    const slots: Record<number, number> = { 8: 0, 11: 10, 4: 18, 6: 26, 9: 33, 7: 36, 10: 42 }; // identity-kit ids per appearance slot
+    for (let slot = 0; slot < 12; slot++) { if (slot in slots) bytes.push((0x100 + slots[slot]) >> 8, (0x100 + slots[slot]) & 255); else bytes.push(0); }
+    bytes.push(3, 5, 8, 4, 0, 1426 >> 8, 1426 & 255);
+    const appearance = new Uint8Array([...bytes, 0x58, 0x00]);
+    const t0 = performance.now();
+    renderer.setActorProvider(() => {
+      const tick = Math.floor((performance.now() - t0) / 600);
+      const walk = (n: number, lo: number) => { const p = tick % (n * 2); return lo + (p < n ? p : n * 2 - p); };
+      return [
+        { id: 'p1', kind: 'player', x: 3222, y: 3218, appearance, faceDirection: 1024 },
+        { id: 'n1', kind: 'npc', npcId: 0, x: walk(6, 3218), y: 3221 },
+        { id: 'n2', kind: 'npc', npcId: 278, x: 3226, y: walk(5, 3215) },
+      ];
+    });
+  }
   status.textContent = 'ready';
   (window as any).__ready = true;
   if (!params.has('still')) renderer.start(); else renderer.render();

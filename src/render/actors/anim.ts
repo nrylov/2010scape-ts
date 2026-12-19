@@ -1,0 +1,199 @@
+/**
+ * Revision-623 animations: sequence definitions (archive 20, class `wt`), frame sets (archive 0: group = frame map,
+ * file = frame), frame bases (archive 1) and BAS render-animation sets (archive 2 group 32).
+ * Formats follow 2010scape-tsps rs/config/seqtype, rs/model/seq (BSD 2-Clause, Copyright (c) 2022-2026 dennisdev, xrsps),
+ * which decode the 623 cache; the 623 frame variant (leading byte, >>2 / >>4 scaling) is the revision >= 610 branch.
+ */
+import type { SceneCache } from '../../scene/region.ts';
+import { SceneReader } from '../../scene/binary.ts';
+import type { DecodedModel } from '../../scene/model.ts';
+
+const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3;
+
+export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; }
+export interface Base { count: number; types: number[]; labels: number[][]; }
+export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
+export interface Bas { idle: number; walk: number; run: number; }
+
+export function decodeSeq(id: number, data: Uint8Array): Seq {
+  const r = new SceneReader(data);
+  const s: Seq = { id, frameLengths: [], frameIds: [], loopOffset: -1, maxLoops: 99 };
+  for (;;) {
+    const op = r.u8(); if (!op) break;
+    if (op === 1) {
+      const n = r.u16(); s.frameLengths = []; s.frameIds = [];
+      for (let i = 0; i < n; i++) s.frameLengths.push(r.u16());
+      for (let i = 0; i < n; i++) s.frameIds.push(r.u16());
+      for (let i = 0; i < n; i++) s.frameIds[i] += r.u16() << 16;
+    } else if (op === 2) s.loopOffset = r.u16();
+    else if (op === 3) r.take(r.u8());
+    else if (op === 5 || op === 9 || op === 10 || op === 11) r.u8();
+    else if (op === 6 || op === 7) r.u16();
+    else if (op === 8) s.maxLoops = r.u8();
+    else if (op === 12) r.take(r.u8() * 4);
+    else if (op === 13) { const n = r.u16(); for (let i = 0; i < n; i++) { const k = r.u8(); if (k > 0) { r.take(3); r.take((k - 1) * 2); } } }
+    else if (op === 14 || op === 15 || op === 16 || op === 18) { /* flags */ }
+    else if (op === 19) r.take(2);
+    else if (op === 20) r.take(5);
+    else throw new Error(`seq ${id}: opcode ${op}`);
+  }
+  return s;
+}
+
+function decodeBase(data: Uint8Array): Base {
+  const r = new SceneReader(data), count = r.u8();
+  const types: number[] = [];
+  for (let i = 0; i < count; i++) { let t = r.u8(); if (t === 6) t = ROTATE; types.push(t); }
+  r.take(count); // transformActor flags (rev >= 481)
+  r.take(count * 2); // masks (rev >= 530)
+  const sizes: number[] = []; for (let i = 0; i < count; i++) sizes.push(r.u8());
+  const labels = sizes.map(n => { const l: number[] = []; for (let j = 0; j < n; j++) l.push(r.u8()); return l; });
+  return { count, types, labels };
+}
+
+function decodeFrame(base: Base, data: Uint8Array): Frame {
+  const r = new SceneReader(data); r.u8(); r.u16(); const count = r.u8();
+  const flags = r.take(count); const d = new SceneReader(data); d.pos = r.pos;
+  const f: Frame = { base, groups: [], x: [], y: [], z: [], resetOrigin: [] };
+  let resetGroup = -1, lastReset = -1;
+  const sm = () => d.signedSmart();
+  for (let i = 0; i < count; i++) {
+    const type = base.types[i];
+    if (type === ORIGIN) resetGroup = i;
+    const flag = flags[i]; if (!flag) continue;
+    if (type === ORIGIN) lastReset = i;
+    const def = type === SCALE || type === 10 ? 128 : 0;
+    let x = flag & 1 ? sm() : def, y = flag & 2 ? sm() : def, z = flag & 4 ? sm() : def;
+    if (type === ORIGIN || type === TRANSLATE) { x >>= 2; y >>= 2; z >>= 2; } else if (type === ROTATE) { x >>= 4; y >>= 4; z >>= 4; }
+    let reset = -1;
+    if (type === TRANSLATE || type === ROTATE || type === SCALE) { if (resetGroup > lastReset) { reset = resetGroup; lastReset = resetGroup; } }
+    f.groups.push(i); f.x.push(x); f.y.push(y); f.z.push(z); f.resetOrigin.push(reset);
+  }
+  return f;
+}
+
+export class Animations {
+  private seqs = new Map<number, Promise<Seq | undefined>>();
+  private bases = new Map<number, Promise<Base | undefined>>();
+  private frameMaps = new Map<number, Promise<Map<number, Frame> | undefined>>();
+  private bas = new Map<number, Promise<Bas | undefined>>();
+  private frameSync = new Map<number, Map<number, Frame>>();
+  private seqSync = new Map<number, Seq>();
+  constructor(private readonly cache: SceneCache) {}
+
+  seq(id: number) {
+    let p = this.seqs.get(id);
+    if (!p) { p = (async () => { try { const d = (await this.cache.files(20, id >>> 7)).get(id & 127); return d ? decodeSeq(id, d) : undefined; } catch (e) { console.warn('seq', id, e); return undefined; } })(); this.seqs.set(id, p); }
+    return p;
+  }
+  private base(id: number) {
+    let p = this.bases.get(id);
+    if (!p) { p = (async () => { const d = (await this.cache.files(1, id)).get(0); return d ? decodeBase(d) : undefined; })(); this.bases.set(id, p); }
+    return p;
+  }
+  private frameMap(id: number) {
+    let p = this.frameMaps.get(id);
+    if (!p) {
+      p = (async () => {
+        try {
+          const files = await this.cache.files(0, id), out = new Map<number, Frame>();
+          for (const [fid, data] of files) {
+            const baseId = (data[1] << 8) | data[2]; const base = await this.base(baseId); if (!base) continue;
+            out.set(fid, decodeFrame(base, data));
+          }
+          this.frameSync.set(id, out); return out;
+        } catch (e) { console.warn('frames', id, e); return undefined; }
+      })();
+      this.frameMaps.set(id, p);
+    }
+    return p;
+  }
+  /** Loads a sequence and its frame sets; afterwards `frame()`/`seqSync()` are synchronous. */
+  async ensure(id: number): Promise<Seq | undefined> {
+    if (id < 0) return undefined;
+    const s = await this.seq(id); if (!s) return undefined;
+    await Promise.all([...new Set(s.frameIds.map(f => f >>> 16))].map(m => this.frameMap(m)));
+    this.seqSync.set(id, s);
+    return s;
+  }
+  seqIfLoaded(id: number) { return this.seqSync.get(id); }
+  frame(frameId: number): Frame | undefined { return this.frameSync.get(frameId >>> 16)?.get(frameId & 0xffff); }
+  basFor(id: number): Promise<Bas | undefined> {
+    let p = this.bas.get(id);
+    if (!p) {
+      p = (async () => {
+        try {
+          const d = (await this.cache.files(2, 32)).get(id); if (!d) return undefined;
+          const r = new SceneReader(d); const b: Bas = { idle: -1, walk: -1, run: -1 };
+          const opt = (v: number) => (v === 0xffff ? -1 : v);
+          for (;;) {
+            const op = r.u8(); if (!op) break;
+            if (op === 1) { b.idle = opt(r.u16()); b.walk = opt(r.u16()); }
+            else if (op >= 2 && op <= 9) { const v = opt(r.u16()); if (op === 6) b.run = v; }
+            else if (op === 26) r.take(2); else if (op === 27) r.take(13); else if (op === 29 || op === 31 || op === 34 || op === 37 || op === 53) { if (op !== 53) r.u8(); }
+            else if (op === 30 || op === 32 || op === 33 || op === 35 || op === 36 || (op >= 38 && op <= 51)) r.u16();
+            else if (op === 52) r.take(r.u8() * 3); else if (op === 54) r.take(2); else if (op === 55) r.take(3); else if (op === 56) r.take(7);
+            else break; // unknown tail: the leading idle/walk/run fields are all that is used
+          }
+          return b;
+        } catch { return undefined; }
+      })();
+      this.bas.set(id, p);
+    }
+    return p;
+  }
+}
+
+/** Frame index and cycle-accurate position for a sequence at `elapsedMs` (20 ms client cycles). looping=false clamps on the last frame. */
+export function seqFrameAt(s: Seq, elapsedMs: number, looping: boolean): { frame: number; done: boolean } {
+  const n = s.frameIds.length; if (!n) return { frame: 0, done: true };
+  let cycles = Math.floor(elapsedMs / 20); const total = s.frameLengths.reduce((a, b) => a + Math.max(b, 1), 0);
+  let done = false;
+  if (cycles >= total) { if (looping) cycles %= total; else { cycles = total - 1; done = true; } }
+  let f = 0;
+  while (f < n - 1 && cycles >= Math.max(s.frameLengths[f], 1)) { cycles -= Math.max(s.frameLengths[f], 1); f++; }
+  return { frame: f, done };
+}
+
+/** Poses a skinned model: returns new vertex arrays (RS units) after applying one frame (transform0, rev-623 integer rotation). */
+export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][], out: { x: Int32Array; y: Int32Array; z: Int32Array }) {
+  out.x.set(model.x); out.y.set(model.y); out.z.set(model.z);
+  let ox = 0, oy = 0, oz = 0;
+  const { x: X, y: Y, z: Z } = out;
+  const transform = (type: number, labels: number[], tx: number, ty: number, tz: number) => {
+    if (type === ORIGIN) {
+      let n = 0, sx = 0, sy = 0, sz = 0;
+      for (const l of labels) for (const v of labelsOf[l] ?? []) { sx += X[v]; sy += Y[v]; sz += Z[v]; n++; }
+      if (n) { ox = tx + ((sx / n) | 0); oy = ty + ((sy / n) | 0); oz = tz + ((sz / n) | 0); } else { ox = tx; oy = ty; oz = tz; }
+    } else if (type === TRANSLATE) {
+      for (const l of labels) for (const v of labelsOf[l] ?? []) { X[v] += tx; Y[v] += ty; Z[v] += tz; }
+    } else if (type === ROTATE) {
+      const ax = (tx & 255) * 8, ay = (ty & 255) * 8, az = (tz & 255) * 8;
+      const S = (a: number) => Math.sin(a * Math.PI / 1024) * 65536, C = (a: number) => Math.cos(a * Math.PI / 1024) * 65536;
+      for (const l of labels) for (const v of labelsOf[l] ?? []) {
+        let x = X[v] - ox, y = Y[v] - oy, z = Z[v] - oz;
+        if (az) { const s = S(az), c = C(az); const t = (s * y + c * x) / 65536; y = (c * y - s * x) / 65536; x = t; }
+        if (ax) { const s = S(ax), c = C(ax); const t = (c * y - s * z) / 65536; z = (s * y + c * z) / 65536; y = t; }
+        if (ay) { const s = S(ay), c = C(ay); const t = (s * z + c * x) / 65536; z = (c * z - s * x) / 65536; x = t; }
+        X[v] = Math.trunc(x + ox); Y[v] = Math.trunc(y + oy); Z[v] = Math.trunc(z + oz);
+      }
+    } else if (type === SCALE) {
+      for (const l of labels) for (const v of labelsOf[l] ?? []) {
+        X[v] = Math.trunc((X[v] - ox) * tx / 128 + ox); Y[v] = Math.trunc((Y[v] - oy) * ty / 128 + oy); Z[v] = Math.trunc((Z[v] - oz) * tz / 128 + oz);
+      }
+    }
+  };
+  for (let i = 0; i < frame.groups.length; i++) {
+    const g = frame.groups[i];
+    if (frame.resetOrigin[i] !== -1) transform(ORIGIN, frame.base.labels[frame.resetOrigin[i]], 0, 0, 0);
+    transform(frame.base.types[g], frame.base.labels[g], frame.x[i], frame.y[i], frame.z[i]);
+  }
+}
+
+/** vertex skin value -> vertex indices (255 = unskinned) */
+export function skinLabels(model: DecodedModel): number[][] {
+  const out: number[][] = [];
+  const skins = model.vertexSkins; if (!skins) return out;
+  for (let v = 0; v < skins.length; v++) { const s = skins[v]; if (s === 255) continue; (out[s] ??= []).push(v); }
+  return out;
+}

@@ -17,6 +17,7 @@ import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
+import { ActorSystem, type ActorInput } from './actors/index.ts';
 
 export type Quality = 'high' | 'safe';
 export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; }
@@ -53,6 +54,8 @@ export class SceneRenderer {
   /** 0 normal, 2 = write material layer id as colour (debug) */
   debugMode = 0;
   readonly textures: TextureAtlas;
+  readonly actors: ActorSystem;
+  private actorProvider?: () => readonly ActorInput[];
   stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
   onFrame?: (dtMs: number) => void;
   /** Optional per-frame hook for actors / overlays drawn after the world (receives the world view-projection matrix). */
@@ -65,6 +68,7 @@ export class SceneRenderer {
     this.quality = options.quality ?? 'high';
     this.data = new SceneData(cache, options);
     this.textures = new TextureAtlas(gl, cache, options.materials);
+    this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
   }
 
@@ -141,6 +145,10 @@ export class SceneRenderer {
     const cwid = this.canvas.clientWidth || this.canvas.width, chei = this.canvas.clientHeight || this.canvas.height;
     return { x: (cx / cw * 0.5 + 0.5) * cwid, y: (0.5 - cy / cw * 0.5) * chei };
   }
+  /** Replaces the rendered actor set (players and NPCs); cheap to call every frame. See ActorInput. */
+  setActors(list: readonly ActorInput[]) { this.actors.setActors(list, performance.now()); }
+  /** Per-frame provider alternative to setActors: called at the start of every render(). */
+  setActorProvider(fn: (() => readonly ActorInput[]) | undefined) { this.actorProvider = fn; }
   setQuality(q: Quality) { this.quality = q; }
   get environment(): RegionEnvironment { return this.env; }
 
@@ -160,7 +168,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private upload(mesh: SquareMesh) {
@@ -208,6 +216,8 @@ export class SceneRenderer {
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+    if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
+    this.actors.update(timeMs);
     // camera
     if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
     const c = this.camera;
@@ -252,11 +262,14 @@ export class SceneRenderer {
     let draws = 0, verts = 0;
     gl.uniform1i(u.u_pass, 0);
     gl.disable(gl.BLEND);
+    gl.uniform1f(u.u_yaw, 0);
     for (const b of visible) {
       gl.bindVertexArray(b.vao);
       gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
       if (b.mesh.opaqueVertices) { gl.drawArrays(gl.TRIANGLES, 0, b.mesh.opaqueVertices); draws++; verts += b.mesh.opaqueVertices; }
     }
+    this.actors.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    gl.uniform1f(u.u_yaw, 0);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     for (const b of visible) {
@@ -266,6 +279,8 @@ export class SceneRenderer {
       gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
       gl.drawArrays(gl.TRIANGLES, b.mesh.opaqueVertices, n); draws++; verts += n;
     }
+    this.actors.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
     this.onDrawActors?.(gl, this.viewProj, eye);
 

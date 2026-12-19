@@ -49,6 +49,9 @@ export class GameView {
     stage.appendChild(this.sceneCanvas);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
+    window.addEventListener('mousemove', this.onMouseMove, true);
+    this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.walkToPointer(); });
+    this.ui.sceneMenu = () => { const t = this.tileAtPointer(); return t ? [{ option: 'Walk here', target: '', run: () => this.session.walk(t.x, t.y) }] : undefined; };
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
@@ -81,6 +84,19 @@ export class GameView {
     this.huffman = new Huffman((await this.cache.files(10, group)).values().next().value!);
     this.ui.setHuffman(this.huffman);
   }
+
+  private pointer = { x: 0, y: 0 };
+  private readonly onMouseMove = (e: MouseEvent) => { this.pointer.x = e.clientX; this.pointer.y = e.clientY; };
+  /** World tile under the pointer (null outside the 3D view). */
+  tileAtPointer(): { x: number; y: number } | undefined {
+    if (!this.scene) return undefined;
+    const r = this.sceneCanvas.getBoundingClientRect();
+    const px = this.pointer.x - r.left, py = this.pointer.y - r.top;
+    if (px < 0 || py < 0 || px >= r.width || py >= r.height) return undefined;
+    const t = this.scene.screenToTile(px, py);
+    return t ? { x: t.x, y: t.y } : undefined;
+  }
+  private walkToPointer() { const t = this.tileAtPointer(); if (t) this.session.walk(t.x, t.y); }
 
   private async startScene() {
     void this.loadHuffman().catch(e => console.error('chat codec unavailable', e));
@@ -129,5 +145,5 @@ export class GameView {
     const w = this.session.world;
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.ui.dispose(); }
+  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.ui.dispose(); }
 }

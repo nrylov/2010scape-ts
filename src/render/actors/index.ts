@@ -1,0 +1,196 @@
+/**
+ * Animated actors (players and NPCs): models from the 623 cache (appearance / kits / worn items / NPC definitions),
+ * skeletal-label animation (idle / walk / run from the BAS set, server animation masks), movement interpolation between
+ * the 600 ms server ticks and facing. One dynamic vertex buffer per actor, drawn with the world shader.
+ */
+import type { SceneCache, SceneData } from '../../scene/region.ts';
+import { litMesh, type LocMesh } from '../../scene/region.ts';
+import { hslPalette } from '../../scene/color.ts';
+import { VERTEX_STRIDE, VertexWriter } from '../../scene/mesh.ts';
+import type { MaterialTable } from '../../scene/materials.ts';
+import type { TextureAtlas } from '../textures.ts';
+import { ActorModels } from './defs.ts';
+import { Animations, poseModel, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
+import type { DecodedModel } from '../../scene/model.ts';
+
+export interface ActorInput {
+  id: string | number;
+  kind: 'player' | 'npc';
+  /** absolute world tile of the actor's south-west tile (integers, as sent by the server) */
+  x: number; y: number; plane?: number;
+  /** player appearance block (as received in the player-info appearance mask) */
+  appearance?: Uint8Array;
+  npcId?: number;
+  /** server animation mask; a new `version` restarts the animation even when the id repeats */
+  animation?: { id: number; version: number } | null;
+  /** RS orientation 0..2047 (0 = south, 512 = west); overrides the facing derived from movement while standing still */
+  faceDirection?: number | null;
+}
+
+interface Entry {
+  input: ActorInput; ready: boolean; failed: boolean;
+  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number };
+  lit?: LocMesh; data?: Uint8Array; vao?: WebGLVertexArrayObject; vbo?: WebGLBuffer; vertexCount: number; opaqueFirst: boolean;
+  labels: number[][]; base: DecodedModel | null; pose?: { x: Int32Array; y: Int32Array; z: Int32Array };
+  // movement
+  x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number;
+  // animation
+  seq?: Seq; seqKey: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
+}
+
+const TICK_MS = 600;
+
+export class ActorSystem {
+  private readonly models: ActorModels;
+  private readonly anims: Animations;
+  private entries = new Map<string | number, Entry>();
+  stats = { actors: 0, ready: 0, uploads: 0 };
+
+  constructor(private readonly gl: WebGL2RenderingContext, cache: SceneCache, private readonly scene: SceneData, private readonly textures: TextureAtlas, private readonly materials?: MaterialTable) {
+    this.models = new ActorModels(cache as any);
+    this.anims = new Animations(cache);
+  }
+
+  /** Replaces the actor set. Cheap to call every frame; unchanged actors keep their state. */
+  setActors(list: readonly ActorInput[], now = performance.now()) {
+    const seen = new Set<string | number>();
+    for (const a of list) {
+      seen.add(a.id);
+      let e = this.entries.get(a.id);
+      const key = a.kind === 'player' ? a.appearance && Array.prototype.join.call(a.appearance, ',') : String(a.npcId);
+      if (e && (e as any).key !== key) { this.free(e); this.entries.delete(a.id); e = undefined; }
+      if (!e) {
+        e = { input: a, ready: false, failed: false, vertexCount: 0, opaqueFirst: true, labels: [], base: null, x: a.x, y: a.y, fromX: a.x, fromY: a.y, toX: a.x, toY: a.y, moveStart: 0, moveEnd: 0, yaw: 0, targetYaw: 0, seqKey: '', seqStart: now, lastFrame: -1 };
+        (e as any).key = key;
+        this.entries.set(a.id, e);
+        if (a.kind === 'npc' || a.appearance) void this.load(e);
+      }
+      const dx = a.x - e.toX, dy = a.y - e.toY;
+      if (dx || dy) {
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3 || (a.plane ?? 0) !== (e.input.plane ?? 0)) { e.x = e.fromX = a.x; e.y = e.fromY = a.y; e.moveEnd = 0; }
+        else { e.fromX = e.x; e.fromY = e.y; e.moveStart = now; e.moveEnd = now + TICK_MS; e.targetYaw = Math.atan2(dx, -dy); }
+        e.toX = a.x; e.toY = a.y;
+      }
+      if (a.animation && (!e.action || e.action.id !== a.animation.id || e.action.version !== a.animation.version) && a.animation.id !== 0xffff && a.animation.id >= 0) {
+        const act = { id: a.animation.id, version: a.animation.version, start: now, seq: undefined as Seq | undefined };
+        e.action = act;
+        void this.anims.ensure(a.animation.id).then(s => { act.seq = s; });
+      }
+      e.input = a;
+    }
+    for (const [id, e] of this.entries) if (!seen.has(id)) { this.free(e); this.entries.delete(id); }
+  }
+
+  private async load(e: Entry) {
+    try {
+      const a = e.input;
+      let mesh: DecodedModel, size = 1, idle = -1, walk = -1, run = -1;
+      if (a.kind === 'player') {
+        const p = await this.models.player(a.appearance!);
+        mesh = p.mesh;
+        if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; idle = n.standSeq; walk = n.walkSeq; }
+        else { const bas = await this.anims.basFor(p.renderAnim); idle = bas?.idle ?? 808; walk = bas?.walk ?? 819; run = bas?.run ?? 824; }
+      } else {
+        const n = await this.models.npc(a.npcId!);
+        mesh = n.mesh; size = n.size; idle = n.standSeq; walk = n.walkSeq;
+      }
+      await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
+      // lighting from the rest pose (players: ambient 64, contrast 850, light (-30,-50,-30) as in the original)
+      const nf = mesh.a.length;
+      const alphas = new Uint8Array(nf); if (mesh.alphas) for (let i = 0; i < nf; i++) alphas[i] = mesh.alphas[i] & 255;
+      const lit = litMesh({ x: mesh.x, y: mesh.y, z: mesh.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [] }, 64, 850, [-30, -50, -30]);
+      const w = new VertexWriter();
+      const opaque: number[] = [], blended: number[] = [];
+      for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);
+      for (const f of [...opaque, ...blended]) for (let k = 0; k < 3; k++) {
+        const i = f * 3 + k;
+        w.vertex(lit.x[i], -lit.y[i], -lit.z[i], lit.nx[i], -lit.ny[i], -lit.nz[i], lit.unlit[i], lit.baked[i], lit.alpha[f], 255, lit.u[i], lit.v[i], lit.material[f], 0);
+      }
+      // corner order after the opaque/blended split
+      const order = [...opaque, ...blended];
+      const corner = new Int32Array(order.length * 3);
+      order.forEach((f, o) => { for (let k = 0; k < 3; k++) corner[o * 3 + k] = lit.corner[f * 3 + k]; });
+      lit.corner = corner;
+      const data = w.finish(); await this.textures.prepare(data); this.textures.remap(data);
+      const gl = this.gl;
+      const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      const S = VERTEX_STRIDE;
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, S, 20);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
+      gl.bindVertexArray(null);
+      Object.assign(e, { models: { mesh, size, idle, walk, run }, lit, data, vao, vbo, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), base: mesh, pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, ready: true });
+    } catch (err) { console.warn('actor load failed', e.input.id, err); e.failed = true; }
+  }
+
+  private free(e: Entry) { if (e.vao) this.gl.deleteVertexArray(e.vao); if (e.vbo) this.gl.deleteBuffer(e.vbo); }
+
+  /** Advances movement + animation and uploads re-posed vertices. Call once per rendered frame. */
+  update(now: number) {
+    let ready = 0;
+    for (const e of this.entries.values()) {
+      // movement
+      if (now < e.moveEnd) { const t = (now - e.moveStart) / (e.moveEnd - e.moveStart); e.x = e.fromX + (e.toX - e.fromX) * t; e.y = e.fromY + (e.toY - e.fromY) * t; }
+      else { e.x = e.toX; e.y = e.toY; }
+      const moving = now < e.moveEnd;
+      if (!moving && e.input.faceDirection != null && e.input.faceDirection >= 0) e.targetYaw = -e.input.faceDirection * Math.PI * 2 / 2048;
+      let d = e.targetYaw - e.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+      e.yaw += d * Math.min(1, 0.012 * 16);
+      if (!e.ready) continue;
+      ready++;
+      const m = e.models!;
+      const fast = Math.hypot(e.toX - e.fromX, e.toY - e.fromY) > 1.5;
+      let seqId = moving ? (fast && m.run >= 0 ? m.run : m.walk >= 0 ? m.walk : m.idle) : m.idle;
+      let seq: Seq | undefined; let looping = true, start = e.seqStart;
+      if (e.action?.seq && !moving) {
+        const f = seqFrameAt(e.action.seq, now - e.action.start, false);
+        if (!f.done) { seq = e.action.seq; seqId = e.action.id; looping = false; start = e.action.start; }
+        else e.action = { ...e.action, seq: undefined };
+      }
+      if (!seq) seq = this.anims.seqIfLoaded(seqId);
+      const key = `${seqId}:${looping ? 'l' : e.action?.version}`;
+      if (key !== e.seqKey) { e.seqKey = key; e.seqStart = start = looping ? now : start; }
+      if (!seq) continue;
+      const { frame } = seqFrameAt(seq, now - (looping ? e.seqStart : start), looping);
+      const fk = seqId * 1000 + frame;
+      if (fk === e.lastFrame) continue;
+      e.lastFrame = fk;
+      const fr = this.anims.frame(seq.frameIds[frame]);
+      const gl = this.gl;
+      if (fr && e.base && e.pose && e.labels.length) {
+        poseModel(e.base, fr, e.labels, e.pose);
+        const f32 = new Float32Array(e.data!.buffer, e.data!.byteOffset, e.data!.byteLength >> 2), corner = e.lit!.corner;
+        for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 9; f32[w] = e.pose.x[v]; f32[w + 1] = -e.pose.y[v]; f32[w + 2] = -e.pose.z[v]; }
+        gl.bindBuffer(gl.ARRAY_BUFFER, e.vbo!); gl.bufferSubData(gl.ARRAY_BUFFER, 0, e.data!);
+        this.stats.uploads++;
+      }
+    }
+    this.stats.actors = this.entries.size; this.stats.ready = ready;
+  }
+
+  /** Draw all ready actors for one pass (0 = opaque faces, 1 = alpha-blended faces) with the world program bound. */
+  draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void) {
+    const gl = this.gl;
+    for (const e of this.entries.values()) {
+      if (!e.ready || !e.vao) continue;
+      const size = e.models!.size;
+      const wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
+      const ground = -this.scene.groundHeight(wx, wz);
+      setModel(wx, ground, -wz, e.yaw + Math.PI);
+      gl.bindVertexArray(e.vao);
+      const op = (e as any).opaqueCount as number;
+      if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
+      else if (pass === 1 && e.vertexCount > op) gl.drawArrays(gl.TRIANGLES, op, e.vertexCount - op);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  /** Tile position currently rendered for an actor (interpolated), for overlays such as hit splats and names. */
+  positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
+  /** Actors currently loading or failed (diagnostics). */
+  get pending() { let n = 0; for (const e of this.entries.values()) if (!e.ready && !e.failed) n++; return n; }
+}

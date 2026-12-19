@@ -22,6 +22,11 @@ const cam1 = await p.evaluate(() => ({ ...(window as any).__plugins.camera }));
 await p.screenshot({ path: 'local/demo-2-wasd.png' });
 await p.mouse.click(758, 298); await p.waitForTimeout(800);   // skills tab
 await p.screenshot({ path: 'local/demo-3-skills.png' });
+const before = await p.evaluate(() => ({ x: (window as any).__session.world.x, y: (window as any).__session.world.y }));
+await p.mouse.click(250, 400); await p.waitForTimeout(4000);   // click the ground in the 3D view
+const after = await p.evaluate(() => ({ x: (window as any).__session.world.x, y: (window as any).__session.world.y }));
+await p.screenshot({ path: 'local/demo-4-walk.png' });
+console.log('walk', before, '->', after);
 const stats = await p.evaluate(() => (window as any).__scene.stats);
 console.log(JSON.stringify({ cam0, cam1, stats, errors }, null, 1));
 await b.close();

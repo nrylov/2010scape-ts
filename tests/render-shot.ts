@@ -20,8 +20,9 @@ await page.goto(`${base}?still&${query}`);
 await page.waitForFunction(() => (window as any).__ready || (window as any).__bootError, null, { timeout: 120000 });
 const bootError = await page.evaluate(() => (window as any).__bootError);
 if (bootError) { console.log('BOOT ERROR', bootError, errors); await browser.close(); process.exit(1); }
-await page.waitForTimeout(500);
+await page.waitForTimeout(Number(process.env.SETTLE_MS ?? 500));
 await page.evaluate(() => (window as any).__scene.render());
+if (process.env.SETTLE_MS) { await page.waitForTimeout(250); await page.evaluate(() => (window as any).__scene.render()); }
 await page.screenshot({ path: out });
 const pick = await page.evaluate(() => { const s = (window as any).__scene; const t = s.screenToTile(640, 400); const back = t && s.tileToScreen(t.fx, t.fy); return { t, back, cam: s.getCamera() }; });
 console.log('pick', JSON.stringify(pick));
