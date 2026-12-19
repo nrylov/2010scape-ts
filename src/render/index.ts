@@ -1,0 +1,259 @@
+/**
+ * WebGL2 world renderer for revision-623 map regions.
+ *
+ *   const r = new SceneRenderer(canvas, cache, { quality: 'high', keys });
+ *   await r.loadRegion(50, 50);              // Lumbridge
+ *   r.setCamera({ x: 3222.5, y: 3218.5, yaw: 0.4 });
+ *   r.start();                                // rAF loop, or call r.render() yourself
+ *
+ * One code path serves both quality presets (see QUALITY): 'safe' = no MSAA, baked classic vertex lighting, no fog,
+ * short draw distance; 'high' = 4x MSAA, per-pixel environment lighting from the region's lighting record, fog, water.
+ */
+import { SceneData, type RegionOptions, type SceneCache } from '../scene/region.ts';
+import type { RegionEnvironment } from '../scene/defs.ts';
+import { DEFAULT_ENV } from '../scene/defs.ts';
+import { VERTEX_STRIDE, type SquareMesh } from '../scene/mesh.ts';
+import { MaterialTable } from '../scene/materials.ts';
+import { DEFAULT_CAMERA, cameraEye, lookAt, multiply, perspective, type CameraState } from './camera.ts';
+import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
+import { TextureAtlas } from './textures.ts';
+
+export type Quality = 'high' | 'safe';
+export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; }
+export const QUALITY: Record<Quality, QualitySettings> = {
+  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: 36, water: true, textures: true },
+  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true },
+};
+
+export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
+export interface LoadRegionOptions { radius?: number; plane?: number; onProgress?: (done: number, total: number) => void; }
+export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; }
+
+interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; }
+
+export type { CameraState, SceneCache };
+export { QUALITY as QUALITY_PRESETS };
+
+export class SceneRenderer {
+  readonly gl: WebGL2RenderingContext;
+  readonly data: SceneData;
+  quality: Quality;
+  private program!: WebGLProgram;
+  private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private batches = new Map<number, Batch>();
+  private camera: CameraState = { ...DEFAULT_CAMERA };
+  private follow?: () => { x: number; y: number } | undefined;
+  private env: RegionEnvironment = DEFAULT_ENV;
+  private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
+  private fboSize = [0, 0]; private fboSamples = 0;
+  private raf = 0; private lastFrame = 0;
+  private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
+  private plane = 0;
+  readonly textures: TextureAtlas;
+  stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
+  onFrame?: (dtMs: number) => void;
+  /** Optional per-frame hook for actors / overlays drawn after the world (receives the world view-projection matrix). */
+  onDrawActors?: (gl: WebGL2RenderingContext, viewProj: Float32Array, eye: [number, number, number]) => void;
+
+  constructor(readonly canvas: HTMLCanvasElement, cache: SceneCache, options: RendererOptions = {}) {
+    const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    if (!gl) throw new Error('WebGL2 is not available');
+    this.gl = gl;
+    this.quality = options.quality ?? 'high';
+    this.data = new SceneData(cache, options);
+    this.textures = new TextureAtlas(gl, cache, options.materials);
+    this.compile();
+  }
+
+  // ---- public API ------------------------------------------------------------------------------------------------
+  /** Loads the 3x3 (default radius 1) squares around map square (regionX, regionY); resolves when they are uploaded. */
+  async loadRegion(regionX: number, regionY: number, options: LoadRegionOptions = {}): Promise<void> {
+    const radius = options.radius ?? 1, plane = options.plane ?? 0;
+    this.plane = plane;
+    const sx0 = regionX - radius, sy0 = regionY - radius, sx1 = regionX + radius, sy1 = regionY + radius;
+    await this.data.prefetch(sx0, sy0, sx1, sy1);
+    await this.data.syncTerrain(sx0, sy0, sx1, sy1);
+    this.env = this.data.environment(regionX, regionY);
+    const squares: [number, number][] = [];
+    for (let sx = sx0; sx <= sx1; sx++) for (let sy = sy0; sy <= sy1; sy++) squares.push([sx, sy]);
+    // centre first so the view the camera starts on is complete as early as possible
+    squares.sort((a, b) => Math.hypot(a[0] - regionX, a[1] - regionY) - Math.hypot(b[0] - regionX, b[1] - regionY));
+    let done = 0;
+    for (const [sx, sy] of squares) {
+      const key = (sx << 8) | sy;
+      if (!this.batches.has(key)) {
+        const mesh = await this.data.buildSquare(sx, sy, plane);
+        this.upload(mesh);
+      }
+      options.onProgress?.(++done, squares.length);
+    }
+    if (!this.follow) this.setCamera({ x: regionX * 64 + 32, y: regionY * 64 + 32 });
+  }
+  /** Drops all loaded squares (e.g. before loading a different area). */
+  clear() { for (const b of this.batches.values()) { this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); } this.batches.clear(); }
+
+  setCamera(patch: Partial<CameraState>) {
+    Object.assign(this.camera, patch);
+    this.camera.pitch = Math.max(0.1, Math.min(1.45, this.camera.pitch));
+    this.camera.distance = Math.max(150, Math.min(4000, this.camera.distance));
+  }
+  getCamera(): CameraState { return { ...this.camera }; }
+  /** Follow a moving point (tile coordinates, fractional); pass undefined to stop. */
+  setFollow(fn: (() => { x: number; y: number } | undefined) | undefined) { this.follow = fn; }
+  /** Ground height (scene units, up positive) at a fractional tile coordinate. */
+  heightAt(tileX: number, tileY: number): number { return -this.data.groundHeight(tileX * 128, tileY * 128); }
+  setQuality(q: Quality) { this.quality = q; }
+  get environment(): RegionEnvironment { return this.env; }
+
+  resize(width: number, height: number, dpr = 1) {
+    const w = Math.max(1, Math.floor(width * dpr)), h = Math.max(1, Math.floor(height * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+  }
+  start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
+  stop() { cancelAnimationFrame(this.raf); this.raf = 0; }
+
+  // ---- internals ---------------------------------------------------------------------------------------------------
+  private compile() {
+    const gl = this.gl;
+    const sh = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(s)); return s; };
+    const p = gl.createProgram()!;
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, WORLD_VERT)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, WORLD_FRAG));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+    this.program = p;
+    for (const n of ['u_viewProj', 'u_origin', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_texEnabled']) this.uniforms[n] = gl.getUniformLocation(p, n);
+  }
+
+  private upload(mesh: SquareMesh) {
+    const gl = this.gl, key = (mesh.sx << 8) | mesh.sy;
+    this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
+    const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+    const S = VERTEX_STRIDE;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, S, 20);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
+    gl.bindVertexArray(null);
+    this.batches.set(key, { mesh, vao, vbo });
+  }
+
+  private ensureTarget(w: number, h: number, samples: number) {
+    const gl = this.gl;
+    if (samples === 0) return;
+    if (this.msaaFbo && this.fboSize[0] === w && this.fboSize[1] === h && this.fboSamples === samples) return;
+    if (this.msaaFbo) { gl.deleteFramebuffer(this.msaaFbo); gl.deleteRenderbuffer(this.msaaColor!); gl.deleteRenderbuffer(this.msaaDepth!); }
+    const max = gl.getParameter(gl.MAX_SAMPLES) as number, n = Math.min(samples, max);
+    this.msaaFbo = gl.createFramebuffer()!; this.msaaColor = gl.createRenderbuffer()!; this.msaaDepth = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.msaaColor); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.RGBA8, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.msaaDepth); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.msaaFbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.msaaColor);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.msaaDepth);
+    this.fboSize = [w, h]; this.fboSamples = samples;
+  }
+
+  render(timeMs = performance.now()) {
+    const gl = this.gl, q = QUALITY[this.quality], t0 = performance.now();
+    const w = this.canvas.width, h = this.canvas.height;
+    this.ensureTarget(w, h, q.msaa);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, q.msaa ? this.msaaFbo! : null);
+    gl.viewport(0, 0, w, h);
+    const env = this.env;
+    const fog = env.fogColor;
+    let clear: [number, number, number] = [((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255];
+    if (fog === 0) clear = [0.55, 0.68, 0.82]; // regions whose fog colour is black draw their sky box; stand-in sky tint until it is implemented
+    gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1);
+    gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // camera
+    if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
+    const c = this.camera;
+    const ground = -this.data.groundHeight(c.x * 128, c.y * 128);
+    const { eye, target } = cameraEye(c, ground);
+    // keep the eye above the terrain
+    const eyeGround = -this.data.groundHeight(eye[0], -eye[2]);
+    if (eye[1] < eyeGround + 40) eye[1] = eyeGround + 40;
+    const far = q.drawDistanceTiles * 128;
+    perspective(c.fov, w / h, 20, far + 512, this.proj);
+    lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], this.view);
+    multiply(this.proj, this.view, this.viewProj);
+
+    gl.useProgram(this.program);
+    const u = this.uniforms;
+    gl.uniformMatrix4fv(u.u_viewProj, false, this.viewProj);
+    gl.uniform3f(u.u_eye, eye[0], eye[1], eye[2]);
+    gl.uniform1i(u.u_mode, q.lighting === 'environment' ? 1 : 0);
+    const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl); // RS (x east, y down, z north) -> GL
+    gl.uniform3f(u.u_sunColor, ((env.sunColor >> 16) & 255) / 255, ((env.sunColor >> 8) & 255) / 255, (env.sunColor & 255) / 255);
+    gl.uniform1f(u.u_ambient, env.ambient); gl.uniform1f(u.u_sun, env.sun); gl.uniform1f(u.u_back, env.back);
+    gl.uniform3f(u.u_fogColor, clear[0], clear[1], clear[2]);
+    const fogBand = 256 + env.fogDensity;
+    gl.uniform1f(u.u_fogNear, q.fog ? far - fogBand : 1e9); gl.uniform1f(u.u_fogFar, q.fog ? far : 1e9 + 1);
+    gl.uniform1f(u.u_time, timeMs / 1000);
+    const useTex = q.textures && this.textures.ready;
+    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0);
+    if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0); }
+
+    // visible batches (frustum + distance)
+    const vp = this.viewProj;
+    const visible: Batch[] = [];
+    for (const b of this.batches.values()) {
+      const m = b.mesh, x0 = m.originX * 128, z0 = -(m.originY * 128 + 64 * 128), x1 = x0 + 64 * 128, z1 = z0 + 64 * 128;
+      const cx = Math.max(x0, Math.min(eye[0], x1)), cz = Math.max(z0, Math.min(eye[2], z1));
+      if (Math.hypot(cx - eye[0], cz - eye[2]) > far + 256) continue;
+      if (!aabbVisible(vp, x0, m.minY, z0, x1, m.maxY + 1, z1)) continue;
+      visible.push(b);
+    }
+    let draws = 0, verts = 0;
+    gl.uniform1i(u.u_pass, 0);
+    gl.disable(gl.BLEND);
+    for (const b of visible) {
+      gl.bindVertexArray(b.vao);
+      gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
+      if (b.mesh.opaqueVertices) { gl.drawArrays(gl.TRIANGLES, 0, b.mesh.opaqueVertices); draws++; verts += b.mesh.opaqueVertices; }
+    }
+    gl.uniform1i(u.u_pass, 1);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    for (const b of visible) {
+      const n = b.mesh.totalVertices - b.mesh.opaqueVertices;
+      if (!n) continue;
+      gl.bindVertexArray(b.vao);
+      gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
+      gl.drawArrays(gl.TRIANGLES, b.mesh.opaqueVertices, n); draws++; verts += n;
+    }
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    this.onDrawActors?.(gl, this.viewProj, eye);
+
+    if (q.msaa) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.msaaFbo!); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    }
+    const cpu = performance.now() - t0;
+    this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches: visible.length };
+  }
+
+  /** Blocks until the GPU finished the last frame and returns the elapsed wall time; for benchmarks only. */
+  measureFrame(): number { const t = performance.now(); this.render(t); this.gl.finish(); const ms = performance.now() - t; this.stats.frameMs = ms; return ms; }
+}
+
+function aabbVisible(m: Float32Array, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+  // conservative: test the 8 corners against each clip plane
+  for (let plane = 0; plane < 6; plane++) {
+    let inside = false;
+    for (let i = 0; i < 8 && !inside; i++) {
+      const x = i & 1 ? x1 : x0, y = i & 2 ? y1 : y0, z = i & 4 ? z1 : z0;
+      const cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13], cz = m[2] * x + m[6] * y + m[10] * z + m[14], cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+      const v = plane === 0 ? cx + cw : plane === 1 ? cw - cx : plane === 2 ? cy + cw : plane === 3 ? cw - cy : plane === 4 ? cz + cw : cw - cz;
+      if (v >= 0) inside = true;
+    }
+    if (!inside) return false;
+  }
+  return true;
+}
+
+export { MaterialTable };
