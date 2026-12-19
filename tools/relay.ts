@@ -3,6 +3,14 @@
 const [host, port] = (process.env.TARGET ?? '').split(':');
 if (!host || !port) throw new Error('Set TARGET=host:port');
 const rsa = process.env.RSA_JSON ? JSON.parse(await Bun.file(process.env.RSA_JSON).text()) : undefined;
+// Map XTEA keys for the login title scene only (the squares around tile 2398,4447): the client has no server packet to carry them before login.
+const titleKeys: Record<number, number[]> = {};
+if (process.env.XTEA_PATH) {
+  for (const e of JSON.parse(await Bun.file(process.env.XTEA_PATH).text()) as { mapsquare: number; key: number[] }[]) {
+    const sx = e.mapsquare >> 8, sy = e.mapsquare & 255;
+    if (sx >= 36 && sx <= 38 && sy >= 68 && sy <= 70) titleKeys[e.mapsquare] = e.key;
+  }
+}
 const MAX_MESSAGE = 65536;
 interface Data { tcp?: Awaited<ReturnType<typeof Bun.connect>>; queue: Uint8Array[]; bytes: number }
 const server = Bun.serve<Data>({
@@ -11,7 +19,7 @@ const server = Bun.serve<Data>({
   async fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname === '/config.json') {
-      return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
+      return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, titleKeys, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
     }
     if (url.pathname === '/socket' && srv.upgrade(req, { data: { queue: [], bytes: 0 } })) return;
     return new Response('not found', { status: 404 });

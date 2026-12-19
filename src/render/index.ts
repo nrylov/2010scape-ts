@@ -44,6 +44,8 @@ export class SceneRenderer {
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private batches = new Map<number, Batch>();
   private camera: CameraState = { ...DEFAULT_CAMERA };
+  /** Free (scripted) camera in GL units: eye position, yaw (0 = looking north, atan2 convention of the client) and downward pitch, radians. Overrides the orbit camera while set. */
+  freeCamera?: { x: number; y: number; z: number; yaw: number; pitch: number };
   private follow?: () => { x: number; y: number } | undefined;
   private env: RegionEnvironment = DEFAULT_ENV;
   private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
@@ -228,10 +230,19 @@ export class SceneRenderer {
     if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
     const c = this.camera;
     const ground = -this.data.groundHeight(c.x * 128, c.y * 128);
-    const { eye, target } = cameraEye(c, ground);
-    // keep the eye above the terrain
-    const eyeGround = -this.data.groundHeight(eye[0], -eye[2]);
-    if (eye[1] < eyeGround + 40) eye[1] = eyeGround + 40;
+    let eye: [number, number, number], target: [number, number, number];
+    const fc = this.freeCamera;
+    if (fc) {
+      // scripted camera (login title scene): explicit eye and look direction, no terrain clamp
+      eye = [fc.x, fc.y, fc.z];
+      const cp = Math.cos(fc.pitch);
+      target = [eye[0] - Math.sin(fc.yaw) * cp * 512, eye[1] - Math.sin(fc.pitch) * 512, eye[2] - Math.cos(fc.yaw) * cp * 512];
+    } else {
+      ({ eye, target } = cameraEye(c, ground));
+      // keep the eye above the terrain
+      const eyeGround = -this.data.groundHeight(eye[0], -eye[2]);
+      if (eye[1] < eyeGround + 40) eye[1] = eyeGround + 40;
+    }
     const far = q.drawDistanceTiles * 128;
     perspective(c.fov, w / h, 20, far + 512, this.proj);
     lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], this.view);

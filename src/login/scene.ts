@@ -1,0 +1,45 @@
+import { SceneRenderer, type Quality } from '../render/index.ts';
+import type { SceneCache } from '../scene/region.ts';
+import type { CutsceneCamera } from './cutsceneCamera.ts';
+
+/** The animated 3D title scene behind the login screen: the world around tile (2398, 4447) seen through the
+ *  cache-scripted camera (cam_moveto/cam_lookat/splines, advanced by Login623 every 20 ms). */
+const TITLE_SQUARE = [37, 69] as const;
+const TWO_PI_PER_UNIT = (Math.PI * 2) / 16384;
+
+export class LoginScene {
+  readonly canvas = document.createElement('canvas');
+  readonly renderer: SceneRenderer;
+  ready = false;
+  private resizeObserver?: ResizeObserver;
+
+  constructor(private readonly stage: HTMLElement, cache: SceneCache, private readonly camera: CutsceneCamera, keys: ReadonlyMap<number, readonly number[]>, quality: Quality = 'high') {
+    Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', zIndex: '0' });
+    stage.insertBefore(this.canvas, stage.firstChild);
+    // No server packet carries map keys before login, so the relay config supplies the title squares' keys.
+    this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys });
+    // Camera units: 512 per tile and heights up-negative (client units); renderer: 128 per tile, y up.
+    camera.groundHeight = (x, z) => -this.renderer.heightAt(x / 512, z / 512) * 4;
+    this.renderer.onFrame = () => this.applyCamera();
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(stage);
+    this.resize();
+  }
+
+  private resize() { this.renderer.resize(this.stage.clientWidth, this.stage.clientHeight, Math.min(window.devicePixelRatio || 1, 2)); }
+
+  private applyCamera() {
+    const p = this.camera.pose;
+    if (this.camera.mode === 0) { this.renderer.freeCamera = undefined; return; }
+    this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT };
+  }
+
+  async start() {
+    this.renderer.start();
+    await this.renderer.loadRegion(TITLE_SQUARE[0], TITLE_SQUARE[1], { radius: 1, plane: 0 });
+    this.ready = true;
+  }
+
+  stop() { this.renderer.stop(); this.canvas.style.display = 'none'; }
+  resume() { this.canvas.style.display = ''; this.renderer.start(); }
+}

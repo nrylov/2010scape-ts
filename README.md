@@ -27,7 +27,8 @@ Q/E zoom), `?quality=safe` selects the reduced graphics mode. `bun tests/demo-fl
 Working in the demo: original login screen (cache widgets + CS2), real RSA/ISAAC login, native game frame and all side
 tabs, chat (type/send/echo), 3D Lumbridge region (terrain, locs, textures), players/NPCs with animations, minimap,
 click-to-walk, WASD/arrow camera plugin, high/safe quality (`?quality=safe`).
-Known gaps: animated 3D login background; lobby screen (login goes straight to the world); WebGL painter for the 2D UI
+Animated 3D title scene (cache camera splines) renders behind the login screen; entity right-click menus (NPC/object/ground item) work.
+Known gaps: lobby screen (login goes straight to the world); WebGL painter for the 2D UI
 (Canvas2D today); audio; item icons and model widgets in interfaces; entity menu options (attack/talk/take) and
 object picking; dynamic/instanced regions and upper planes; HD lighting/water/sky/shadows not verified against the
 original; mobile layout. See docs/RENDERER.md for the renderer's own list. Frame time numbers are headless WebKit on
