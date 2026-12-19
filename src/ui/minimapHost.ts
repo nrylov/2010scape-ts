@@ -1,0 +1,28 @@
+/*
+ * Minimap data for the rs623 painter: reads the live scene from the tsps client (player position, camera yaw,
+ * per-map-square minimap images built from the map's underlays/overlays/walls, function icons, entity dots)
+ * and exposes it as a plain snapshot the Canvas2D painter draws as the original does: 4 px per tile, rotated
+ * by the camera yaw about the player, clipped by the widget's mask sprite, dots from the `mapdots` sprites.
+ * AGPL-3.0-only (same project as the runtime it paints).
+ */
+
+export interface MinimapDot { x: number; y: number; kind: number }
+export interface MinimapIconRef { x: number; y: number; spriteId: number }
+export interface MinimapTileRef { url: string; baseX: number; baseY: number; size: number }
+export interface MinimapSnapshot {
+    /** Player position in tile units (fractional). */
+    worldX: number; worldY: number; level: number;
+    /** Camera yaw 0..2047. */
+    yaw: number;
+    zoom: number;
+    tiles: MinimapTileRef[];
+    icons: MinimapIconRef[];
+    dots: MinimapDot[];
+    /** Destination flag (tile coordinates) if a walk target is pending. */
+    flag?: { x: number; y: number };
+}
+export interface MinimapSource { snapshot(): MinimapSnapshot | undefined }
+
+/** mapdots sprite frames in the 623 cache: 0 item, 1 npc, 2 player, 3 friend, 4 team (5/6 chat/clan in later builds). */
+export const DOT_ITEM = 0, DOT_NPC = 1, DOT_PLAYER = 2, DOT_FRIEND = 3;
+

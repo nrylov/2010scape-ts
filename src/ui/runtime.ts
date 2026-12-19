@@ -1,0 +1,307 @@
+/*
+ * Ported from 2010scape-client src/interfaces/runtime.ts (project-authored, AGPL-3.0-only,
+ * Copyright (C) 2026 Nikolai Rylov). Adapted for the tsps browser client (rs623 native UI).
+ */
+import { Reader } from './binary';
+import { ServerOp } from './protocol';
+import { ItemModels } from './items';
+import { ScriptRepository, type ScriptCache } from './script';
+import { WidgetRepository } from './widget';
+import { InterfaceState, type WidgetInstance } from './state';
+import { WidgetCommands } from './widget-commands';
+import { ClientScriptVm, type ScriptInvocation, type ScriptResult, type ScriptStacks } from './vm';
+import { InterfaceConfigs, extractVarbit, replaceVarbit } from './config';
+import { InterfaceQueries, type InterfaceGameQueries } from './queries';
+import { decodeScriptPacket, widgetInvocation, type WidgetEventContext } from './events';
+import { executeMath } from './math';
+import { executeStrings } from './strings';
+import { ViewportCommands } from './viewport';
+import { InterfaceItems } from './item-queries';
+import { InterfaceAssets } from './assets';
+import { measureText, wrapText } from './font';
+
+const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.RunClientScript,
+  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill]);
+const sentinel = (value: number) => value === 65535 ? -1 : value;
+export interface NativeInterfaceOptions {
+  game: InterfaceGameQueries;
+  female(): boolean;
+  onChange?(): void;
+  onError?(error: unknown): void;
+  /** Host-provided commands (audio, chat, client settings...), consulted after the built-in command families. */
+  extended?(opcode: number, secondary: boolean, stack: ScriptStacks): boolean | Promise<boolean>;
+}
+
+/** Ordered native interface lifecycle and script events shared by desktop and phone hosts.
+ * It does not own a second login, fabricate inventories, or send automatic gameplay actions.
+ */
+export class NativeInterfaces {
+  readonly state: InterfaceState;
+  readonly configs: InterfaceConfigs;
+  readonly assets: InterfaceAssets;
+  readonly varps = new Map<number,number>();
+  readonly varcs = new Map<number,number>();
+  readonly varcStrings = new Map<number,string | null>();
+  readonly commands: WidgetCommands;
+  readonly viewport: ViewportCommands;
+  private readonly vm: ClientScriptVm;
+  private readonly extended: (opcode: number, secondary: boolean, stack: ScriptStacks) => Promise<boolean>;
+  private readonly controller = new AbortController();
+  private chain: Promise<unknown> = Promise.resolve();
+  private pending = 0;
+  private closed = false;
+  private tickPending = false;
+  private depth = 0;
+  /** Per-command log of changed var/inventory/stat ids with a per-widget cursor, so a widget that was hidden or not yet loaded
+   * catches up when it becomes visible (the original client keeps per-widget transmit counters the same way). */
+  private readonly changes = new Map<number,{base:number;ids:number[]}>();
+  private readonly cursors = new WeakMap<WidgetInstance,Map<number,number>>();
+  private readonly masks = new Map<number,{from:number;to:number;settings:number}[]>();
+  verification = 0;
+  constructor(cache: ScriptCache, private readonly options: NativeInterfaceOptions) {
+    this.state = new InterfaceState(new WidgetRepository(cache)); this.configs = new InterfaceConfigs(cache); this.assets = new InterfaceAssets(cache); this.viewport = new ViewportCommands(this.state);
+    const scripts = new ScriptRepository(cache), itemQueries = new InterfaceItems(cache), items = new ItemModels(cache), queries = new InterfaceQueries(this.configs,options.game);
+    this.commands = new WidgetCommands(this.state,{item:id => items.definition(id),settings:widget => this.settings(widget),resizeEvent:widget => {
+      const depth = this.depth + 1;
+      if (depth > 10) throw new Error('Native resize event depth exceeded');
+      void this.enqueue(() => this.hook(widget,1427,{},depth)).catch(() => {});
+    }});
+    this.vm = new ClientScriptVm(id => scripts.load(id), {
+      getVarp:id => this.varps.get(id) ?? 0,
+      setVarp:(id,value) => this.variable(this.varps,1407,id,value),
+      getVarbit:async id => { const d = await this.configs.varbit(id); return extractVarbit(d,this.varps.get(d.varp) ?? 0); },
+      setVarbit:(id,value) => this.varbit(id,value),
+      getVarc:id => this.varcs.get(id) ?? 0,
+      setVarc:(id,value) => this.variable(this.varcs,1428,id,value),
+      getVarcString:id => this.varcStrings.get(id) ?? null,
+      setVarcString:(id,value) => { this.varcStrings.set(id,value); this.mark(1429,id); },
+    },this.extended = async (opcode,secondary,stack) => {
+      if (executeMath(opcode,stack) || executeStrings(opcode,secondary,stack,options) || this.viewport.execute(opcode,secondary,stack)) return true;
+      if ([4108,4109,4125].includes(opcode)) {
+        const id = stack.popInt(), width = opcode === 4125 ? 0 : stack.popInt(), text = stack.popString();
+        if (text === null) throw new Error('Null native font text');
+        const font = (await this.assets.font(id)).metrics;
+        const imageWidth = () => 13; // inline <img> mod icons: nominal width until the icon sprite sheet is wired
+        stack.pushInt(opcode === 4125 ? measureText(font,text,imageWidth) : opcode === 4108 ? wrapText(font,text,width,imageWidth).length : Math.max(0,...wrapText(font,text,width,imageWidth).map(line => measureText(font,line,imageWidth)))); return true;
+      }
+      return await this.commands.execute(opcode,secondary,stack) || await queries.execute(opcode,secondary,stack) || await itemQueries.execute(opcode,secondary,stack)
+        || await (options.extended?.(opcode,secondary,stack) ?? false);
+    });
+  }
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Native interfaces are closed'));
+    if (this.pending >= 2048) return Promise.reject(new Error('Native interface event queue exceeded'));
+    this.pending++;
+    const result = this.chain.then(async () => { this.controller.signal.throwIfAborted(); return operation(); });
+    this.chain = result.catch(error => { this.options.onError?.(error); }).finally(() => { this.pending--; });
+    return result;
+  }
+  async idle() { while (this.pending) { const current = this.chain; await current; if (this.chain === current) break; } }
+  private variable(map: Map<number,number>, command: number, id: number, value: number) {
+    if ((map.get(id) ?? 0) === value) return;
+    map.set(id,value | 0); this.mark(command,id);
+  }
+  private async varbit(id: number, value: number) {
+    const d = await this.configs.varbit(id);
+    this.controller.signal.throwIfAborted();
+    this.variable(this.varps,1407,d.varp,replaceVarbit(d,this.varps.get(d.varp) ?? 0,value));
+  }
+  private mark(command: number, id: number) {
+    let log = this.changes.get(command); if (!log) this.changes.set(command,log = {base:0,ids:[]});
+    log.ids.push(id);
+    if (log.ids.length > 512) { log.ids.splice(0,256); log.base += 256; }
+  }
+  private run(invocation: ScriptInvocation, depth = 0): Promise<ScriptResult> {
+    this.depth = depth; return this.vm.run({instructionLimit:1_000_000,...invocation,signal:this.controller.signal});
+  }
+  script(invocation: ScriptInvocation) { return this.enqueue(() => this.run(invocation)); }
+  private async hook(widget: WidgetInstance, command: number, event: Partial<WidgetEventContext> = {}, depth = 0) {
+    const hook = widget.listeners.get(command);
+    if (!widget.alive || !hook || hook[0] === -1) return;
+    const invocation = widgetInvocation(hook,{mouseX:0,mouseY:0,operation:0,source:{id:widget.id,child:widget.childIndex},target:null,keyCode:0,keyChar:0,opBase:widget.opBase,...event});
+    this.state.primary = this.state.secondary = widget;
+    await this.run(invocation,depth);
+  }
+  event(widget: WidgetInstance, command: number, event: Partial<WidgetEventContext> = {}) { return this.enqueue(() => this.hook(widget,command,event)); }
+  settings(widget: WidgetInstance): number {
+    const masks = this.masks.get(widget.id);
+    if (masks) for (let i = masks.length - 1; i >= 0; i--) if (widget.childIndex >= masks[i].from && widget.childIndex <= masks[i].to) return masks[i].settings;
+    return widget.settings;
+  }
+  private pendingLoads: number[] = [];
+  /** True while freshly opened interface groups still wait for their onLoad scripts. */
+  get hasPendingLoads() { return this.pendingLoads.length > 0; }
+  /** Interface groups are instantiated at once, but their onLoad scripts run on the next tick, after the rest of the
+   * server's packet batch (varcs/varps sent right after the frame opens) has been applied, as the original client does. */
+  private async loaded(group: number) {
+    await this.state.load(group);
+    this.pendingLoads.push(group);
+    this.state.relayout(); this.options.onChange?.();
+  }
+  private async runLoads() {
+    while (this.pendingLoads.length) {
+      const group = this.pendingLoads.shift()!;
+      const widgets = this.state.all().filter(widget => widget.id >>> 16 === group);
+      for (const widget of widgets) await this.hook(widget,0);
+    }
+  }
+  private descendants(widget: WidgetInstance): WidgetInstance[] {
+    return [widget,...widget.children.flatMap(child => child ? this.descendants(child) : [])];
+  }
+  private liveWidgets() {
+    const groups = new Set([this.state.top,...this.state.attachments.values()]);
+    return this.state.all().filter(widget => groups.has(widget.id >>> 16)).flatMap(widget => this.descendants(widget));
+  }
+  private async closeGroup(group: number) {
+    const widgets = this.state.all().filter(widget => widget.id >>> 16 === group);
+    for (const widget of widgets.flatMap(widget => this.descendants(widget))) await this.hook(widget,1423);
+    for (const [parent,child] of this.state.attachments) if (parent >>> 16 === group) { this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); await this.closeGroup(child); }
+    this.state.unload(group);
+    for (const id of this.masks.keys()) if (id >>> 16 === group) this.masks.delete(id);
+  }
+  /** onClose hooks of groups closed from inside a running script (3111/3112): the VM is not re-entrant, so they run next tick. */
+  private deferredClose: WidgetInstance[] = [];
+  private closeGroupDeferred(group: number) {
+    const widgets = this.state.all().filter(widget => widget.id >>> 16 === group);
+    this.deferredClose.push(...widgets.flatMap(widget => this.descendants(widget)));
+    for (const [parent,child] of this.state.attachments) if (parent >>> 16 === group) { this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); this.closeGroupDeferred(child); }
+    this.state.unload(group);
+    for (const id of this.masks.keys()) if (id >>> 16 === group) this.masks.delete(id);
+  }
+  /** Client-side interface open (clientscript 3111): like IF_OPENSUB but issued by a script, so it runs inside it. */
+  async openSubInline(parent: number, group: number, type: number) {
+    await this.state.require(parent);
+    const old = this.state.attachments.get(parent);
+    if (old === group) return;
+    if (old !== undefined) this.closeGroupDeferred(old);
+    this.state.attachments.set(parent, group); this.state.attachmentTypes.set(parent, type);
+    await this.loaded(group);
+  }
+  /** Client-side interface close (clientscript 3112). */
+  async closeSubInline(parent: number) {
+    const old = this.state.attachments.get(parent);
+    if (old === undefined) return;
+    this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent);
+    this.closeGroupDeferred(old);
+    this.state.relayout(); this.options.onChange?.();
+  }
+  /** Key event for every live widget with an onKey listener (1419): `keyCode` for key presses, `keyChar` for typed characters. */
+  keyEvent(keyCode: number, keyChar: number) {
+    return this.enqueue(async () => {
+      for (const widget of this.liveWidgets()) if (widget.listeners.get(1419)) await this.hook(widget,1419,{keyCode,keyChar});
+    });
+  }
+  /** Opens a top-level interface locally (the login screen runs before any server packet exists). */
+  async openTopInline(group: number) {
+    if (this.state.top !== -1) await this.closeGroup(this.state.top);
+    this.state.attachments.clear(); this.state.attachmentTypes.clear(); this.state.top = group; await this.loaded(group);
+  }
+  /** Used by the host after a viewport/layout-mode change; resize listeners are queued, never re-enter the VM. */
+  resize(width: number, height: number) {
+    return this.enqueue(async () => {
+      const before = new Map(this.liveWidgets().map(widget => [widget,[widget.layout.width,widget.layout.height]]));
+      this.state.resize(width,height);
+      for (const [widget,size] of before) if (widget.layout.width !== size[0] || widget.layout.height !== size[1]) await this.hook(widget,1427,{},1);
+      this.options.onChange?.();
+    });
+  }
+  tick() {
+    if (this.closed || this.tickPending) return Promise.resolve();
+    this.tickPending = true;
+    return this.enqueue(async () => {
+      await this.runLoads();
+      while (this.deferredClose.length) { const widget = this.deferredClose.shift()!; await this.hook(widget,1423); }
+      for (const widget of this.liveWidgets()) {
+        if (!this.state.visible(widget)) continue;
+        let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
+        for (const command of [1407,1414,1415,1428,1429,1418]) {
+          if (!widget.listeners.get(command)) continue;
+          const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
+          const triggers = widget.listenerTriggers.get(command);
+          let fire = cursor === undefined || cursor < log.base || end - cursor > 32;
+          if (!fire && cursor !== undefined && cursor < end) fire = !triggers || log.ids.slice(cursor - log.base).some(id => triggers.includes(id));
+          cursors.set(command,end);
+          if (fire) await this.hook(widget,command);
+        }
+        await this.hook(widget,1408);
+      }
+      this.state.relayout(); this.options.onChange?.();
+    }).finally(() => { this.tickPending = false; });
+  }
+  /** Static support probe (rs623 audit): true when some command family accepts the opcode. Runs on a dummy stack. */
+  async supports(opcode: number): Promise<boolean> {
+    const stack: ScriptStacks = { popInt: () => 0, pushInt: () => {}, popString: () => '', pushString: () => {} };
+    try { return await this.extended(opcode, false, stack); } catch { return true; }
+  }
+  /** A chat message arrived: widgets with an onChatTransmit (1418) hook run on the next tick. */
+  markChat() { this.mark(1418,0); }
+  handles(opcode: number) { return PACKETS.has(opcode); }
+  packet(opcode: number, bytes: Uint8Array): Promise<boolean> {
+    if (!this.handles(opcode)) return Promise.resolve(false);
+    const body = bytes.slice();
+    return this.enqueue(async () => {
+      const r = new Reader(body), counter = (value: number) => { this.verification = value + 1 & 65535; };
+      switch (opcode) {
+        case ServerOp.IfOpenTop: {
+          r.sub8(); const group = r.add16(); counter(r.add16());
+          if (this.state.top !== -1) await this.closeGroup(this.state.top);
+          this.state.attachments.clear(); this.state.attachmentTypes.clear(); this.state.top = group; await this.loaded(group); break;
+        }
+        case ServerOp.IfOpenSub: {
+          const group = r.le16(), type = r.sub8(); counter(r.le16()); const parent = r.middle32();
+          await this.state.require(parent);
+          const old = this.state.attachments.get(parent); if (old !== undefined) await this.closeGroup(old);
+          this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loaded(group); break;
+        }
+        case ServerOp.IfCloseSub: { counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
+        case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
+        case ServerOp.IfSetEvents: {
+          const id = r.inverse32(), settings = r.i32(), from = sentinel(r.add16()); counter(r.addLe16()); const to = sentinel(r.add16());
+          if (from > to) throw new Error('Invalid native widget event range');
+          const ranges: {from:number;to:number;settings:number}[] = [];
+          for (const old of this.masks.get(id) ?? []) {
+            if (old.to < from || old.from > to) ranges.push(old);
+            else {
+              if (old.from < from) ranges.push({...old,to:from - 1});
+              if (old.to > to) ranges.push({...old,from:to + 1});
+            }
+          }
+          ranges.push({from,to,settings}); ranges.sort((a,b) => a.from - b.from);
+          const merged: typeof ranges = [];
+          for (const range of ranges) {
+            const previous = merged.at(-1);
+            if (previous && previous.to + 1 === range.from && previous.settings === range.settings) previous.to = range.to;
+            else merged.push(range);
+          }
+          if (merged.length > 1024) throw new Error('Native widget event range limit exceeded');
+          this.masks.set(id,merged); break;
+        }
+        case ServerOp.IfSetText: { const widget = await this.state.require(r.inverse32()); widget.text = r.text(); counter(r.addLe16()); this.state.changed(widget); break; }
+        case ServerOp.IfSetHide: { const widget = await this.state.require(r.i32()); counter(r.addLe16()); widget.hidden = r.sub8() === 1; this.state.changed(widget); break; }
+        case ServerOp.IfSetColour: { const rgb = r.le16(); counter(r.le16()); const widget = await this.state.require(r.inverse32()); widget.colour = (rgb >>> 10 & 31) << 19 | (rgb >>> 5 & 31) << 11 | (rgb & 31) << 3; this.state.changed(widget); break; }
+        case ServerOp.IfSetModel: { const model = sentinel(r.add16()); counter(r.le16()); const widget = await this.state.require(r.le32()); widget.modelType = 1; widget.model = model; this.state.changed(widget); break; }
+        case ServerOp.IfSetNpcHead: { const id = r.middle32(); counter(r.le16()); const widget = await this.state.require(id); widget.modelType = 2; widget.model = sentinel(r.addLe16()); this.state.changed(widget); break; }
+        case ServerOp.IfSetPlayerHead: { const id = r.i32(); counter(r.le16()); const widget = await this.state.require(id); widget.modelType = 3; widget.model = -1; this.state.changed(widget); break; }
+        case ServerOp.IfSetAnim: { counter(r.add16()); const animation = sentinel(r.le16()), widget = await this.state.require(r.inverse32()); if (widget.animation !== animation) {widget.animation = animation; widget.animationFrame = widget.animationCycle = 0;} this.state.changed(widget); break; }
+        case ServerOp.IfSetItem: {
+          const id = r.inverse32(), amount = r.inverse32(); counter(r.u16()); const item = sentinel(r.addLe16());
+          const ints = [item,amount,id];
+          await this.commands.execute(2200,false,{popInt:() => {if (!ints.length) throw new Error('Item packet stack underflow'); return ints.pop()!;},pushInt:() => {throw new Error('Unexpected item packet result');},popString:() => {throw new Error('Unexpected item packet string');},pushString:() => {throw new Error('Unexpected item packet string result');}}); break;
+        }
+        case ServerOp.VarpSmall: { const value = r.sub8() << 24 >> 24; this.variable(this.varps,1407,r.le16(),value); break; }
+        case ServerOp.VarpLarge: { const id = r.u16(); this.variable(this.varps,1407,id,r.le32()); break; }
+        case ServerOp.VarbitSmall: { const value = r.u8(); await this.varbit(r.addLe16(),value); break; }
+        case ServerOp.VarbitLarge: { const id = r.add16(); await this.varbit(id,r.le32()); break; }
+        case ServerOp.VarcSmall: { const value = r.neg8() << 24 >> 24, id = r.add16(); counter(r.u16()); this.variable(this.varcs,1428,id,value); break; }
+        case ServerOp.VarcLarge: { counter(r.add16()); const value = r.middle32(); this.variable(this.varcs,1428,r.u16(),value); break; }
+        case ServerOp.VarcStrSmall: { const id = r.le16(); counter(r.le16()); this.varcStrings.set(id,r.text()); this.mark(1429,id); break; }
+        case ServerOp.VarcStrLarge: { const id = r.u16(); this.varcStrings.set(id,r.text()); counter(r.addLe16()); this.mark(1429,id); break; }
+        case ServerOp.UpdateInvFull: case ServerOp.UpdateInvPartial: { this.mark(1414,r.u16()); r.take(r.remaining); break; }
+        case ServerOp.Skill: { this.mark(1415,r.u8()); r.take(r.remaining); break; }
+      }
+      if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);
+      this.state.relayout(); this.options.onChange?.(); return true;
+    });
+  }
+  close() { if (this.closed) return; this.closed = true; this.controller.abort(new Error('Native interface session closed')); this.state.reset(); this.masks.clear(); this.changes.clear(); }
+}

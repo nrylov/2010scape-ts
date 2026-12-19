@@ -9,3 +9,11 @@ copied from the project-authored 2010scape-client, itself AGPL-3.0).
 signed master index, fetches every archive's reference table (CRC + Whirlpool checked) and decodes sampled groups.
 Test server: a scratch copy of 2010scape HEAD under local/server-src (git archive, ignored) with its own fresh
 keys/data dir, on ports 59310/59311 (it also binds 40000+WORLD_ID=40007). Never use the owner's ports.
+
+## Milestone 2 demo (login screen)
+`tools/demo.sh` starts the isolated stack, then open http://127.0.0.1:59330/ (`?debug` keeps the status line).
+`bun tests/login-screen.ts` drives it in the local Playwright WebKit build and writes local/login-webkit.png.
+The page loads the cache over JS5 through the relay, verifies the signed master index, and runs the original
+cache interfaces 744/596 with the CS2 VM. Known gaps: 2D widgets are painted with Canvas2D (GPU painter pending),
+3D animated title scene (milestone 4), login button does not log in yet (milestone 3), no audio, no chat.
+UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's notices).

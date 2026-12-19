@@ -1,0 +1,463 @@
+/*
+ * Canvas painter for the native 623 widget tree (rs623 UI). Draws what the cache defines: layers, rectangles,
+ * lines, sprites, text (cache fonts) and, as far as already supported, item icons. Models are not drawn yet.
+ * AGPL-3.0-only, same project as the runtime it paints.
+ */
+import { fontTokens, measureText, wrapText } from "./font";
+import type { NativeFont } from "./assets";
+import type { InterfaceAssets } from "./assets";
+import type { SpriteFrame, SpriteSheet } from "./sprite";
+import type { InterfaceState, WidgetInstance } from "./state";
+import type { ItemIconProvider } from "./itemIcons";
+import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
+import type { MinimapSource } from "./minimapHost";
+
+export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
+
+/** Resolves a sprite to canvases once; returns undefined while loading. */
+class SpriteStore {
+    private readonly sheets = new Map<number, SpriteSheet | null>();
+    private readonly canvases = new Map<number, HTMLCanvasElement[]>();
+    constructor(private readonly assets: InterfaceAssets, private readonly onLoaded: () => void) {}
+    /**
+     * The sparse js5 cache can fail a read (group still downloading, reference table not there yet). A failure must
+     * never be final: retry with backoff and repaint when the sheet arrives (blank tab-stone icons otherwise).
+     */
+    private load(id: number, attempt: number) {
+        this.sheets.set(id, null);
+        this.assets.sprite(id).then(
+            (s) => { this.sheets.set(id, s); this.onLoaded(); },
+            (e) => {
+                if (attempt === 0 || attempt % 10 === 0) console.warn("[rs623 ui] sprite", id, "attempt", attempt, String(e?.message ?? e));
+                setTimeout(() => this.load(id, attempt + 1), Math.min(5000, 250 * (attempt + 1)));
+            },
+        );
+    }
+    get(id: number): { sheet: SpriteSheet; frames: HTMLCanvasElement[] } | undefined {
+        const sheet = this.sheets.get(id);
+        if (sheet === undefined) {
+            this.load(id, 0);
+            return undefined;
+        }
+        if (!sheet) return undefined;
+        let frames = this.canvases.get(id);
+        if (!frames) {
+            frames = sheet.frames.map(toCanvas);
+            this.canvases.set(id, frames);
+        }
+        return { sheet, frames };
+    }
+}
+function toCanvas(f: SpriteFrame): HTMLCanvasElement {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, f.width); c.height = Math.max(1, f.height);
+    const ctx = c.getContext("2d")!;
+    const img = ctx.createImageData(c.width, c.height);
+    const d = new Uint32Array(img.data.buffer);
+    for (let i = 0; i < f.pixels.length; i++) {
+        const p = f.pixels[i];
+        // 0xAARRGGBB -> ABGR in little-endian ImageData
+        d[i] = ((p >>> 24) << 24) | ((p & 0xff) << 16) | (p & 0xff00) | ((p >>> 16) & 0xff);
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+}
+
+class FontStore {
+    private readonly fonts = new Map<number, NativeFont | null>();
+    private readonly glyphs = new Map<string, HTMLCanvasElement>();
+    constructor(private readonly assets: InterfaceAssets, private readonly onLoaded: () => void) {}
+    get(id: number): NativeFont | undefined {
+        const f = this.fonts.get(id);
+        if (f === undefined) {
+            this.load(id, 0);
+            return undefined;
+        }
+        return f ?? undefined;
+    }
+    private load(id: number, attempt: number) {
+        this.fonts.set(id, null);
+        this.assets.font(id).then(
+            (nf) => { this.fonts.set(id, nf); this.onLoaded(); },
+            (e) => {
+                if (attempt === 0 || attempt % 10 === 0) console.warn("[rs623 ui] font", id, "attempt", attempt, String(e?.message ?? e));
+                setTimeout(() => this.load(id, attempt + 1), Math.min(5000, 250 * (attempt + 1)));
+            },
+        );
+    }
+    glyph(font: NativeFont, ch: number, rgb: number): HTMLCanvasElement | undefined {
+        const frame = font.glyphs.frames[ch];
+        if (!frame || !frame.width || !frame.height) return undefined;
+        const key = font.id + ":" + ch + ":" + rgb;
+        let c = this.glyphs.get(key);
+        if (!c) {
+            c = document.createElement("canvas"); c.width = frame.width; c.height = frame.height;
+            const ctx = c.getContext("2d")!;
+            const img = ctx.createImageData(c.width, c.height);
+            const d = new Uint32Array(img.data.buffer);
+            const abgr = (0xff << 24) | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >>> 16) & 0xff);
+            for (let i = 0; i < frame.pixels.length; i++) if (frame.pixels[i] >>> 24) d[i] = abgr >>> 0;
+            ctx.putImageData(img, 0, 0);
+            if (this.glyphs.size > 6000) this.glyphs.clear();
+            this.glyphs.set(key, c);
+        }
+        return c;
+    }
+}
+
+export interface PainterServices {
+    assets: InterfaceAssets;
+    state: InterfaceState;
+    items?: ItemIconProvider;
+    onAssetLoaded(): void;
+    /** Widget type-6 model rendering (character/NPC heads, equipment doll, model components). */
+    models?: WidgetModelRenderer;
+    /** Live minimap data (content type 1338) and compass yaw (1339). */
+    minimap?: MinimapSource;
+    /** Interface group attached inside a component, if any. */
+    attachment(widgetId: number): number | undefined;
+}
+
+const MOD_ICON_WIDTH = 13;
+
+const CONTENT_MINIMAP = 1338, CONTENT_COMPASS = 1339;
+const YAW_TO_RAD = 1 / 326.11;
+
+interface ModelEntry { key: string; draw?: ModelDraw; frame: number; cycles: number; lastNow: number; retryAt: number }
+
+export class Painter {
+    readonly sprites: SpriteStore;
+    readonly fonts: FontStore;
+    hits: PaintHit[] = [];
+    /** Widgets painted even when the cache scripts hide them. Temporary stand-ins (e.g. the 2D title backdrop the original replaces with the 3D scene). */
+    readonly forceVisible = new Set<number>();
+    /** Set during a paint when something visible changes without server input (minimap, animated models). */
+    animating = false;
+    private readonly modelEntries = new WeakMap<WidgetInstance, ModelEntry>();
+    private readonly images = new Map<string, HTMLImageElement | null>();
+    private readonly maskScratch = document.createElement("canvas");
+    constructor(private readonly s: PainterServices) {
+        this.sprites = new SpriteStore(s.assets, s.onAssetLoaded);
+        this.fonts = new FontStore(s.assets, s.onAssetLoaded);
+    }
+
+    /** Paint the whole tree rooted at the top interface. */
+    paint(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+        ctx.clearRect(0, 0, width, height);
+        this.hits = [];
+        this.animating = false;
+        const st = this.s.state;
+        if (st.top < 0) return;
+        const byParent = this.indexChildren();
+        this.paintGroup(ctx, st.top, 0, 0, width, height, byParent, [0, 0, width, height]);
+    }
+
+    private indexChildren(): Map<number, WidgetInstance[]> {
+        const map = new Map<number, WidgetInstance[]>();
+        for (const w of this.s.state.all()) {
+            const p = w.parent;
+            let list = map.get(p);
+            if (!list) map.set(p, list = []);
+            list.push(w);
+        }
+        for (const list of map.values()) list.sort((a, b) => (a.id & 0xffff) - (b.id & 0xffff));
+        return map;
+    }
+
+    private paintGroup(ctx: CanvasRenderingContext2D, group: number, ox: number, oy: number, cw: number, ch: number, by: Map<number, WidgetInstance[]>, clip: [number, number, number, number]) {
+        // roots of a group: widgets whose parent is -1 and belong to the group
+        for (const w of by.get(-1) ?? []) {
+            if (w.id >>> 16 !== group) continue;
+            this.paintWidget(ctx, w, ox, oy, by, clip);
+        }
+    }
+
+    private paintWidget(ctx: CanvasRenderingContext2D, w: WidgetInstance, ox: number, oy: number, by: Map<number, WidgetInstance[]>, clip: [number, number, number, number]) {
+        if (!w.alive || (w.hidden && !this.forceVisible.has(w.id))) return;
+        const x = ox + w.layout.x, y = oy + w.layout.y, ww = w.layout.width, hh = w.layout.height;
+        // intersect clip
+        const cx0 = Math.max(clip[0], x), cy0 = Math.max(clip[1], y);
+        const cx1 = Math.min(clip[2], x + ww), cy1 = Math.min(clip[3], y + hh);
+        const visible = cx1 > cx0 && cy1 > cy0;
+        if (visible && w.type !== 0) {
+            ctx.save();
+            // Type-6 models draw into the parent clip, not the widget bounds (a doll may overflow its component).
+            if (w.type === 6) { ctx.beginPath(); ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]); ctx.clip(); }
+            else { ctx.beginPath(); ctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0); ctx.clip(); }
+            this.paintLeaf(ctx, w, x, y, ww, hh);
+            ctx.restore();
+        }
+        if (visible) this.hits.push({ widget: w, x, y, w: ww, h: hh, clip: [cx0, cy0, cx1, cy1] });
+        const children: WidgetInstance[] = [...(by.get(w.id) ?? []), ...w.children.filter((c): c is WidgetInstance => !!c)];
+        const attached = this.s.attachment(w.id);
+        if (w.type === 0 || children.length || attached !== undefined) {
+            const nclip: [number, number, number, number] = w.type === 0 ? [cx0, cy0, cx1, cy1] : clip;
+            if (w.type === 0 && !visible) return;
+            const cox = x - w.scrollX, coy = y - w.scrollY;
+            for (const c of children) this.paintWidget(ctx, c, cox, coy, by, nclip);
+            if (attached !== undefined) this.paintGroup(ctx, attached, cox, coy, ww, hh, by, nclip);
+        }
+    }
+
+    private paintLeaf(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
+        const alpha = w.type === 5 || w.type === 3 || w.type === 4 || w.type === 9 ? (255 - (this.forceVisible.has(w.id) ? 0 : w.transparency & 255)) / 255 : 1;
+        if (w.itemId >= 0 && w.type === 5 && this.s.items) {
+            const icon = this.s.items.icon(w.itemId, w.itemCount, w.itemCountMode);
+            if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, x + Math.trunc((ww - icon.width) / 2), y + Math.trunc((hh - icon.height) / 2)); }
+            return;
+        }
+        if (w.type === 5 && (w.contentType === CONTENT_MINIMAP || w.contentType === CONTENT_COMPASS) && this.s.minimap) {
+            if (w.contentType === CONTENT_MINIMAP) this.paintMinimap(ctx, w, x, y, ww, hh);
+            else this.paintCompass(ctx, w, x, y, ww, hh);
+            return;
+        }
+        switch (w.type) {
+            case 3: {
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = rgb(w.colour);
+                if (w.filled) ctx.fillRect(x, y, ww, hh);
+                else { ctx.strokeStyle = rgb(w.colour); ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, ww - 1, hh - 1); }
+                ctx.globalAlpha = 1; break;
+            }
+            case 9: {
+                ctx.globalAlpha = alpha; ctx.strokeStyle = rgb(w.colour); ctx.lineWidth = Math.max(1, w.lineWidth);
+                ctx.beginPath();
+                if (w.lineDirection) { ctx.moveTo(x, y + hh); ctx.lineTo(x + ww, y); } else { ctx.moveTo(x, y); ctx.lineTo(x + ww, y + hh); }
+                ctx.stroke(); ctx.globalAlpha = 1; break;
+            }
+            case 5: this.paintSprite(ctx, w, x, y, ww, hh, alpha); break;
+            case 4: ctx.globalAlpha = 1; this.paintText(ctx, w, x, y, ww, hh); break;
+            case 6: this.paintModel(ctx, w, x, y, ww, hh); break;
+        }
+    }
+
+    private paintSprite(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number, alpha: number) {
+        if (w.sprite < 0) return;
+        const entry = this.sprites.get(w.sprite);
+        if (!entry) return;
+        const { sheet, frames } = entry;
+        const f = sheet.frames[0], fc = frames[0];
+        if (!f || !fc) return;
+        ctx.globalAlpha = alpha;
+        ctx.imageSmoothingEnabled = false;
+        if (w.tiled) {
+            ctx.save(); ctx.beginPath(); ctx.rect(x, y, ww, hh); ctx.clip();
+            for (let ty = y; ty < y + hh; ty += sheet.height) for (let tx = x; tx < x + ww; tx += sheet.width) ctx.drawImage(fc, tx + f.offsetX, ty + f.offsetY);
+            ctx.restore();
+        } else {
+            const sx = sheet.width ? ww / sheet.width : 1, sy = sheet.height ? hh / sheet.height : 1;
+            ctx.save();
+            if (w.spriteAngle) {
+                ctx.translate(x + ww / 2, y + hh / 2); ctx.rotate(w.spriteAngle * Math.PI / 1024); ctx.translate(-ww / 2, -hh / 2);
+            } else ctx.translate(x, y);
+            if (w.flipHorizontal) { ctx.translate(ww, 0); ctx.scale(-1, 1); }
+            if (w.flipVertical) { ctx.translate(0, hh); ctx.scale(1, -1); }
+            ctx.drawImage(fc, f.offsetX * sx, f.offsetY * sy, f.width * sx, f.height * sy);
+            ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    /** Widget type 6: renders through the model host, anchored at the widget centre, clipped to the parent clip. */
+    private paintModel(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
+        const host = this.s.models;
+        if (!host) return;
+        let e = this.modelEntries.get(w);
+        if (!e) { e = { key: "", frame: 0, cycles: 0, lastNow: performance.now(), retryAt: 0 }; this.modelEntries.set(w, e); }
+        const now = performance.now();
+        // Animation: IfSetAnim / cc_setanim; the frame advances in 20 ms client cycles through the sequence's frame lengths.
+        let animated = false;
+        if (w.animation >= 0) {
+            const lengths = host.frameLengths(w.animation);
+            if (lengths?.length) {
+                animated = true;
+                e.cycles += Math.min(5, Math.floor((now - e.lastNow) / 20));
+                e.lastNow += Math.floor((now - e.lastNow) / 20) * 20;
+                let frame = w.animationFrame | 0;
+                if (frame >= lengths.length) frame = 0;
+                while (e.cycles >= Math.max(1, lengths[frame] || 1)) { e.cycles -= Math.max(1, lengths[frame] || 1); frame = (frame + 1) % lengths.length; }
+                w.animationFrame = frame;
+            }
+        } else e.lastNow = now;
+        const frame = animated ? w.animationFrame | 0 : 0;
+        const key = [w.modelType, w.model, w.itemId, w.itemCount, w.modelAngleX, w.modelAngleY, w.modelAngleZ, w.modelZoom, w.modelOffsetX, w.modelOffsetY, w.projectionOffsetX, w.projectionOffsetY, w.modelFlags, w.animation, frame, ww, hh].join(":");
+        if (key !== e.key || (!e.draw && now >= e.retryAt)) {
+            const draw = host.render(w, ww, hh, frame);
+            e.key = key; e.draw = draw;
+            if (!draw) e.retryAt = now + 300;
+        }
+        if (animated || !e.draw) this.animating = true; // keep repainting: animation frames / data still loading
+        const d = e.draw;
+        if (!d) return;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(d.canvas, x + (ww >> 1) - d.offsetX, y + (hh >> 1) - d.offsetY);
+    }
+
+    private image(url: string): HTMLImageElement | undefined {
+        const known = this.images.get(url);
+        if (known) return known.complete && known.naturalWidth ? known : undefined;
+        if (known === null) return undefined;
+        this.images.set(url, null);
+        const img = new Image();
+        img.onload = () => { this.images.set(url, img); this.s.onAssetLoaded(); };
+        img.onerror = () => { setTimeout(() => this.images.delete(url), 2000); };
+        img.src = url;
+        return undefined;
+    }
+
+    /** Draws `content` into the mask sprite's silhouette (the original clips minimap/compass to the widget's sprite). */
+    private withMask(ctx: CanvasRenderingContext2D, maskSprite: number, x: number, y: number, ww: number, hh: number, content: (c: CanvasRenderingContext2D, w: number, h: number) => void) {
+        const entry = this.sprites.get(maskSprite);
+        const f = entry?.sheet.frames[0], fc = entry?.frames[0];
+        const mw = entry?.sheet.width ?? ww, mh = entry?.sheet.height ?? hh;
+        const sc = this.maskScratch;
+        if (sc.width !== mw || sc.height !== mh) { sc.width = mw; sc.height = mh; }
+        const c = sc.getContext("2d")!;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.globalCompositeOperation = "source-over";
+        c.clearRect(0, 0, mw, mh);
+        c.save(); content(c, mw, mh); c.restore();
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        if (f && fc) { c.globalCompositeOperation = "destination-in"; c.imageSmoothingEnabled = false; c.drawImage(fc, f.offsetX, f.offsetY); c.globalCompositeOperation = "source-over"; }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sc, x + ((ww - mw) >> 1), y + ((hh - mh) >> 1));
+    }
+
+    private paintMinimap(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
+        this.animating = true;
+        const snap = this.s.minimap!.snapshot();
+        this.withMask(ctx, w.sprite, x, y, ww, hh, (c, mw, mh) => {
+            c.fillStyle = "#000"; c.fillRect(0, 0, mw, mh);
+            if (!snap) return;
+            const cx = mw / 2, cy = mh / 2, Z = snap.zoom;
+            c.save();
+            c.translate(cx, cy);
+            c.rotate(-snap.yaw * YAW_TO_RAD);
+            c.imageSmoothingEnabled = false;
+            for (const t of snap.tiles) {
+                const img = this.image(t.url);
+                if (img) c.drawImage(img, (t.baseX - snap.worldX) * Z, (snap.worldY - t.baseY - t.size) * Z, t.size * Z, t.size * Z);
+            }
+            c.restore();
+            // Upright sprites placed on rotated positions (function icons, dots).
+            const sin = Math.sin(-snap.yaw * YAW_TO_RAD), cos = Math.cos(-snap.yaw * YAW_TO_RAD);
+            const place = (tx: number, ty: number) => {
+                const rx = (tx - snap.worldX) * Z, ry = (snap.worldY - ty) * Z;
+                return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
+            };
+            const radius = Math.min(mw, mh) / 2 + 8;
+            for (const i of snap.icons) {
+                const p = place(i.x, i.y);
+                if ((p.x - cx) ** 2 + (p.y - cy) ** 2 > radius * radius) continue;
+                const s = this.sprites.get(i.spriteId);
+                const f = s?.sheet.frames[0], fc = s?.frames[0];
+                if (f && fc) c.drawImage(fc, Math.round(p.x - s!.sheet.width / 2 + f.offsetX), Math.round(p.y - s!.sheet.height / 2 + f.offsetY));
+            }
+            const dots = this.sprites.get(300);
+            for (const d of snap.dots) {
+                const p = place(d.x, d.y);
+                if ((p.x - cx) ** 2 + (p.y - cy) ** 2 > radius * radius) continue;
+                const f = dots?.sheet.frames[d.kind], fc = dots?.frames[d.kind];
+                if (f && fc) c.drawImage(fc, Math.round(p.x - dots!.sheet.width / 2 + f.offsetX), Math.round(p.y - dots!.sheet.height / 2 + f.offsetY));
+                else { c.fillStyle = d.kind === 0 ? "#f00" : d.kind === 1 ? "#ff0" : "#fff"; c.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 2, 2); }
+            }
+            if (snap.flag) {
+                const p = place(snap.flag.x + 0.5, snap.flag.y + 0.5), fl = this.sprites.get(1222), ff = fl?.sheet.frames[0], fcv = fl?.frames[0];
+                if (ff && fcv) c.drawImage(fcv, Math.round(p.x - 2 + ff.offsetX), Math.round(p.y - fl!.sheet.height + ff.offsetY));
+            }
+            c.fillStyle = "#fff"; c.fillRect(Math.round(cx) - 1, Math.round(cy) - 1, 3, 3); // local player
+        });
+    }
+
+    private paintCompass(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
+        this.animating = true;
+        const snap = this.s.minimap!.snapshot();
+        const compass = this.sprites.get(169); // "compass" sprite, rotated by the camera yaw
+        this.withMask(ctx, w.sprite, x, y, ww, hh, (c, mw, mh) => {
+            const f = compass?.sheet.frames[0], fc = compass?.frames[0];
+            if (!f || !fc || !compass) { c.fillStyle = "#000"; c.fillRect(0, 0, mw, mh); return; }
+            c.imageSmoothingEnabled = false;
+            c.translate(mw / 2, mh / 2);
+            c.rotate(-(snap?.yaw ?? 0) * YAW_TO_RAD);
+            c.drawImage(fc, -compass.sheet.width / 2 + f.offsetX, -compass.sheet.height / 2 + f.offsetY);
+        });
+    }
+
+    private paintText(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
+        if (!w.text || w.font < 0) return;
+        const font = this.fonts.get(w.font);
+        if (!font) return;
+        const m = font.metrics;
+        // Metrics as the original font object keeps them (la.java): `baseline` is `g` (the line step, and the distance from a
+        // line's origin to its baseline), `ascent` is `d`, `descent` is `h`. Vertical placement is the original's formula for
+        // the baseline of the first line; the glyphs are drawn relative to the baseline minus `g`.
+        const lineHeight = w.lineHeight || m.baseline;
+        const imgW = () => MOD_ICON_WIDTH;
+        const lines = wrapText(m, w.text, ww > 0 ? ww : undefined, imgW);
+        const n = lines.length;
+        // Vertical placement exactly as the client's drawLines (la.java): 0 top, 1 centre, 2 bottom, 3 distribute the leftover
+        // gap. Every mode places the first baseline relative to the font's ascent (`d`); the top mode is `y + d`.
+        let mode = w.textAlignY, step = lineHeight, baseline: number;
+        if (mode === 3 && n === 1) mode = 1;
+        if (mode === 0) baseline = y + m.ascent;
+        else if (mode === 1) baseline = y + Math.trunc((hh - m.ascent - m.descent - (n - 1) * step) / 2) + m.ascent;
+        else if (mode === 2) baseline = y + hh - m.descent - (n - 1) * step;
+        else {
+            let gap = Math.trunc((hh - m.ascent - m.descent - (n - 1) * step) / (n + 1));
+            if (gap < 0) gap = 0;
+            baseline = y + m.ascent + gap; step += gap;
+        }
+        const color = { c: w.colour & 0xffffff, shadow: w.textShadow ? 0 : -1, base: w.colour & 0xffffff, under: -1, strike: -1 };
+        for (let i = 0; i < n; i++) {
+            const lw = measureText(m, lines[i], imgW);
+            let lx = x;
+            if (w.textAlignX === 1) lx = x + Math.trunc((ww - lw) / 2);
+            else if (w.textAlignX === 2) lx = x + ww - lw;
+            this.drawLine(ctx, font, lines[i], lx, baseline + i * step, color);
+        }
+    }
+
+    /** Draws one line (with <col>/<shad> tags) with the pen starting at x and the baseline at y. */
+    drawLine(ctx: CanvasRenderingContext2D, font: NativeFont, text: string, x: number, baseline: number, state: { c: number; shadow: number; base: number; under?: number; strike?: number }) {
+        const m = font.metrics;
+        let pen = x, prev = -1;
+        const lineTop = baseline - m.baseline;
+        ctx.imageSmoothingEnabled = false;
+        for (const t of fontTokens(text)) {
+            if ("tag" in t) {
+                const tag = t.tag;
+                if (tag.startsWith("col=")) { const v = parseInt(tag.slice(4), 16); if (!Number.isNaN(v)) state.c = v & 0xffffff; }
+                else if (tag === "/col") state.c = state.base;
+                else if (tag.startsWith("shad=")) { const v = parseInt(tag.slice(5), 16); if (!Number.isNaN(v)) state.shadow = v & 0xffffff; }
+                else if (tag === "/shad") state.shadow = -1;
+                else if (tag.startsWith("u=")) { const v = parseInt(tag.slice(2), 16); if (!Number.isNaN(v)) state.under = v & 0xffffff; }
+                else if (tag === "u") state.under = state.c;
+                else if (tag === "/u") state.under = -1;
+                else if (tag.startsWith("str=")) { const v = parseInt(tag.slice(4), 16); if (!Number.isNaN(v)) state.strike = v & 0xffffff; }
+                else if (tag === "str") state.strike = state.c;
+                else if (tag === "/str") state.strike = -1;
+                else if (tag.startsWith("img=")) { pen += MOD_ICON_WIDTH; prev = -1; }
+                continue;
+            }
+            const ch = t.character;
+            if (prev !== -1 && m.kerning) pen += m.kerning[(prev << 8) | ch] ?? 0;
+            const frame = font.glyphs.frames[ch];
+            if (frame && frame.width && frame.height) {
+                if (state.shadow >= 0) {
+                    const g = this.fonts.glyph(font, ch, state.shadow);
+                    if (g) ctx.drawImage(g, pen + frame.offsetX + 1, lineTop + frame.offsetY + 1);
+                }
+                const g = this.fonts.glyph(font, ch, state.c);
+                if (g) ctx.drawImage(g, pen + frame.offsetX, lineTop + frame.offsetY);
+            }
+            // Underline / strikethrough run through the advance, shadow first (as the original draws them).
+            const adv = m.advances[ch];
+            if (state.under !== undefined && state.under >= 0) { if (state.shadow >= 0) { ctx.fillStyle = rgb(state.shadow); ctx.fillRect(pen + 1, baseline + 2, adv, 1); } ctx.fillStyle = rgb(state.under); ctx.fillRect(pen, baseline + 1, adv, 1); }
+            if (state.strike !== undefined && state.strike >= 0) { const sy = baseline - Math.trunc(m.ascent * 0.7); if (state.shadow >= 0) { ctx.fillStyle = rgb(state.shadow); ctx.fillRect(pen + 1, sy + 1, adv, 1); } ctx.fillStyle = rgb(state.strike); ctx.fillRect(pen, sy, adv, 1); }
+            pen += adv;
+            prev = ch;
+        }
+    }
+}
+
+function rgb(c: number): string { return "#" + (c & 0xffffff).toString(16).padStart(6, "0"); }

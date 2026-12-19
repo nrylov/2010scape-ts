@@ -10,3 +10,5 @@
    packets and tick designed in from the start.
 5. Revision 623 only. Assets (cache, Jagex data) never committed; they live under ignored `local/`.
 6. Real 623 protocol (JS5, RSA login, ISAAC) through a WS-to-TCP relay to the existing server.
+7. **Animated login background:** the original 3D title scene (world around tile 2398,4447, camera on the cache spline via
+   5405-5407/5500-5503) must render behind the login screen. Milestone 4. Until then 744:4 (2D backdrop) is forced visible.

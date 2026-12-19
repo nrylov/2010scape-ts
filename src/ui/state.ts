@@ -1,0 +1,168 @@
+/*
+ * Ported from 2010scape-client src/interfaces/state.ts (project-authored, AGPL-3.0-only,
+ * Copyright (C) 2026 Nikolai Rylov). Adapted for the tsps browser client (rs623 native UI).
+ */
+import { createWidgetDefinition, type WidgetDefinition, type WidgetHook } from './widget';
+import { layoutWidget, type WidgetLayoutState } from './layout';
+
+/** Native listener opcodes corresponding to the encoded hook slots. Slot0 is onLoad. */
+export const CACHED_LISTENERS = [0, 1403, 1404, 1406, 1416, 1407, 1414, 1415, 1408, 1409, 1430, 1412, 1400, 1411, 1402, 1401, 1405, 1410, 1417, 1428, 1429] as const;
+const TRANSMIT_LISTENERS = [1407, 1414, 1415, 1428, 1429] as const;
+
+export interface WidgetInstance extends WidgetDefinition {
+  /** -1 means a cache-defined component; dynamic children retain their owner's packed ID. */
+  childIndex: number;
+  children: (WidgetInstance | null)[];
+  scrollX: number; scrollY: number;
+  layout: WidgetLayoutState;
+  listeners: Map<number, WidgetHook | null>;
+  listenerTriggers: Map<number, readonly number[] | null>;
+  dragParent: WidgetInstance | null;
+  pauseCursor: number;
+  modelType: number;
+  projectionOffsetX: number; projectionOffsetY: number;
+  itemId: number; itemCount: number; itemCountMode: number; itemAlternate: boolean;
+  animationFrame: number; animationCycle: number;
+  revision: number;
+  alive: boolean;
+}
+export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, WidgetDefinition>>; }
+function instantiate(definition: WidgetDefinition, childIndex = -1): WidgetInstance {
+  const d = structuredClone(definition);
+  const listeners = new Map<number, WidgetHook | null>();
+  CACHED_LISTENERS.forEach((command, slot) => listeners.set(command, d.hooks[slot] ?? null));
+  return { ...d, childIndex, children: [], scrollX: 0, scrollY: 0,
+    layout: { x: 0, y: 0, width: 0, height: 0, aspectWidth: 1, aspectHeight: 1 },
+    listeners, listenerTriggers: new Map(TRANSMIT_LISTENERS.map((command, slot) => [command, d.triggers[slot] ?? null])),
+    dragParent: null, pauseCursor: -1, modelType: 1, projectionOffsetX: 0, projectionOffsetY: 0,
+    itemId: -1, itemCount: 0, itemCountMode: 2, itemAlternate: false, animationFrame: 0, animationCycle: 0, revision: 0, alive: true };
+}
+
+/** Session-local component instances. Cached definitions are never mutated. */
+export class InterfaceState {
+  private readonly groups = new Map<number, Map<number, WidgetInstance>>();
+  private readonly pending = new Map<number, Promise<Map<number, WidgetInstance>>>();
+  private epoch = 0;
+  private width = 765; private height = 503;
+  readonly attachments = new Map<number, number>();
+  readonly attachmentTypes = new Map<number, number>();
+  primary: WidgetInstance | null = null;
+  secondary: WidgetInstance | null = null;
+  top = -1;
+  graphicsSprites: readonly number[] = [];
+  graphicsRevision = 0;
+  constructor(private readonly definitions: WidgetGroups) {}
+  get generation() { return this.epoch; }
+  all() { return [...this.groups.values()].flatMap(group => [...group.values()]); }
+  resize(width: number, height: number) {
+    if (![width, height].every(n => Number.isInteger(n) && n >= 0 && n <= 65535)) throw new Error('Invalid interface viewport');
+    this.width = width; this.height = height;
+    this.relayout();
+  }
+  async load(group: number): Promise<Map<number, WidgetInstance>> {
+    if (!Number.isInteger(group) || group < 0 || group > 65535) throw new Error('Invalid interface ID');
+    const existing = this.groups.get(group); if (existing) return existing;
+    let result = this.pending.get(group);
+    if (!result) {
+      const epoch = this.epoch;
+      result = this.definitions.group(group).then(definitions => {
+        if (epoch !== this.epoch) throw new Error('Interface load belongs to an obsolete session');
+        const instances = new Map([...definitions].map(([file, definition]) => [file, instantiate(definition)]));
+        this.groups.set(group, instances);
+        try { this.relayout(); }
+        catch (error) { this.groups.delete(group); for (const widget of instances.values()) this.invalidate(widget); throw error; }
+        return instances;
+      });
+      this.pending.set(group, result);
+      const cleanup = () => { if (this.pending.get(group) === result) this.pending.delete(group); };
+      result.then(cleanup, cleanup);
+    }
+    return result;
+  }
+  async find(id: number, child = -1): Promise<WidgetInstance | null> {
+    const widget = (await this.load(id >>> 16)).get(id & 65535);
+    if (!widget?.alive) return null;
+    return child === -1 ? widget : widget.children[child] ?? null;
+  }
+  async require(id: number): Promise<WidgetInstance> {
+    const widget = await this.find(id);
+    if (!widget) throw new Error(`Missing widget ${id >>> 16}:${id & 65535}`);
+    return widget;
+  }
+  active(secondary: boolean): WidgetInstance {
+    const widget = secondary ? this.secondary : this.primary;
+    if (!widget?.alive) throw new Error('No live active widget');
+    return widget;
+  }
+  select(widget: WidgetInstance, secondary: boolean) { if (secondary) this.secondary = widget; else this.primary = widget; }
+  create(parent: WidgetInstance, type: number, child: number): WidgetInstance {
+    if (!parent.alive || !Number.isInteger(child) || child < 0 || child >= 5000 || ![3, 4, 5, 6, 9].includes(type)) throw new Error('Invalid dynamic widget');
+    if (child > 0 && !parent.children[child - 1]) throw new Error(`Gap at dynamic child ${child - 1}`);
+    const definition = createWidgetDefinition(parent.id, type); definition.parent = parent.id;
+    const widget = instantiate(definition, child);
+    if (parent.children[child]) this.invalidate(parent.children[child]!);
+    while (parent.children.length <= child) parent.children.push(null);
+    parent.children[child] = widget; this.changed(parent); return widget;
+  }
+  remove(widget: WidgetInstance) {
+    if (widget.childIndex === -1) throw new Error('Cannot delete a static widget');
+    const owner = this.groups.get(widget.id >>> 16)?.get(widget.id & 65535);
+    if (!owner || owner.children[widget.childIndex] !== widget) throw new Error('Dynamic widget no longer belongs to its owner');
+    owner.children[widget.childIndex] = null; this.invalidate(widget); this.changed(owner);
+  }
+  clearChildren(owner: WidgetInstance) { for (const child of owner.children) if (child) this.invalidate(child); owner.children = []; this.changed(owner); }
+  private invalidate(widget: WidgetInstance) {
+    widget.alive = false;
+    for (const child of widget.children) if (child) this.invalidate(child);
+    if (this.primary === widget) this.primary = null;
+    if (this.secondary === widget) this.secondary = null;
+  }
+  visible(widget: WidgetInstance): boolean {
+    const visited = new Set<WidgetInstance>();
+    let current: WidgetInstance | undefined = widget;
+    while (current) {
+      if (!current.alive || current.hidden) return false;
+      if (visited.has(current)) throw new Error('Cyclic widget visibility chain');
+      visited.add(current);
+      const parentId: number = current.childIndex !== -1 ? current.id : current.parent;
+      if (parentId !== -1) {
+        current = this.groups.get(parentId >>> 16)?.get(parentId & 65535);
+        if (!current) return false;
+      } else {
+        const group: number = current.id >>> 16;
+        const attachment: [number,number] | undefined = [...this.attachments].find(([,child]) => child === group);
+        current = attachment ? this.groups.get(attachment[0] >>> 16)?.get(attachment[0] & 65535) : undefined;
+      }
+    }
+    return true;
+  }
+  unload(group: number) {
+    const instances = this.groups.get(group);
+    if (instances) for (const widget of instances.values()) this.invalidate(widget);
+    this.groups.delete(group);
+  }
+  changed(widget: WidgetInstance) { if (!widget.alive) throw new Error('Widget is no longer live'); widget.revision++; }
+  relayout() {
+    const done = new Set<WidgetInstance>(), visiting = new Set<WidgetInstance>();
+    const update = (widget: WidgetInstance, dynamicParent?: WidgetInstance) => {
+      if (done.has(widget)) return;
+      if (visiting.has(widget) || visiting.size >= 128) throw new Error('Cyclic or excessive widget parent chain');
+      visiting.add(widget);
+      const parent = dynamicParent ?? (widget.parent !== -1 ? this.groups.get(widget.parent >>> 16)?.get(widget.parent & 65535) : undefined);
+      const attachment = !parent ? [...this.attachments].find(([, group]) => group === widget.id >>> 16) : undefined;
+      const host = parent ?? (attachment ? this.groups.get(attachment[0] >>> 16)?.get(attachment[0] & 65535) : undefined);
+      if (host) update(host);
+      widget.layout = layoutWidget(widget, host ? host.scrollWidth || host.layout.width : this.width, host ? host.scrollHeight || host.layout.height : this.height, widget.layout);
+      widget.scrollX = Math.max(0, Math.min(widget.scrollX, widget.scrollWidth - widget.layout.width));
+      widget.scrollY = Math.max(0, Math.min(widget.scrollY, widget.scrollHeight - widget.layout.height));
+      visiting.delete(widget); done.add(widget);
+      for (const child of widget.children) if (child) update(child, widget);
+    };
+    for (const widget of this.all()) update(widget);
+  }
+  reset() {
+    this.epoch++;
+    for (const widget of this.all()) this.invalidate(widget);
+    this.groups.clear(); this.pending.clear(); this.attachments.clear(); this.attachmentTypes.clear(); this.primary = this.secondary = null; this.top = -1; this.graphicsSprites = []; this.graphicsRevision++;
+  }
+}

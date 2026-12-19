@@ -1,0 +1,292 @@
+/*
+ * Mouse, wheel, drag and keyboard input for the native 623 widget tree. The dispatch follows the original client's
+ * per-cycle widget walk (client.a in the decompiled gamepack): widgets are visited in paint order; every widget
+ * under the pointer gets click (1400), held (1411), release (1402), click-repeat (1401), mouse-over (1403),
+ * mouse-repeat (1412) and mouse-leave (1404) hooks; a noClickThrough widget cancels the events of those below it;
+ * wheel -> onScroll (1417, delta in the mouse-Y slot); keys -> onKey (1419) on every visible widget that has the
+ * hook, plus the widgets' own key bindings (ops 1-10 / "use"); a press on a draggable widget starts a drag after the
+ * widget's dead zone/time (onDrag 1405 while dragging, onDragComplete 1410 + packet 46 on release).
+ * Menu actions and IF_BUTTON packets use `Rs623Outgoing`. AGPL-3.0-only (same project as the runtime).
+ */
+import type { PaintHit } from "./painter";
+import type { WidgetInstance } from "./state";
+import type { NativeInterfaces } from "./runtime";
+import type { Rs623Outgoing } from "./outgoing";
+import { Rs623Menu, MenuOp, type MenuEntry } from "./menu";
+
+/** AWT virtual key code -> Jagex key code (table gj.k of the decompiled client). */
+export const JAGEX_KEYS: Readonly<Record<number, number>> = {
+    8: 85, 9: 80, 10: 84, 12: 91, 16: 81, 17: 82, 18: 86, 27: 13, 32: 83, 33: 104, 34: 105, 35: 103, 36: 102, 37: 96, 38: 98, 39: 97, 40: 99,
+    48: 25, 49: 16, 50: 17, 51: 18, 52: 19, 53: 20, 54: 21, 55: 22, 56: 23, 57: 24,
+    65: 48, 66: 68, 67: 66, 68: 50, 69: 34, 70: 51, 71: 52, 72: 53, 73: 39, 74: 54, 75: 55, 76: 56, 77: 70, 78: 69, 79: 40, 80: 41, 81: 32,
+    82: 35, 83: 49, 84: 36, 85: 38, 86: 67, 87: 33, 88: 65, 89: 37, 90: 64,
+    96: 228, 97: 231, 98: 227, 99: 233, 100: 224, 101: 219, 102: 225, 103: 230, 104: 226, 105: 232, 106: 89, 107: 87, 109: 88, 110: 229, 111: 90,
+    112: 1, 113: 2, 114: 3, 115: 4, 116: 5, 117: 6, 118: 7, 119: 8, 120: 9, 121: 10, 122: 11, 123: 12, 127: 101, 155: 100,
+};
+export const JK = { Shift: 81, Ctrl: 82, Alt: 86, Enter: 84, Backspace: 85, Esc: 13 } as const;
+
+/** Hooks that make a widget interactive for pointer events. */
+const POINTER_HOOKS = [1400, 1401, 1402, 1403, 1404, 1411, 1412, 1417] as const;
+
+interface WState { armed: boolean; over: boolean }
+interface Pending { widget: WidgetInstance; command: number; ctx: { mouseX?: number; mouseY?: number; operation?: number; keyCode?: number; keyChar?: number }; over?: WState }
+
+export interface TargetSource { hash: number; slot: number; item: number; verb: string; name: string; mask: number; widget: WidgetInstance }
+export interface DragState { source: WidgetInstance; startX: number; startY: number; frames: number; active: boolean; x: number; y: number }
+
+export interface InputHost {
+    readonly runtime: NativeInterfaces;
+    readonly out: Rs623Outgoing;
+    readonly menu: Rs623Menu;
+    hits(): readonly PaintHit[];
+    /** Called whenever input changed what must be drawn (hover menu text, drag icon, open menu). */
+    invalidate(): void;
+    /** Runs the entry of a widget op locally (onOp hook) and tells the server (IF_BUTTON). */
+    frameSize(): { width: number; height: number };
+}
+
+export class Rs623Input {
+    pointer = { x: -1, y: -1, down: false, inside: false };
+    target: TargetSource | null = null;
+    drag: DragState | null = null;
+    private readonly states = new WeakMap<WidgetInstance, WState>();
+    private pressQueue: { x: number; y: number }[] = [];
+    private wheel = 0;
+    private keyQueue: { code: number; char: number; mods: number }[] = [];
+    private readonly held = new Set<number>();
+    private readonly bindingNext = new WeakMap<WidgetInstance, number[]>();
+    private cycle = 0;
+    private busy = false;
+    /** Number of widget events fired (diagnostics / tests). */
+    fired = 0;
+
+    constructor(private readonly host: InputHost) {}
+
+    // ---------------------------------------------------------------- DOM ingestion
+    move(x: number, y: number) { this.pointer.x = x; this.pointer.y = y; this.pointer.inside = true; }
+    leave() { this.pointer.inside = false; this.pointer.down = false; }
+    press(x: number, y: number) { this.move(x, y); this.pointer.down = true; this.pressQueue.push({ x, y }); }
+    release(x: number, y: number) { this.move(x, y); this.pointer.down = false; }
+    wheelBy(delta: number) { this.wheel += delta > 0 ? 1 : -1; }
+    keyDown(awtCode: number, char: number, mods: number) {
+        const code = JAGEX_KEYS[awtCode] ?? 0;
+        if (code) { this.held.add(code); this.keyQueue.push({ code, char: 0, mods }); }
+        if (char) this.keyQueue.push({ code: -1, char, mods });
+    }
+    keyUp(awtCode: number) { const code = JAGEX_KEYS[awtCode]; if (code) this.held.delete(code); }
+    blur() { this.held.clear(); this.pointer.down = false; }
+    isHeld(jagexCode: number) { return this.held.has(jagexCode); }
+    get modifiers() { return (this.held.has(JK.Ctrl) ? 1 : 0) | (this.held.has(JK.Alt) ? 2 : 0) | (this.held.has(JK.Shift) ? 4 : 0); }
+
+    // ---------------------------------------------------------------- queries
+    private inside(h: PaintHit, x = this.pointer.x, y = this.pointer.y) { return x >= h.clip[0] && y >= h.clip[1] && x < h.clip[2] && y < h.clip[3]; }
+    /** Hits under the pointer, bottom -> top. */
+    hitsAt(x: number, y: number): PaintHit[] { return this.host.hits().filter((h) => h.widget.alive && this.inside(h, x, y)); }
+
+    /** Ops enabled for a widget: [opNumber 1-10, text]; mirrors saa.a (bit n+1 of the settings and a non-blank text). */
+    opsOf(w: WidgetInstance): [number, string][] {
+        const settings = this.host.runtime.settings(w), out: [number, string][] = [];
+        for (let n = 0; n < 10; n++) {
+            if (!((settings >>> (n + 1)) & 1)) continue;
+            const text = w.options[n];
+            if (text && text.trim() !== "") out.push([n + 1, text]);
+        }
+        return out;
+    }
+    targetMask(w: WidgetInstance) { return (this.host.runtime.settings(w) >>> 11) & 127; }
+    dragDepth(w: WidgetInstance) { return (this.host.runtime.settings(w) >>> 18) & 7; }
+    isDropTarget(w: WidgetInstance) { return ((this.host.runtime.settings(w) >>> 21) & 1) !== 0; }
+    /** True when some visible widget wants key events (a 1419 hook), e.g. the chat box. */
+    wantsKeys(): boolean { return this.host.hits().some((h) => h.widget.alive && (this.hasHook(h.widget, 1419) || h.widget.keyBindings.size > 0)); }
+    private isUseTarget(w: WidgetInstance) { return ((this.host.runtime.settings(w) >>> 22) & 1) !== 0; }
+
+    /** Adds the menu entries of one widget (ag.a): ops 10..6, target verb, ops 5..1, continue. Later = higher. */
+    addWidgetEntries(menu: Rs623Menu, w: WidgetInstance) {
+        const slot = w.childIndex, item = w.itemId;
+        if (this.target && this.isUseTarget(w) && (this.target.mask & 0x20) !== 0 && !(this.target.widget === w)) {
+            menu.add({ option: this.target.verb, target: `${this.target.name} -> ${w.opBase}`, opcode: MenuOp.UseOnWidget, identifier: 0, hash: w.id, slot, item, widget: w });
+        }
+        const ops = this.opsOf(w);
+        for (let n = 10; n >= 6; n--) {
+            const op = ops.find((o) => o[0] === n);
+            if (op) menu.add({ option: op[1], target: w.opBase, opcode: MenuOp.IfOpLow, identifier: n, hash: w.id, slot, item, widget: w });
+        }
+        if (this.targetMask(w) !== 0) menu.add({ option: w.targetVerb || "Use", target: w.opBase, opcode: MenuOp.Use, identifier: 0, hash: w.id, slot, item, widget: w });
+        for (let n = 5; n >= 1; n--) {
+            const op = ops.find((o) => o[0] === n);
+            if (op) menu.add({ option: op[1], target: w.opBase, opcode: MenuOp.IfOp, identifier: n, hash: w.id, slot, item, widget: w });
+        }
+        if ((this.host.runtime.settings(w) & 1) !== 0) menu.add({ option: "Continue", target: "", opcode: MenuOp.Continue, identifier: 0, hash: w.id, slot, item, widget: w });
+    }
+
+    /** Rebuilds the menu list for the pointer position (everything under it, parents first). */
+    buildMenu(menu: Rs623Menu = this.host.menu, x = this.pointer.x, y = this.pointer.y): Rs623Menu {
+        menu.reset();
+        if (this.target) menu.entries[0] = { option: "Cancel", target: "", opcode: MenuOp.Cancel, identifier: 0, hash: 0, slot: 0, item: -1 };
+        for (const h of this.hitsAt(x, y)) {
+            this.addWidgetEntries(menu, h.widget);
+        }
+        return menu;
+    }
+
+    // ---------------------------------------------------------------- menu actions
+    /** Executes a menu entry the way uba.a does. */
+    perform(e: MenuEntry) {
+        const w = e.widget;
+        switch (e.opcode) {
+            case MenuOp.IfOp: case MenuOp.IfOpLow:
+                if (w) this.operate(w, e.identifier, e.slot, e.item);
+                break;
+            case MenuOp.Continue: this.host.out.resumePauseButton(e.hash, e.slot); break;
+            case MenuOp.Use: if (w) this.selectTarget(w); break;
+            case MenuOp.UseOnWidget:
+                if (this.target) {
+                    const t = this.target;
+                    this.host.out.widgetOnWidget(t.hash, t.slot, t.item, e.hash, e.slot, e.item);
+                    this.target = null; this.host.invalidate();
+                }
+                break;
+            case MenuOp.Cancel: this.target = null; break;
+            default: e.run?.();
+        }
+        this.host.invalidate();
+    }
+    /** bda.a: runs the widget's onOp hook with the op number, then sends IF_BUTTON<op>. */
+    operate(w: WidgetInstance, op: number, slot = w.childIndex, item = w.itemId) {
+        const hook = w.listeners.get(1409);
+        if (hook && hook[0] !== -1) this.fire({ widget: w, command: 1409, ctx: { operation: op } });
+        this.host.out.ifButton(op, w.id, slot, item);
+    }
+    /** wa.a + ml.a: the widget becomes the "use" source. */
+    selectTarget(w: WidgetInstance) {
+        this.target = { hash: w.id, slot: w.childIndex, item: w.itemId, verb: w.targetVerb || "Use", name: `${w.opBase}<col=ffffff>`, mask: this.targetMask(w), widget: w };
+        // Target-mode cursor/verb come from the widget; onTargetEnter (1416) hooks run on it.
+        const enter = w.listeners.get(1416);
+        if (enter && enter[0] !== -1) this.fire({ widget: w, command: 1416, ctx: {} });
+    }
+    cancelTarget() {
+        if (!this.target) return;
+        const w = this.target.widget; this.target = null;
+        if (w.alive) { const leave = w.listeners.get(1406); if (leave && leave[0] !== -1) this.fire({ widget: w, command: 1406, ctx: {} }); }
+    }
+
+    // ---------------------------------------------------------------- the per-cycle walk
+    private fire(p: Pending) {
+        this.fired++;
+        this.host.runtime.event(p.widget, p.command, p.ctx).catch(() => {});
+    }
+    private state(w: WidgetInstance): WState { let s = this.states.get(w); if (!s) this.states.set(w, s = { armed: false, over: false }); return s; }
+    private hasHook(w: WidgetInstance, cmd: number) { const h = w.listeners.get(cmd); return !!h && h[0] !== -1; }
+
+    /** One game cycle (20 ms): hover/click/hold/scroll hooks, key bindings and key hooks, drag tracking. */
+    step() {
+        if (this.busy) return;
+        this.cycle++;
+        const hits = this.host.hits();
+        const menuOpen = this.host.menu.open;
+        const dragging = !!this.drag?.active;
+        const press = this.pressQueue.shift();
+        this.pressQueue.length = 0;
+        const wheel = this.wheel; this.wheel = 0;
+        const { x, y } = this.pointer;
+        const events: Pending[] = [];
+        const pointerLive = this.pointer.inside && !menuOpen && !dragging;
+        for (const h of hits) {
+            const w = h.widget;
+            if (!w.alive) continue;
+            const inside = pointerLive && this.inside(h);
+            const clicked = !!press && !menuOpen && !dragging && this.inside(h, press.x, press.y);
+            if (inside && w.noClickThrough) {
+                for (const p of events) if (p.over) p.over.over = false;
+                events.length = 0;
+            }
+            // Cheap exit: widgets without pointer hooks hold no state.
+            let any = false;
+            for (const c of POINTER_HOOKS) if (this.hasHook(w, c)) { any = true; break; }
+            if (!any) continue;
+            const st = this.state(w);
+            const ctx = { mouseX: x - h.x, mouseY: y - h.y };
+            const held = inside && this.pointer.down;
+            if (inside && wheel !== 0 && this.hasHook(w, 1417)) events.push({ widget: w, command: 1417, ctx: { mouseX: ctx.mouseX, mouseY: wheel } });
+            if (!st.armed && clicked) { st.armed = true; if (this.hasHook(w, 1400)) events.push({ widget: w, command: 1400, ctx: { mouseX: press!.x - h.x, mouseY: press!.y - h.y } }); }
+            if (st.armed && held && this.hasHook(w, 1411)) events.push({ widget: w, command: 1411, ctx });
+            if (st.armed && !held && !this.pointer.down) { st.armed = false; if (this.hasHook(w, 1402)) events.push({ widget: w, command: 1402, ctx }); }
+            else if (st.armed && !held && this.pointer.down && !inside) { /* stays armed until release */ }
+            if (held && this.hasHook(w, 1401)) events.push({ widget: w, command: 1401, ctx });
+            if (!st.over && inside) { st.over = true; if (this.hasHook(w, 1403)) events.push({ widget: w, command: 1403, ctx, over: st }); }
+            else if (st.over && inside) { if (this.hasHook(w, 1412)) events.push({ widget: w, command: 1412, ctx, over: st }); }
+            else if (st.over && !inside) { st.over = false; if (this.hasHook(w, 1404)) events.push({ widget: w, command: 1404, ctx }); }
+        }
+        // Keys: widget key bindings (ops/use) and onKey hooks.
+        const keys = this.keyQueue; this.keyQueue = [];
+        if (hits.length) this.processKeys(hits, keys);
+        for (const p of events) this.fire(p);
+        this.stepDrag();
+        if (events.length || keys.length) this.host.invalidate();
+    }
+
+    private processKeys(hits: readonly PaintHit[], keys: { code: number; char: number; mods: number }[]) {
+        const shift = this.held.has(JK.Shift), ctrl = this.held.has(JK.Ctrl), alt = this.held.has(JK.Alt);
+        for (const h of hits) {
+            const w = h.widget;
+            if (!w.alive) continue;
+            if (w.keyBindings.size) {
+                let next = this.bindingNext.get(w); if (!next) this.bindingNext.set(w, next = []);
+                for (const [slot, b] of w.keyBindings) {
+                    if (b.key < 0 || !this.held.has(b.key)) { next[slot] = 0; continue; }
+                    if ((next[slot] ?? 0) > this.cycle) continue;
+                    const m = b.modifier;
+                    if (m !== 0 && (((m & 8) !== 0 && (alt || ctrl || shift)) || ((m & 2) !== 0 && !alt) || ((m & 1) !== 0 && !ctrl) || ((m & 4) !== 0 && !shift))) continue;
+                    next[slot] = this.cycle + (b.rate > 0 ? Math.max(1, b.rate) : 1e9);
+                    if (slot < 10) this.operate(w, slot + 1, -1, -1);
+                    else if (slot === 10) this.selectTarget(w);
+                }
+            }
+            if (keys.length && this.hasHook(w, 1419)) for (const k of keys) this.fire({ widget: w, command: 1419, ctx: { keyCode: k.code, keyChar: k.char } });
+        }
+    }
+
+    // ---------------------------------------------------------------- drag and drop (rm.a / vo.a)
+    /** Called on left press: starts tracking a drag when the widget under the pointer is a drag source. */
+    beginPress(x: number, y: number): WidgetInstance | null {
+        const hits = this.hitsAt(x, y);
+        for (let i = hits.length - 1; i >= 0; i--) {
+            const w = hits[i].widget;
+            if (this.dragDepth(w) > 0 && w.type !== 0) { this.drag = { source: w, startX: x, startY: y, frames: 0, active: false, x, y }; return w; }
+        }
+        return null;
+    }
+    private stepDrag() {
+        const d = this.drag; if (!d) return;
+        if (!d.source.alive) { this.drag = null; return; }
+        d.frames++; d.x = this.pointer.x; d.y = this.pointer.y;
+        if (this.pointer.down) {
+            if (!d.active && d.frames > d.source.dragDeadTime) {
+                const dx = d.x - d.startX, dy = d.y - d.startY, z = d.source.dragDeadZone;
+                if (z < dx || -z > dx || z < dy || -z > dy) d.active = true;
+            }
+            if (d.active && this.hasHook(d.source, 1405)) this.fire({ widget: d.source, command: 1405, ctx: { mouseX: d.x, mouseY: d.y } });
+            this.host.invalidate();
+        }
+    }
+    /** Called on left release. Returns true when it consumed the click (it was a drag, or a deferred op ran). */
+    endPress(x: number, y: number): boolean {
+        const d = this.drag; this.drag = null;
+        if (!d) return false;
+        if (!d.active) {
+            // No drag happened: the click performs the default entry (deferred from the press).
+            const menu = this.buildMenu(this.host.menu, x, y);
+            const top = menu.top; if (top) this.perform(top);
+            return true;
+        }
+        const hits = this.hitsAt(x, y);
+        let target: WidgetInstance | null = null;
+        for (let i = hits.length - 1; i >= 0; i--) { const w = hits[i].widget; if (w !== d.source && this.isDropTarget(w)) { target = w; break; } }
+        if (this.hasHook(d.source, 1410)) this.host.runtime.event(d.source, 1410, { mouseX: x, mouseY: y, target: target ? { id: target.id, child: target.childIndex } : null }).catch(() => {});
+        if (target && this.dragDepth(d.source) > 0) {
+            this.host.out.drag(d.source.id, d.source.childIndex, d.source.itemId, target.id, target.childIndex, target.itemId);
+        }
+        this.host.invalidate();
+        return true;
+    }
+}

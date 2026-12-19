@@ -1,0 +1,489 @@
+/*
+ * Host for the native 623 interface runtime inside the tsps browser client: owns the NativeInterfaces
+ * instance, a 765x503 2D overlay canvas, input dispatch and the game-state queries the cache scripts ask for.
+ * AGPL-3.0-only (same project as the ported runtime).
+ */
+import type { ScriptCache } from "./script";
+import { Writer, Reader } from "./binary";
+import { NativeInterfaces } from "./runtime";
+import type { InterfaceGameQueries } from "./queries";
+import type { WidgetInstance } from "./state";
+import { Painter, type PaintHit } from "./painter";
+import { ServerOp } from "./protocol";
+import { rs623Bus } from "./bus";
+import { HostCommands } from "./hostCommands";
+import { Rs623ItemIcons } from "./itemIconsImpl";
+import type { ItemIconRenderer } from "./itemIconsImpl";
+type Huffman = { compress(a: Uint8Array, b: number, c: number, d: Uint8Array, e: number): number };
+const tryLoadOsrsHuffman = (_c: unknown): Huffman | undefined => undefined; // chat comes in a later milestone
+import { parseChatPrefix } from "./chat";
+import { Rs623Outgoing, type Rs623Transport } from "./outgoing";
+import { Rs623Menu, MENU_FONT, mouseOverText } from "./menu";
+import { Rs623Input, JK, type InputHost } from "./input";
+import type { WidgetModelRenderer } from "./modelHost";
+import type { MinimapSource } from "./minimapHost";
+
+/** Game-side providers for what the cache widgets draw from live state (models, minimap). */
+export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource }
+
+export const FIXED_WIDTH = 765;
+export const FIXED_HEIGHT = 503;
+
+export interface Rs623ViewportRect { x: number; y: number; width: number; height: number }
+type Item = { id: number; amount: number } | null;
+
+const XP_TABLE: number[] = (() => { const t: number[] = []; let acc = 0; for (let l = 1; l < 100; l++) { acc += Math.floor(l + 300 * Math.pow(2, l / 7)); t.push(Math.floor(acc / 4)); } return t; })();
+const levelForXp = (xp: number) => { let l = 1; while (l < 99 && xp >= XP_TABLE[l - 1]) l++; return l; };
+
+/** Mouse state in the 765x503 logical space. */
+interface Pointer { x: number; y: number; down: boolean }
+
+export class Rs623Ui {
+    readonly canvas = document.createElement("canvas");
+    readonly runtime: NativeInterfaces;
+    readonly painter: Painter;
+    readonly commands: HostCommands;
+    private readonly ctx: CanvasRenderingContext2D;
+    private readonly inventories = new Map<number, Item[]>();
+    private readonly levels = new Array<number>(25).fill(1);
+    private readonly baseLevels = new Array<number>(25).fill(1);
+    private readonly xp = new Array<number>(25).fill(0);
+    private dirty = true;
+    private raf = 0;
+    private tickTimer = 0;
+    private unsubscribe?: () => void;
+    private cycle = 0;
+    private lastPacketAt = 0;
+    readonly out: Rs623Outgoing;
+    readonly menu = new Rs623Menu();
+    readonly input: Rs623Input;
+    private readonly icons: Rs623ItemIcons;
+    private inputTimer = 0;
+    private cacheSystem: ScriptCache;
+    private huffman: Huffman | undefined;
+    /** Login/lobby screens (options.gamePackets === false): press and release reach every widget under the pointer, not just
+     * the topmost, and the game's input model (menu, drag, keys) is not used; see attachLoginInput. */
+    private readonly stackedPointer: boolean;
+    private pointer: Pointer = { x: -1, y: -1, down: false };
+    private hovered: WidgetInstance | null = null;
+    private pressed: WidgetInstance | null = null;
+    private viewport: Rs623ViewportRect | null = null;
+    private errors = new Map<string, number>();
+    /** Opcode -> times it hit "Unsupported native opcode" at runtime, for docs/interfaces-623.md. */
+    readonly unsupported = new Map<number, number>();
+    onViewportChange?: (rect: Rs623ViewportRect | null) => void;
+    /** Optional hook that sees every client packet (tests, logging) before it reaches the transport. */
+    onOutgoing?: (opcode: number, body: Uint8Array) => void;
+    /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
+    sceneMenu?: () => { option: string; target: string; run: () => void }[] | undefined;
+    displayMode = 1;
+    /** Logical size of the interface space: 765x503 for the game frame, the whole stage for the login screens. */
+    logicalWidth = FIXED_WIDTH;
+    logicalHeight = FIXED_HEIGHT;
+    /** Extra command handlers consulted before the host commands (the login screens add theirs). */
+    readonly extensions: Array<(opcode: number, secondary: boolean, stack: import("./vm").ScriptStacks) => boolean | Promise<boolean>> = [];
+
+    constructor(
+        cacheSystem: ScriptCache,
+        getItemIconRenderer: () => ItemIconRenderer | undefined = () => undefined,
+        transport: Rs623Transport = () => {},
+        providers: Rs623GameProviders = {},
+        options: { gamePackets?: boolean } = {},
+    ) {
+        this.out = new Rs623Outgoing((op, body) => { this.onOutgoing?.(op, body); transport(op, body); });
+        this.canvas.width = FIXED_WIDTH; this.canvas.height = FIXED_HEIGHT;
+        this.canvas.style.imageRendering = "pixelated";
+        this.canvas.style.position = "absolute";
+        this.canvas.style.pointerEvents = "none";
+        this.ctx = this.canvas.getContext("2d", { willReadFrequently: false })!;
+        const cache = cacheSystem;
+        const self = this;
+        const game: InterfaceGameQueries = {
+            cycle: () => self.cycle,
+            inventory: (id) => self.inventories.get(id) as any,
+            level: (id) => self.levels[id] ?? 1,
+            baseLevel: (id) => self.baseLevels[id] ?? 1,
+            experience: (id) => self.xp[id] ?? 0,
+            position: () => ({ x: 3222, y: 3218, plane: 0 }),
+            members: () => false,
+            rights: () => 0,
+            worldId: () => 1,
+            runEnergy: () => 100,
+            weight: () => 0,
+            displayMode: () => self.displayMode,
+            // 5420 answers 0 on the login host so the title logs in through the lobby (5615); the game layer answers 1.
+            restrictedApplet: () => options.gamePackets === false,
+            worldFlags: () => 0,
+            accountCredit: () => 0,
+            messageType: (line) => self.commands?.chat.line(line)?.type ?? -1,
+        };
+        let hostCommands: HostCommands;
+        this.runtime = new NativeInterfaces(cache, {
+            game,
+            extended: async (op, sec, st) => { for (const e of this.extensions) if (await e(op, sec, st)) return true; return hostCommands.execute(op, sec, st); },
+            female: () => false,
+            onChange: () => { this.dirty = true; this.updateViewport(); },
+            onError: (e) => this.noteError(e),
+        });
+        hostCommands = this.commands = new HostCommands(cache, () => this.runtime);
+        this.commands.onSendChat = (text) => this.sendPublicChat(text);
+        this.commands.onChatFilter = (pub, priv, trade) => this.out.chatFilters(pub, priv, trade);
+        this.commands.onChatType = (t) => this.out.chatType(t);
+        this.cacheSystem = cacheSystem;
+        const icons = this.icons = new Rs623ItemIcons(getItemIconRenderer, () => { this.dirty = true; });
+        this.painter = new Painter({
+            assets: this.runtime.assets,
+            state: this.runtime.state,
+            items: icons,
+            models: providers.models,
+            minimap: providers.minimap,
+            onAssetLoaded: () => { this.dirty = true; },
+            attachment: (id) => this.runtime.state.attachments.get(id),
+        });
+        const host: InputHost = {
+            runtime: this.runtime, out: this.out, menu: this.menu,
+            hits: () => this.painter.hits, invalidate: () => { this.dirty = true; },
+            frameSize: () => ({ width: this.canvas.width, height: this.canvas.height }),
+        };
+        this.input = new Rs623Input(host);
+        this.stackedPointer = options.gamePackets === false;
+        // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
+        // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).
+        if (!this.stackedPointer) {
+            this.inputTimer = window.setInterval(() => { try { this.input.step(); } catch (e) { this.noteError(e); } }, 20);
+            this.unsubscribe = rs623Bus.subscribe((op, data) => { void this.packet(op, data); });
+        }
+        let lastAnim = 0;
+        const loop = (t: number) => {
+            this.raf = requestAnimationFrame(loop);
+            // Minimap, compass and animated models change without server input: repaint them at ~25 fps.
+            if (this.dirty || (this.painter.animating && t - lastAnim >= 40)) { this.dirty = false; lastAnim = t; try { this.paint(); } catch (e) { this.noteError(e); this.dirty = true; } }
+        };
+        this.raf = requestAnimationFrame(loop);
+        this.tickTimer = window.setInterval(() => {
+            this.cycle++;
+            // Hold the tick while a server packet batch is still arriving, so interface onLoad scripts see all of it.
+            // onLoad scripts read vars (tutorial progress, selected tab...) that the server sends after opening the frame, with
+            // gaps of >100 ms between network frames: run them only after a longer quiet period, or the tab icons stay hidden.
+            const quiet = performance.now() - this.lastPacketAt;
+            if (quiet < (this.runtime.hasPendingLoads ? 500 : 80)) return;
+            this.runtime.tick().catch((e) => this.noteError(e));
+        }, 30);
+    }
+
+    private fire(widget: WidgetInstance, command: number, ctx: { mouseX?: number; mouseY?: number; operation?: number } = {}) {
+        this.runtime.event(widget, command, ctx).catch((e) => this.noteError(e));
+    }
+
+    private noteError(e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const key = msg.replace(/\d+/g, "N").slice(0, 160);
+        const n = (this.errors.get(key) ?? 0) + 1;
+        this.errors.set(key, n);
+        const m = /opcode (\d+): Unsupported native opcode/.exec(msg);
+        if (m) this.unsupported.set(+m[1], (this.unsupported.get(+m[1]) ?? 0) + 1);
+        if (n <= 3) console.warn("[rs623 ui]", msg);
+    }
+
+    /** Server (or debug) packet: keeps host-side state in step, then lets the runtime apply it. */
+    async packet(opcode: number, data: Uint8Array): Promise<void> {
+        this.lastPacketAt = performance.now();
+        try {
+            const r = new Reader(data.slice());
+            if (opcode === ServerOp.Message) {
+                // smart type, i32 uid, u8 flags (1 = name, 2 = display name), [str name, [str display]], str text (client wb.a/te.a)
+                const type = r.smart(), uid = r.i32(), flags = r.u8();
+                let name = "", display = "";
+                if (flags & 1) { name = r.text(); display = flags & 2 ? r.text() : name; }
+                const text = r.text();
+                if (type !== 99) { this.commands.chat.add(type, text, name, display, name, uid); this.runtime.markChat(); }
+                this.dirty = true; return;
+            }
+            if (opcode === ServerOp.UpdateInvFull) {
+                const key = r.u16(); r.u8(); const count = r.u16(); const items: Item[] = [];
+                for (let i = 0; i < count; i++) { let amount = r.u8(); if (amount === 255) amount = r.i32(); const id = r.add16(); items.push(id ? { id: id - 1, amount } : null); }
+                this.inventories.set(key, items);
+            } else if (opcode === ServerOp.Skill) {
+                const id = r.u8(), level = r.u8(), xp = r.inverse32();
+                this.levels[id] = level; this.xp[id] = xp; this.baseLevels[id] = levelForXp(xp);
+            }
+            if (!await this.runtime.packet(opcode, data)) console.warn("[rs623 ui] unhandled server opcode", opcode);
+        } catch (e) { this.noteError(e); }
+        this.dirty = true;
+    }
+
+    /** chat_sendpublic: colour/effect prefixes are stripped like ot.a; the text goes out Huffman-coded (client packet 34). */
+    sendPublicChat(raw: string) {
+        const { colour, effect, text } = parseChatPrefix(raw);
+        this.huffman ??= tryLoadOsrsHuffman(this.cacheSystem);
+        const bytes = Uint8Array.from(Array.from(text.slice(0, 80), (ch) => ch.charCodeAt(0) & 255));
+        if (!this.huffman) { console.warn("[rs623 ui] chat Huffman table unavailable; message not sent"); return; }
+        const dst = new Uint8Array(bytes.length * 2 + 8);
+        const end = this.huffman.compress(bytes, 0, bytes.length, dst, 0);
+        this.out.publicChat(colour, effect, bytes.length, dst.subarray(0, end));
+    }
+
+    // ---- debug hooks (also used by tests/screenshots) ----
+    openTop(group: number) { return this.packet(ServerOp.IfOpenTop, new Writer().sub8(0).add16(group).add16(1).finish()); }
+    openSub(window: number, component: number, group: number, type = 1) {
+        return this.packet(ServerOp.IfOpenSub, new Writer().le16(group).sub8(type).le16(1).middle32((window << 16) | component).finish());
+    }
+    closeSub(window: number, component: number) { return this.packet(ServerOp.IfCloseSub, new Writer().u16(1).i32((window << 16) | component).finish()); }
+
+    /** Resizes the interface space (and its canvas) to `width` x `height` and re-lays-out every open interface. */
+    setLogicalSize(width: number, height: number) {
+        if (width === this.logicalWidth && height === this.logicalHeight) return;
+        this.logicalWidth = width; this.logicalHeight = height;
+        this.canvas.width = width; this.canvas.height = height;
+        void this.runtime.resize(width, height);
+        this.dirty = true;
+    }
+
+    // ---- layout / painting ----
+    private paint() {
+        this.painter.paint(this.ctx, this.canvas.width, this.canvas.height);
+        if (!this.stackedPointer) {
+            if (!this.menu.open) this.refreshHover();
+            this.drawOverlay(this.ctx);
+        }
+        this.updateViewport();
+    }
+
+    /** Absolute rectangle of the 3D viewport component (content type 1337), once laid out. */
+    private updateViewport() {
+        const hit = this.painter.hits.find((h) => h.widget.contentType === 1337);
+        const rect = hit ? { x: hit.x, y: hit.y, width: hit.w, height: hit.h } : null;
+        const old = this.viewport;
+        if ((rect === null) !== (old === null) || (rect && old && (rect.x !== old.x || rect.y !== old.y || rect.width !== old.width || rect.height !== old.height))) {
+            this.viewport = rect;
+            this.onViewportChange?.(rect);
+        }
+    }
+    get viewportRect() { return this.viewport; }
+    get isActive() { return this.runtime.state.top >= 0; }
+
+    // ---- input ----
+    private toLogical(ev: MouseEvent) {
+        const r = this.canvas.getBoundingClientRect();
+        return { x: Math.floor((ev.clientX - r.left) * this.canvas.width / r.width), y: Math.floor((ev.clientY - r.top) * this.canvas.height / r.height) };
+    }
+    /** Login layer: topmost widget under the pointer accepted by `accepts` (last painted wins). */
+    private hit(x: number, y: number, accepts: (w: WidgetInstance) => boolean = (w) => this.interactive(w)): PaintHit | undefined {
+        for (let i = this.painter.hits.length - 1; i >= 0; i--) {
+            const h = this.painter.hits[i];
+            if (x < h.clip[0] || y < h.clip[1] || x >= h.clip[2] || y >= h.clip[3]) continue;
+            if (accepts(h.widget)) return h;
+        }
+        return undefined;
+    }
+    /** Login layer: fires a listener on every widget under the pointer that has it, bottom to top. */
+    private fireUnder(x: number, y: number, command: number) {
+        for (const q of [...this.painter.hits]) {
+            if (!q.widget.alive || !q.widget.listeners.get(command)) continue;
+            if (x >= q.clip[0] && y >= q.clip[1] && x < q.clip[2] && y < q.clip[3]) this.fire(q.widget, command, { mouseX: x, mouseY: y });
+        }
+    }
+    /** Hover is tracked on widgets with enter/leave listeners; a full-screen widget that only listens for the held
+     * pointer (1412, e.g. the login screen background) must not hide the widgets drawn above it. */
+    private hoverable(w: WidgetInstance) { return this.interactive(w) && (!!w.listeners.get(1403) || !!w.listeners.get(1404) || !w.listeners.get(1412)); }
+    private pressable(w: WidgetInstance) { const l = w.listeners; return !!(l.get(1400) || l.get(1401) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== "")); }
+    private interactive(w: WidgetInstance) {
+        const l = w.listeners;
+        return !!(l.get(1400) || l.get(1401) || l.get(1403) || l.get(1404) || l.get(1412) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
+    }
+    /** True when the pointer is over any visible widget of the frame outside the 3D viewport. */
+    pointerOverUi(x: number, y: number): boolean {
+        // No top-level interface (e.g. the game layer while the login screens own the display): hits may be stale.
+        if (!this.isActive) return false;
+        for (let i = this.painter.hits.length - 1; i >= 0; i--) {
+            const h = this.painter.hits[i];
+            if (x < h.clip[0] || y < h.clip[1] || x >= h.clip[2] || y >= h.clip[3]) continue;
+            if (h.widget.contentType === 1337) return false;
+            if (h.widget.type !== 0) return true;
+        }
+        return false;
+    }
+    private hoverText: string | undefined;
+    private hoverMenu = new Rs623Menu();
+    /** Recomputes the mouse-over text (top menu entry + "N more options") for the pointer position. */
+    private refreshHover() {
+        const { x, y } = this.input.pointer;
+        if (!this.input.pointer.inside) { this.hoverText = undefined; return; }
+        const m = this.input.buildMenu(this.hoverMenu, x, y);
+        if (!this.pointerOverUi(x, y)) this.addSceneEntries(m);
+        this.hoverText = mouseOverText(m);
+    }
+    /** Entries of the 3D view (tsps world picker) are added on top of the widget entries, bottom to top. */
+    private addSceneEntries(menu: Rs623Menu) {
+        const entries = this.sceneMenu?.();
+        if (entries && entries.length) { for (const e of [...entries].reverse()) menu.add({ option: e.option, target: e.target, opcode: 5000, identifier: 0, hash: 0, slot: 0, item: -1, run: e.run }); }
+        else menu.add({ option: "Walk here", target: "", opcode: 5000, identifier: 0, hash: 0, slot: 0, item: -1 });
+    }
+    /**
+     * Mouse and key input is captured on the stage (the 2D canvas itself is click-through) so events over the
+     * 3D viewport hole still reach the scene canvas while events over the frame go to the cache widgets.
+     */
+    attachInput(target: HTMLElement) {
+        if (this.stackedPointer) { this.attachLoginInput(target); return; }
+        const swallow = (ev: Event) => { ev.stopPropagation(); ev.preventDefault(); };
+        const onMove = (ev: Event) => {
+            const p = this.toLogical(ev as MouseEvent); this.input.move(p.x, p.y);
+            if (!this.menu.open) this.refreshHover();
+            else if (this.menu.outside(p.x, p.y)) this.menu.close();
+            this.dirty = true;
+            if (this.menu.open || this.pointerOverUi(p.x, p.y)) ev.stopPropagation();
+        };
+        const onDown = (ev: Event) => {
+            const me = ev as MouseEvent; const p = this.toLogical(me); this.input.move(p.x, p.y);
+            const over = this.pointerOverUi(p.x, p.y);
+            if (this.menu.open) {
+                // The open menu owns the pointer: pick a row (left) or dismiss.
+                swallow(ev);
+                if (me.button === 0) { const row = this.menu.rowAt(p.x, p.y); const e = row >= 0 ? this.menu.entries[row] : undefined; this.menu.close(); if (e) this.input.perform(e); }
+                else this.menu.close();
+                this.dirty = true; return;
+            }
+            if (me.button === 2) {
+                if (!over) return; // the scene opens its own menu (mirrored below)
+                swallow(ev);
+                const m = this.input.buildMenu(this.menu, p.x, p.y);
+                if (m.count > 1) { const f = this.painter.fonts.get(MENU_FONT); if (f) m.openAt(p.x, p.y, f, this.canvas.width, this.canvas.height); else this.menu.close(); }
+                this.dirty = true; return;
+            }
+            if (me.button !== 0) { if (over) ev.stopPropagation(); return; }
+            this.input.press(p.x, p.y);
+            if (!over) { return; }
+            swallow(ev);
+            if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
+            const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
+            if (top) this.input.perform(top); else this.input.cancelTarget();
+            this.dirty = true;
+        };
+        const onUp = (ev: Event) => {
+            const me = ev as MouseEvent; const p = this.toLogical(me);
+            if (me.button !== 0) { if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation(); return; }
+            this.input.release(p.x, p.y);
+            if (this.input.drag) { swallow(ev); this.input.endPress(p.x, p.y); this.dirty = true; }
+            else if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation();
+        };
+        const onWheel = (ev: Event) => {
+            const we = ev as WheelEvent; const p = this.toLogical(we);
+            const handled = this.input.hitsAt(p.x, p.y).some((h) => h.widget.listeners.get(1417)?.[0] !== undefined && h.widget.listeners.get(1417)![0] !== -1);
+            if (handled) { this.input.wheelBy(we.deltaY); swallow(ev); }
+        };
+        const onLeave = () => { this.input.leave(); this.hoverText = undefined; this.dirty = true; };
+        const onContext = (ev: Event) => { const p = this.toLogical(ev as MouseEvent); if (this.menu.open || this.pointerOverUi(p.x, p.y)) swallow(ev); };
+        target.addEventListener("mousemove", onMove, true);
+        target.addEventListener("mousedown", onDown, true);
+        target.addEventListener("mouseup", onUp, true);
+        target.addEventListener("mouseleave", onLeave, true);
+        target.addEventListener("wheel", onWheel, { capture: true, passive: false });
+        target.addEventListener("contextmenu", onContext, true);
+        // Keyboard: AWT-style key codes for key bindings, typed characters for onKey hooks (chat, search boxes).
+        const AWT: Record<number, number> = { 13: 10, 46: 127, 45: 155 };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (!this.isActive || ev.metaKey) return;
+            const t = ev.target as HTMLElement | null;
+            if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
+            const char = ev.key.length === 1 && !ev.ctrlKey && !ev.altKey ? ev.key.charCodeAt(0) : 0;
+            const typed = char >= 32 && char < 256 ? char : 0;
+            if (!this.input.wantsKeys()) return;
+            if (ev.key === "Escape" && this.menu.open) { this.menu.close(); this.dirty = true; swallow(ev); return; }
+            this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0);
+            const code = AWT[ev.keyCode] ?? ev.keyCode;
+            if (typed || code === 10 || code === 8 || code === 127 || code === 9 || (ev.keyCode >= 112 && ev.keyCode <= 123)) { ev.stopImmediatePropagation(); ev.preventDefault(); }
+        };
+        const onKeyUp = (ev: KeyboardEvent) => { this.input.keyUp(AWT[ev.keyCode] ?? ev.keyCode); };
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("keyup", onKeyUp, true);
+        window.addEventListener("blur", () => this.input.blur());
+        this.detachInput = () => {
+            target.removeEventListener("mousemove", onMove, true); target.removeEventListener("mousedown", onDown, true);
+            target.removeEventListener("mouseup", onUp, true); target.removeEventListener("mouseleave", onLeave, true);
+            target.removeEventListener("wheel", onWheel, true); target.removeEventListener("contextmenu", onContext, true);
+            window.removeEventListener("keydown", onKeyDown, true); window.removeEventListener("keyup", onKeyUp, true);
+        };
+    }
+    private detachInput?: () => void;
+
+    /**
+     * Login / lobby layer pointer input (stacked pointer mode): hover goes to the topmost hoverable widget, held-pointer
+     * listeners (1412) see every move over their area, and press/release (1400/1401) reach every widget under the pointer.
+     * Keys are forwarded by Login623 (runtime.keyEvent), not here.
+     */
+    attachLoginInput(target: HTMLElement) {
+        const handle = (kind: "move" | "down" | "up" | "leave") => (ev: Event) => {
+            const me = ev as MouseEvent;
+            if (kind === "leave") {
+                if (this.hovered?.alive) this.fire(this.hovered, 1404);
+                this.hovered = null; return;
+            }
+            const p = this.toLogical(me); this.pointer.x = p.x; this.pointer.y = p.y;
+            const over = this.pointerOverUi(p.x, p.y);
+            const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => this.pressable(w)) ?? this.hit(p.x, p.y);
+            if (kind === "move") {
+                const w = h?.widget ?? null;
+                if (w !== this.hovered) {
+                    if (this.hovered?.alive) this.fire(this.hovered, 1404, { mouseX: p.x, mouseY: p.y });
+                    this.hovered = w;
+                    if (w) this.fire(w, 1403, { mouseX: p.x, mouseY: p.y });
+                } else if (w) this.fire(w, 1412, { mouseX: p.x, mouseY: p.y });
+                // Widgets that listen only for the held pointer (1412) see every move over their area.
+                for (const q of this.painter.hits) {
+                    if (q.widget === w || !q.widget.listeners.get(1412) || q.widget.listeners.get(1403) || q.widget.listeners.get(1404)) continue;
+                    if (p.x >= q.clip[0] && p.y >= q.clip[1] && p.x < q.clip[2] && p.y < q.clip[3]) this.fire(q.widget, 1412, { mouseX: p.x, mouseY: p.y });
+                }
+                if (over) ev.stopPropagation();
+                return;
+            }
+            if (!over || me.button !== 0) { if (over) ev.stopPropagation(); return; }
+            ev.stopPropagation(); ev.preventDefault();
+            if (kind === "down") {
+                this.pointer.down = true; this.pressed = h?.widget ?? null;
+                // Every widget under the pointer with a press listener sees the press (the login text field's focus and
+                // its cursor placement are separate listeners on stacked widgets).
+                this.fireUnder(p.x, p.y, 1400);
+            } else {
+                this.pointer.down = false;
+                this.fireUnder(p.x, p.y, 1401);
+                if (h && h.widget === this.pressed) this.loginOperate(h.widget, 1, p.x, p.y);
+                this.pressed = null;
+            }
+        };
+        const onMove = handle("move"), onDown = handle("down"), onUp = handle("up"), onLeave = handle("leave");
+        target.addEventListener("mousemove", onMove, true);
+        target.addEventListener("mousedown", onDown, true);
+        target.addEventListener("mouseup", onUp, true);
+        target.addEventListener("mouseleave", onLeave, true);
+        this.detachInput = () => {
+            target.removeEventListener("mousemove", onMove, true); target.removeEventListener("mousedown", onDown, true);
+            target.removeEventListener("mouseup", onUp, true); target.removeEventListener("mouseleave", onLeave, true);
+        };
+    }
+    /** Login layer left-click default operation: runs onOp locally (no game server packets exist on the title/lobby). */
+    private loginOperate(w: WidgetInstance, op: number, x: number, y: number) {
+        if (w.listeners.get(1409)) this.fire(w, 1409, { mouseX: x, mouseY: y, operation: op });
+    }
+
+    /** Draws what the original draws above the widget tree: dragged item, mouse-over text, open menu. */
+    private drawOverlay(ctx: CanvasRenderingContext2D) {
+        const font = this.painter.fonts.get(MENU_FONT);
+        const d = this.input.drag;
+        if (d?.active && d.source.itemId >= 0) {
+            const icon = this.icons.icon(d.source.itemId, d.source.itemCount, d.source.itemCountMode);
+            if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, d.x - (icon.width >> 1), d.y - (icon.height >> 1)); }
+        }
+        if (!font) return;
+        const draw = (c: CanvasRenderingContext2D, f: any, t: string, x: number, b: number, st: any) => this.painter.drawLine(c, f, t, x, b, st);
+        if (this.menu.open) this.menu.draw(ctx, font, draw, this.input.pointer.x, this.input.pointer.y);
+        else if (this.hoverText) {
+            const vp = this.viewport ?? { x: 4, y: 4, width: 0, height: 0 };
+            draw(ctx, font, this.hoverText, vp.x + 4, vp.y + 16, { c: 0xffffff, shadow: 0, base: 0xffffff });
+        }
+    }
+
+    dispose() {
+        cancelAnimationFrame(this.raf); clearInterval(this.tickTimer); clearInterval(this.inputTimer); this.unsubscribe?.(); this.detachInput?.();
+        this.runtime.close();
+    }
+}
