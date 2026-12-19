@@ -47,7 +47,7 @@ export interface RegionOptions {
   varbit?: (id: number) => number;
 }
 
-interface LocMesh {
+export interface LocMesh {
   // face corner arrays in RS coordinates (x east, y down, z north)
   x: Float32Array; y: Float32Array; z: Float32Array; // 3 per face
   nx: Float32Array; ny: Float32Array; nz: Float32Array;
@@ -56,6 +56,8 @@ interface LocMesh {
   material: Int16Array; // per face
   u: Float32Array; v: Float32Array; // 3 per face
   faces: number; radius: number;
+  /** vertex index (into the source model) of each face corner, for re-posing animated models */
+  corner: Int32Array;
 }
 
 function limited<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -487,86 +489,7 @@ export class SceneData {
       rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
     }
 
-    // classic vertex normals (normalised faces summed per vertex index) and lighting
-    const nxs = new Float32Array(nv), nys = new Float32Array(nv), nzs = new Float32Array(nv), cnt = new Int32Array(nv);
-    const fnx = new Float32Array(nf), fny = new Float32Array(nf), fnz = new Float32Array(nf);
-    for (let i = 0; i < nf; i++) {
-      const A = a[i], B = b[i], C = c[i];
-      const dx1 = x[B] - x[A], dy1 = y[B] - y[A], dz1 = z[B] - z[A], dx2 = x[C] - x[A], dy2 = y[C] - y[A], dz2 = z[C] - z[A];
-      let nx = dy1 * dz2 - dy2 * dz1, ny = dz1 * dx2 - dz2 * dx1, nz = dx1 * dy2 - dx2 * dy1;
-      while (Math.abs(nx) > 8192 || Math.abs(ny) > 8192 || Math.abs(nz) > 8192) { nx = Math.trunc(nx / 2); ny = Math.trunc(ny / 2); nz = Math.trunc(nz / 2); }
-      let len = Math.trunc(Math.sqrt(nx * nx + ny * ny + nz * nz)); if (len <= 0) len = 1;
-      nx = Math.trunc(nx * 256 / len); ny = Math.trunc(ny * 256 / len); nz = Math.trunc(nz * 256 / len);
-      fnx[i] = nx; fny[i] = ny; fnz[i] = nz;
-      if (!(render[i] & 1)) for (const v of [A, B, C]) { nxs[v] += nx; nys[v] += ny; nzs[v] += nz; cnt[v]++; }
-    }
-    const ambient = lt.ambient + 64, contrast = lt.contrast + 768;
-    const L = [-50, -10, -50];
-    const lightIntensity = (Math.trunc(Math.sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2])) * contrast) >> 8;
-    const pal = hslPalette(0.8), palUnlit = hslPalette(UNLIT_BRIGHTNESS);
-    const mt = this.options.materials;
-
-    const outFaces: number[] = [];
-    for (let i = 0; i < nf; i++) {
-      const al = alphas[i] === 0 ? 255 : 255 - alphas[i];
-      if (al <= 1 || (render[i] & 3) >= 2) continue; // render type 2/3 faces are never drawn as ordinary faces (tsps ModelData.light)
-      outFaces.push(i);
-    }
-    const nOut = outFaces.length;
-    const mesh: LocMesh = {
-      x: new Float32Array(nOut * 3), y: new Float32Array(nOut * 3), z: new Float32Array(nOut * 3),
-      nx: new Float32Array(nOut * 3), ny: new Float32Array(nOut * 3), nz: new Float32Array(nOut * 3),
-      unlit: new Int32Array(nOut * 3), baked: new Int32Array(nOut * 3), alpha: new Uint8Array(nOut), material: new Int16Array(nOut),
-      u: new Float32Array(nOut * 3), v: new Float32Array(nOut * 3), faces: nOut, radius: 0,
-    };
-    let r2 = 0;
-    for (let i = 0; i < nv; i++) r2 = Math.max(r2, x[i] * x[i] + z[i] * z[i]);
-    mesh.radius = Math.sqrt(r2);
-    outFaces.forEach((fi, o) => {
-      mesh.alpha[o] = alphas[fi] === 0 ? 255 : 255 - alphas[fi];
-      const mat = tex[fi];
-      mesh.material[o] = mat >= 0 ? mat + 1 : 0;
-      const verts = [a[fi], b[fi], c[fi]];
-      for (let k = 0; k < 3; k++) {
-        const v = verts[k]; const w = o * 3 + k;
-        mesh.x[w] = x[v]; mesh.y[w] = y[v]; mesh.z[w] = z[v];
-        let nx: number, ny: number, nz: number, light: number;
-        const flat = (render[fi] & 1) !== 0;
-        if (flat) {
-          nx = fnx[fi]; ny = fny[fi]; nz = fnz[fi];
-          light = ambient + (L[1] * ny + L[2] * nz + L[0] * nx) / ((lightIntensity >> 1) + lightIntensity);
-        } else {
-          const cnv = cnt[v] || 1; nx = nxs[v]; ny = nys[v]; nz = nzs[v];
-          light = ambient + (L[1] * ny + L[2] * nz + L[0] * nx) / (lightIntensity * cnv);
-        }
-        light = Math.trunc(light);
-        const len = Math.hypot(nx, ny, nz) || 1;
-        mesh.nx[w] = nx / len; mesh.ny[w] = ny / len; mesh.nz[w] = nz / len;
-        const hsl = colors[fi];
-        const lit = ((hsl & 127) * light) >> 7, lc = lit < 2 ? 2 : lit > 126 ? 126 : lit;
-        mesh.baked[w] = pal[((hsl & 0xff80) + lc) & 0xffff];
-        mesh.unlit[w] = palUnlit[hsl];
-        if (mat >= 0 && mt) { /* textured: colour tints the texture; uv below */ }
-      }
-      // texture coordinates
-      if (mat >= 0) {
-        const tc = texCoord[fi];
-        let P: number, M: number, N: number;
-        if (tc >= 0) { P = texP[tc]; M = texM[tc]; N = texN[tc]; } else { P = a[fi]; M = b[fi]; N = c[fi]; }
-        const ex = x[M] - x[P], ey = y[M] - y[P], ez = z[M] - z[P], fx = x[N] - x[P], fy = y[N] - y[P], fz = z[N] - z[P];
-        const gx = ey * fz - ez * fy, gy = ez * fx - ex * fz, gz = ex * fy - ey * fx;
-        const gg = gx * gx + gy * gy + gz * gz || 1;
-        for (let k = 0; k < 3; k++) {
-          const v = verts[k], dx = x[v] - x[P], dy = y[v] - y[P], dz = z[v] - z[P];
-          // d = u*e + v*f + w*g
-          const cux = dy * fz - dz * fy, cuy = dz * fx - dx * fz, cuz = dx * fy - dy * fx; // d x f
-          const cvx = ey * dz - ez * dy, cvy = ez * dx - ex * dz, cvz = ex * dy - ey * dx; // e x d
-          mesh.u[o * 3 + k] = (cux * gx + cuy * gy + cuz * gz) / gg;
-          mesh.v[o * 3 + k] = (cvx * gx + cvy * gy + cvz * gz) / gg;
-        }
-      }
-    });
-    return mesh;
+    return litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + 768, [-50, -10, -50]);
   }
 
   private emitLoc(m: LocMesh, px: number, py: number, pz: number, contour: boolean, hp: number, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
@@ -581,6 +504,94 @@ export class SceneData {
     }
     void hp;
   }
+}
+
+
+export interface LitInput {
+  x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number>; a: Int32Array; b: Int32Array; c: Int32Array;
+  colors: Uint16Array; alphas: Uint8Array; tex: Int16Array; texCoord: Int8Array; render: Int8Array; texP: ArrayLike<number>; texM: ArrayLike<number>; texN: ArrayLike<number>;
+}
+/** Classic model lighting (normalised face normals summed per vertex, ambient + contrast, light vector L) and texture coordinates. */
+export function litMesh(m: LitInput, ambient: number, contrast: number, L: number[]): LocMesh {
+  const { x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN } = m;
+  const nv = x.length, nf = a.length;
+  // classic vertex normals (normalised faces summed per vertex index) and lighting
+  const nxs = new Float32Array(nv), nys = new Float32Array(nv), nzs = new Float32Array(nv), cnt = new Int32Array(nv);
+  const fnx = new Float32Array(nf), fny = new Float32Array(nf), fnz = new Float32Array(nf);
+  for (let i = 0; i < nf; i++) {
+    const A = a[i], B = b[i], C = c[i];
+    const dx1 = x[B] - x[A], dy1 = y[B] - y[A], dz1 = z[B] - z[A], dx2 = x[C] - x[A], dy2 = y[C] - y[A], dz2 = z[C] - z[A];
+    let nx = dy1 * dz2 - dy2 * dz1, ny = dz1 * dx2 - dz2 * dx1, nz = dx1 * dy2 - dx2 * dy1;
+    while (Math.abs(nx) > 8192 || Math.abs(ny) > 8192 || Math.abs(nz) > 8192) { nx = Math.trunc(nx / 2); ny = Math.trunc(ny / 2); nz = Math.trunc(nz / 2); }
+    let len = Math.trunc(Math.sqrt(nx * nx + ny * ny + nz * nz)); if (len <= 0) len = 1;
+    nx = Math.trunc(nx * 256 / len); ny = Math.trunc(ny * 256 / len); nz = Math.trunc(nz * 256 / len);
+    fnx[i] = nx; fny[i] = ny; fnz[i] = nz;
+    if (!(render[i] & 1)) for (const v of [A, B, C]) { nxs[v] += nx; nys[v] += ny; nzs[v] += nz; cnt[v]++; }
+  }
+  const lightIntensity = (Math.trunc(Math.sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2])) * contrast) >> 8;
+  const pal = hslPalette(0.8), palUnlit = hslPalette(UNLIT_BRIGHTNESS);
+
+  const outFaces: number[] = [];
+  for (let i = 0; i < nf; i++) {
+    const al = alphas[i] === 0 ? 255 : 255 - alphas[i];
+    if (al <= 1 || (render[i] & 3) >= 2) continue; // render type 2/3 faces are never drawn as ordinary faces (tsps ModelData.light)
+    outFaces.push(i);
+  }
+  const nOut = outFaces.length;
+  const mesh: LocMesh = {
+    x: new Float32Array(nOut * 3), y: new Float32Array(nOut * 3), z: new Float32Array(nOut * 3),
+    nx: new Float32Array(nOut * 3), ny: new Float32Array(nOut * 3), nz: new Float32Array(nOut * 3),
+    unlit: new Int32Array(nOut * 3), baked: new Int32Array(nOut * 3), alpha: new Uint8Array(nOut), material: new Int16Array(nOut),
+    u: new Float32Array(nOut * 3), v: new Float32Array(nOut * 3), faces: nOut, radius: 0, corner: new Int32Array(nOut * 3),
+  };
+  let r2 = 0;
+  for (let i = 0; i < nv; i++) r2 = Math.max(r2, x[i] * x[i] + z[i] * z[i]);
+  mesh.radius = Math.sqrt(r2);
+  outFaces.forEach((fi, o) => {
+    mesh.alpha[o] = alphas[fi] === 0 ? 255 : 255 - alphas[fi];
+    const mat = tex[fi];
+    mesh.material[o] = mat >= 0 ? mat + 1 : 0;
+    const verts = [a[fi], b[fi], c[fi]];
+    for (let k = 0; k < 3; k++) {
+      const v = verts[k]; const w = o * 3 + k;
+      mesh.x[w] = x[v]; mesh.y[w] = y[v]; mesh.z[w] = z[v]; mesh.corner[w] = v;
+      let nx: number, ny: number, nz: number, light: number;
+      const flat = (render[fi] & 1) !== 0;
+      if (flat) {
+        nx = fnx[fi]; ny = fny[fi]; nz = fnz[fi];
+        light = ambient + (L[1] * ny + L[2] * nz + L[0] * nx) / ((lightIntensity >> 1) + lightIntensity);
+      } else {
+        const cnv = cnt[v] || 1; nx = nxs[v]; ny = nys[v]; nz = nzs[v];
+        light = ambient + (L[1] * ny + L[2] * nz + L[0] * nx) / (lightIntensity * cnv);
+      }
+      light = Math.trunc(light);
+      const len = Math.hypot(nx, ny, nz) || 1;
+      mesh.nx[w] = nx / len; mesh.ny[w] = ny / len; mesh.nz[w] = nz / len;
+      const hsl = colors[fi];
+      const lit = ((hsl & 127) * light) >> 7, lc = lit < 2 ? 2 : lit > 126 ? 126 : lit;
+      mesh.baked[w] = pal[((hsl & 0xff80) + lc) & 0xffff];
+      mesh.unlit[w] = palUnlit[hsl];
+    }
+    // texture coordinates
+    if (mat >= 0) {
+      const tc = texCoord[fi];
+      let P: number, M: number, N: number;
+      if (tc >= 0) { P = texP[tc]; M = texM[tc]; N = texN[tc]; } else { P = a[fi]; M = b[fi]; N = c[fi]; }
+      const ex = x[M] - x[P], ey = y[M] - y[P], ez = z[M] - z[P], fx = x[N] - x[P], fy = y[N] - y[P], fz = z[N] - z[P];
+      const gx = ey * fz - ez * fy, gy = ez * fx - ex * fz, gz = ex * fy - ey * fx;
+      const gg = gx * gx + gy * gy + gz * gz || 1;
+      for (let k = 0; k < 3; k++) {
+        const v = verts[k], dx = x[v] - x[P], dy = y[v] - y[P], dz = z[v] - z[P];
+        // d = u*e + v*f + w*g
+        const cux = dy * fz - dz * fy, cuy = dz * fx - dx * fz, cuz = dx * fy - dy * fx; // d x f
+        const cvx = ey * dz - ez * dy, cvy = ez * dx - ex * dz, cvz = ex * dy - ey * dx; // e x d
+        mesh.u[o * 3 + k] = (cux * gx + cuy * gy + cuz * gz) / gg;
+        mesh.v[o * 3 + k] = (cvx * gx + cvy * gy + cvz * gz) / gg;
+      }
+    }
+  });
+  return mesh;
+
 }
 
 export { rgbToHsl };
