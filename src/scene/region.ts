@@ -12,7 +12,7 @@ import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHs
 import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, generatedHeight, tileIndex, DEFAULT_ENV,
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
 import { decodeModel, type DecodedModel } from './model.ts';
-import { FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
+import { FLAG_FLOOR_NORM, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -339,6 +339,7 @@ export class SceneData {
     } else if (overlayId < 0) return;
     const corners = [uSW, uSE, uNE, uNW]; // underlay colours, unlit
     let shape = 0, rotation = 0, overlayHsl = 0, mat = 0, flags = 0;
+    const underlayTex = underlayId >= 0 ? underlays.get(underlayId)?.textureId ?? -1 : -1;
     let overlay: Overlay | undefined;
     if (overlayId >= 0) {
       overlay = overlays.get(overlayId);
@@ -347,7 +348,7 @@ export class SceneData {
       else if (overlay.hidden) overlayHsl = -2;
       else overlayHsl = overlay.hsl;
       if (overlay && overlay.textureId !== -1) mat = overlay.textureId + 1;
-      if (overlay && materials?.isWater(overlay.textureId)) flags |= FLAG_WATER;
+      if (overlay && materials?.isWater(overlay.textureId)) { flags |= FLAG_WATER; mat = 0; }
       if (underlayId < 0 && shape >= 1 && !corners.some(c => c !== -1)) { /* overlay-only tile: underlay faces are never referenced for shape 1 */ }
     }
     const ulit = (c: number, l: number) => adjustUnderlayLight(c, l);
@@ -406,8 +407,8 @@ export class SceneData {
       for (let k = 0; k < 3; k++) {
         const i = idx[k], n = vn[i];
         const baked = toRgb(hb[k]), unlit = toRgb(hu[k], palUnlit);
-        const faceMat = isOverlay ? mat : 0;
-        emit(w, vx[i], vy[i], vz[i], n[0], n[1], n[2], unlit, baked, 255, Math.round(vocc[i] * 255), (vx[i] - tx) / TILE, (vz[i] - tz) / TILE, faceMat, isOverlay ? flags : 0);
+        const faceMat = isOverlay ? mat : underlayTex + 1;
+        emit(w, vx[i], vy[i], vz[i], n[0], n[1], n[2], unlit, baked, 255, Math.round(vocc[i] * 255), (vx[i] - tx) / TILE, (vz[i] - tz) / TILE, faceMat, isOverlay ? flags : faceMat ? FLAG_FLOOR_NORM : 0);
       }
     }
   }

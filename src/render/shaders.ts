@@ -51,6 +51,7 @@ uniform float u_fogNear, u_fogFar;
 uniform float u_time;
 uniform int u_pass;          // 0 opaque, 1 blended
 uniform sampler2DArray u_tex;
+uniform sampler2D u_params;
 uniform int u_texEnabled;
 out vec4 o_color;
 void main() {
@@ -59,13 +60,14 @@ void main() {
   float alpha = u_mode == 1 ? v_unlit.a : v_unlit.a;
   float occ = u_mode == 1 ? v_baked.a : 1.0;
   vec3 n = normalize(v_normal);
-  bool water = v_flags > 0.5;
+  bool water = v_flags > 0.5 && v_flags < 1.5;
   if (v_mat > 0.5 && u_texEnabled == 1) {
     vec2 uv = v_uv;
     vec4 t = texture(u_tex, vec3(uv, v_mat - 1.0));
     if (t.a < 0.5) discard;
-    rgb *= t.rgb * 1.0;
-    if (u_mode == 0) rgb = clamp(rgb * 1.0, 0.0, 1.0);
+    vec3 tc = t.rgb;
+    if (v_flags > 1.5 && v_flags < 2.5) tc = clamp(tc / texelFetch(u_params, ivec2(int(v_mat) - 1, 0), 0).rgb, 0.0, 2.0);
+    rgb = clamp(rgb * tc, 0.0, 1.0);
   }
   if (u_mode == 1) {
     float nl = dot(n, u_sunDir);

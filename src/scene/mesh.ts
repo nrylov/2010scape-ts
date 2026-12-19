@@ -10,6 +10,8 @@
  */
 export const VERTEX_STRIDE = 36;
 export const FLAG_WATER = 1;
+/** textured underlay: the texture only supplies detail around its own mean colour, the blended tile colour supplies the hue */
+export const FLAG_FLOOR_NORM = 2;
 
 export class VertexWriter {
   private buffer = new ArrayBuffer(VERTEX_STRIDE * 4096);
