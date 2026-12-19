@@ -4,6 +4,7 @@
  */
 import { BitReader } from './bits.ts';
 import { Reader } from './shared/binary.ts';
+import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits.ts';
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
 export interface ActorAnimation { id: number; delay: number; version: number; }
@@ -80,6 +81,9 @@ export class ClientWorld {
   readonly hits: { npc: boolean; index: number; damage: number; type: number }[] = [];
   /** Force-chat update mask (player 0x800, NPC 0x20): server-set overhead text. */
   onForceChat?: (npc: boolean, index: number, text: string) => void;
+  /** Hit-splat masks (player 0x2/0x20000, NPC 0x10/0x400): damage, splat type and bar ratio (-1 = no bar update). */
+  onHit?: (npc: boolean, index: number, hit: HitRecord) => void;
+  private readonly hitScratch: HitRecord = { damage: 0, type: 0, ratio: -1 };
   readonly projectiles: { id: number; x: number; y: number; target: number; startHeight: number; endHeight: number; delay: number; arrival: number }[] = [];
   readonly seen = new Map<number, number>();
   readonly sounds: { kind: 'synth' | 'vorbis'; id: number; repeat: number; delay: number; volume: number; rate: number }[] = [];
@@ -449,11 +453,11 @@ export class ClientWorld {
     if (mask & 0x100) { const n = r.u8(); r.take(n * 5); }
     if (mask & 0x200) { r.addLe16(); r.u8(); r.neg8(); }
     if (mask & 0x800) this.onForceChat?.(false, i, r.text());
-    if (mask & 0x2) { this.recordHit(false, i, r.smart(), r.u8()); r.neg8(); }
+    if (mask & 0x2) { const h = readPlayerHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
     if (mask & 0x1000) { r.addLe16(); r.i32(); r.add8(); }
     if (mask & 0x8) { r.u16(); r.i32(); r.neg8(); }
     if (mask & 0x40000) r.take(8);
-    if (mask & 0x20000) this.recordHit(false, i, r.smart(), r.add8());
+    if (mask & 0x20000) { const h = readSecondHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
   }
 
   private readAppearance(i: number, data: Uint8Array) {
@@ -529,12 +533,12 @@ export class ClientWorld {
         this.npcAnimations.set(index, animation);
         const npc = this.npcs.get(index); if (npc) npc.animation = animation;
       }
-      if (mask & 0x10) { this.recordHit(true, index, r.smart(), r.neg8()); r.add8(); }
+      if (mask & 0x10) { const h = readNpcHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
       if (mask & 0x80) {
         const target = r.add16(), faceEntity = target === 0xffff ? null : target;
         const npc = this.npcs.get(index); if (npc) npc.faceEntity = faceEntity;
       }
-      if (mask & 0x400) this.recordHit(true, index, r.smart(), r.add8());
+      if (mask & 0x400) { const h = readSecondHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
       if (mask & 8) {
         const x = r.add16(), y = r.le16(), npc = this.npcs.get(index);
         if (npc) npc.faceTile = { x, y };

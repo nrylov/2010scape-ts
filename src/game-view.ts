@@ -10,6 +10,8 @@ import { EntityPicker } from './picking.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import type { PluginManager } from './plugins/manager.ts';
 import type { KeyInfo } from './plugins/api.ts';
+import { OverheadText } from './overlays/overhead-text.ts';
+import { HitSplats } from './overlays/hitsplats.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
@@ -35,6 +37,8 @@ export class GameView {
   };
   private readonly onKeyUp = (e: KeyboardEvent) => { this.arrows.delete(e.code); if (this.plugins.keyUp(this.keyInfo(e))) { e.preventDefault(); e.stopImmediatePropagation(); } };
   readonly sceneCanvas = document.createElement('canvas');
+  private readonly overhead: OverheadText;
+  private readonly hitsplats: HitSplats;
   scene?: SceneRenderer;
   private viewport: { x: number; y: number; width: number; height: number } | null = null;
   private loadedRegion = -1;
@@ -50,6 +54,10 @@ export class GameView {
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     stage.appendChild(this.sceneCanvas);
     stage.appendChild(this.ui.canvas);
+    this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
+    session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
+    this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
+    session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
@@ -189,6 +197,8 @@ export class GameView {
     const v = this.viewport;
     if (v && this.scene) {
       const sc = this.sceneCanvas.style, ox = (this.stage.clientWidth - FIXED_WIDTH * s) / 2, oy = (this.stage.clientHeight - FIXED_HEIGHT * s) / 2;
+    this.hitsplats.frame(performance.now());
+    this.overhead.frame(performance.now());
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
     }
@@ -200,5 +210,7 @@ export class GameView {
     const w = this.session.world;
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.ui.dispose(); }
+      this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+      this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
 }
