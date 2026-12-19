@@ -17,3 +17,8 @@ The page loads the cache over JS5 through the relay, verifies the signed master 
 cache interfaces 744/596 with the CS2 VM. Known gaps: 2D widgets are painted with Canvas2D (GPU painter pending),
 3D animated title scene (milestone 4), login button does not log in yet (milestone 3), no audio, no chat.
 UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's notices).
+
+## Demo (login -> world)
+`tools/demo.sh`, then open http://127.0.0.1:59331/ . Log in with any new username and a password of 8+ characters
+(the scratch server creates accounts on first login). Arrow keys or WASD rotate the camera (Enter toggles chat typing,
+Q/E zoom), `?quality=safe` selects the reduced graphics mode. `bun tests/demo-flow.ts` runs the same flow in WebKit.

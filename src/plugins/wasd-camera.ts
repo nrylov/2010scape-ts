@@ -7,7 +7,7 @@ export class WasdCameraPlugin implements Plugin {
   readonly description = 'Rotate the camera with W/A/S/D and zoom with Q/E.';
   readonly enabledByDefault = true;
   private ctx!: PluginContext;
-  private cfg = { yawSpeed: 1.6, pitchSpeed: 1.0, zoomSpeed: 0.0012 };
+  private cfg = { yawSpeed: 0.8, pitchSpeed: 1.0, zoomSpeed: 0.0012 };
   private readonly held = new Set<string>();
   private static readonly KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
 
@@ -26,7 +26,7 @@ export class WasdCameraPlugin implements Plugin {
     if (!this.held.size || this.ctx.isTyping()) { if (this.ctx.isTyping()) this.held.clear(); return false; }
     const c = this.ctx.camera, h = this.held;
     let { yaw, pitch, zoom } = c;
-    // Speeds are units per millisecond: yaw 1.6 -> about 1600 units/s (a full turn is 2048).
+    // Speeds are units per millisecond: yaw 0.8 -> about 800 units/s (a full turn is 2048).
     if (h.has('KeyA')) yaw -= this.cfg.yawSpeed * dtMs;
     if (h.has('KeyD')) yaw += this.cfg.yawSpeed * dtMs;
     if (h.has('KeyW')) pitch += this.cfg.pitchSpeed * dtMs;

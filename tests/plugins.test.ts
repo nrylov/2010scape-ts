@@ -9,9 +9,9 @@ test('WASD rotates the camera and clamps pitch', () => {
   const m = new PluginManager(); m.register(new WasdCameraPlugin());
   expect(m.keyDown(key('KeyD'))).toBe(true);
   m.cameraUpdate(100);
-  expect(m.camera.yaw).toBeCloseTo(160, 5);
+  expect(m.camera.yaw).toBeCloseTo(80, 5);
   m.keyUp(key('KeyD')); m.cameraUpdate(100);
-  expect(m.camera.yaw).toBeCloseTo(160, 5);
+  expect(m.camera.yaw).toBeCloseTo(80, 5);
   m.keyDown(key('KeyW')); m.cameraUpdate(100000);
   expect(m.camera.pitch).toBe(1024);
 });
