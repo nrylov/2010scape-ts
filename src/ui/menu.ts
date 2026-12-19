@@ -8,29 +8,17 @@
  */
 import { fontTokens, measureText } from "./font";
 import type { NativeFont } from "./assets";
-import type { WidgetInstance } from "./state";
+import { Action } from "../menu/actions";
+import { MAX_ENTRIES, cancelEntry, defaultEntry, entryText, finalizeMenu, type MenuEntry } from "../menu/model";
 
 export const MENU_FONT = 496; // b12_full (idx13/idx8 ids 494 p11, 495 p12, 496 b12, 497 q8)
 const BORDER = 0x5d5447;
 
-/** Menu opcodes (client uba.a): widget ops 1-5 = 59, ops 6-10 = 1007, continue = 11, widget "use" = 19, use-on-widget = 3, cancel = 1006. */
-export const MenuOp = { UseOnWidget: 3, Continue: 11, Use: 19, IfOp: 59, IfOpLow: 1007, Cancel: 1006, External: 5000 } as const;
+/** Menu action codes (client uba.a); the unified entry model lives in src/menu. Cancel is 1003 (nr.b:124). */
+export const MenuOp = { UseOnWidget: Action.UseOnWidget, Continue: Action.Continue, Use: Action.Use, IfOp: Action.IfOp, IfOpLow: Action.IfOpLow, Cancel: Action.Cancel, External: Action.External } as const;
 
-export interface MenuEntry {
-    option: string;
-    target: string;
-    opcode: number;
-    /** Op number (1-10) for widget ops. */
-    identifier: number;
-    hash: number;
-    slot: number;
-    item: number;
-    widget?: WidgetInstance;
-    /** Entries that come from outside the widget tree (the 3D scene): invoked directly. */
-    run?: () => void;
-}
-
-export const textOf = (e: MenuEntry) => (e.target ? `${e.option} ${e.target}` : e.option);
+export type { MenuEntry };
+export const textOf = entryText;
 
 /** Visible width of a tagged string in the menu font. */
 export function menuTextWidth(font: NativeFont, text: string): number {
@@ -43,11 +31,14 @@ export class Rs623Menu {
     open = false;
     x = 0; y = 0; w = 0; h = 0;
     /** Pointer-held row index at open time is unused; highlight follows the pointer. */
-    reset() { this.entries = [{ option: "Cancel", target: "", opcode: MenuOp.Cancel, identifier: 0, hash: 0, slot: 0, item: -1 }]; }
-    add(e: MenuEntry) { this.entries.push(e); }
+    reset() { this.entries = [cancelEntry()]; }
+    /** oca.a: refused at 500 entries. */
+    add(e: MenuEntry) { if (this.entries.length < MAX_ENTRIES) this.entries.push(e); }
+    /** vd.h:94-112: the final reorder, once per cycle after every builder ran. Idempotent. */
+    finalize() { this.entries = finalizeMenu(this.entries); }
     get count() { return this.entries.length; }
     /** The default (left-click) entry: the one added last. */
-    get top(): MenuEntry | undefined { return this.entries.length > 1 ? this.entries[this.entries.length - 1] : undefined; }
+    get top(): MenuEntry | undefined { return defaultEntry(this.entries); }
 
     /** Layout like ir.a: centred on the click, clamped into the frame. */
     openAt(clickX: number, clickY: number, font: NativeFont, frameW: number, frameH: number, hd = false) {

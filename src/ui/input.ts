@@ -13,6 +13,8 @@ import type { WidgetInstance } from "./state";
 import type { NativeInterfaces } from "./runtime";
 import type { Rs623Outgoing } from "./outgoing";
 import { Rs623Menu, MenuOp, type MenuEntry } from "./menu";
+import { baseAction } from "../menu/actions";
+import { makeEntry } from "../menu/model";
 
 /** AWT virtual key code -> Jagex key code (table gj.k of the decompiled client). */
 export const JAGEX_KEYS: Readonly<Record<number, number>> = {
@@ -100,55 +102,49 @@ export class Rs623Input {
     wantsKeys(): boolean { return this.host.hits().some((h) => h.widget.alive && (this.hasHook(h.widget, 1419) || h.widget.keyBindings.size > 0)); }
     private isUseTarget(w: WidgetInstance) { return ((this.host.runtime.settings(w) >>> 22) & 1) !== 0; }
 
-    /** Adds the menu entries of one widget (ag.a): ops 10..6, target verb, ops 5..1, continue. Later = higher. */
+    /** Adds the menu entries of one widget (ag.a:117-157): target, ops 10..6, Use, ops 5..1, Continue. Later = higher. */
     addWidgetEntries(menu: Rs623Menu, w: WidgetInstance) {
-        const slot = w.childIndex, item = w.itemId;
-        if (this.target && this.isUseTarget(w) && (this.target.mask & 0x20) !== 0 && !(this.target.widget === w)) {
-            menu.add({ option: this.target.verb, target: `${this.target.name} -> ${w.opBase}`, opcode: MenuOp.UseOnWidget, identifier: 0, hash: w.id, slot, item, widget: w });
-        }
+        const q = w.childIndex, item = w.itemId, s = w.id, base = { widget: w, q, s, item };
+        const e = (option: string, target: string, action: number, key = 0) => menu.add(makeEntry({ option, target, action, key, ...base }));
+        if (this.target && this.isUseTarget(w) && (this.target.mask & 0x20) !== 0) e(this.target.verb, `${this.target.name} -> ${w.opBase}`, MenuOp.UseOnWidget);
         const ops = this.opsOf(w);
-        for (let n = 10; n >= 6; n--) {
-            const op = ops.find((o) => o[0] === n);
-            if (op) menu.add({ option: op[1], target: w.opBase, opcode: MenuOp.IfOpLow, identifier: n, hash: w.id, slot, item, widget: w });
-        }
-        if (this.targetMask(w) !== 0) menu.add({ option: w.targetVerb || "Use", target: w.opBase, opcode: MenuOp.Use, identifier: 0, hash: w.id, slot, item, widget: w });
-        for (let n = 5; n >= 1; n--) {
-            const op = ops.find((o) => o[0] === n);
-            if (op) menu.add({ option: op[1], target: w.opBase, opcode: MenuOp.IfOp, identifier: n, hash: w.id, slot, item, widget: w });
-        }
-        if ((this.host.runtime.settings(w) & 1) !== 0) menu.add({ option: "Continue", target: "", opcode: MenuOp.Continue, identifier: 0, hash: w.id, slot, item, widget: w });
+        for (let n = 10; n >= 6; n--) { const op = ops.find((o) => o[0] === n); if (op) e(op[1], w.opBase, MenuOp.IfOpLow, n); }
+        // R61c requires a non-blank target verb (Xc); the inventory slots built by our CS2 runtime carry none yet, so "Use" stays the fallback (F62 todo).
+        if (this.targetMask(w) !== 0) e(w.targetVerb?.trim() ? w.targetVerb : "Use", w.opBase, MenuOp.Use);
+        for (let n = 5; n >= 1; n--) { const op = ops.find((o) => o[0] === n); if (op) e(op[1], w.opBase, MenuOp.IfOp, n); }
+        if ((this.host.runtime.settings(w) & 1) !== 0) e("Continue", "", MenuOp.Continue);
     }
 
-    /** Rebuilds the menu list for the pointer position (everything under it, parents first). */
+    /** Rebuilds the menu list for the pointer position (everything under it, parents first), then reorders it (R5). */
     buildMenu(menu: Rs623Menu = this.host.menu, x = this.pointer.x, y = this.pointer.y): Rs623Menu {
         menu.reset();
-        if (this.target) menu.entries[0] = { option: "Cancel", target: "", opcode: MenuOp.Cancel, identifier: 0, hash: 0, slot: 0, item: -1 };
         for (const h of this.hitsAt(x, y)) {
             this.addWidgetEntries(menu, h.widget);
         }
+        menu.finalize();
         return menu;
     }
 
     // ---------------------------------------------------------------- menu actions
-    /** Executes a menu entry the way uba.a does. */
+    /** Executes a menu entry the way uba.a does (R80), then leaves target mode (R60) unless it only selected one. */
     perform(e: MenuEntry) {
-        const w = e.widget;
-        switch (e.opcode) {
+        const w = e.widget, code = baseAction(e.action);
+        switch (code) {
             case MenuOp.IfOp: case MenuOp.IfOpLow:
-                if (w) this.operate(w, e.identifier, e.slot, e.item);
+                if (w) this.operate(w, e.key, e.q, e.item);
                 break;
-            case MenuOp.Continue: this.host.out.resumePauseButton(e.hash, e.slot); break;
+            case MenuOp.Continue: this.host.out.resumePauseButton(e.s, e.q); break;
             case MenuOp.Use: if (w) this.selectTarget(w); break;
             case MenuOp.UseOnWidget:
                 if (this.target) {
                     const t = this.target;
-                    this.host.out.widgetOnWidget(t.hash, t.slot, t.item, e.hash, e.slot, e.item);
-                    this.target = null; this.host.invalidate();
+                    this.host.out.widgetOnWidget(t.hash, t.slot, t.item, e.s, e.q, e.item);
                 }
                 break;
-            case MenuOp.Cancel: this.target = null; break;
+            case MenuOp.Cancel: break;
             default: e.run?.();
         }
+        if (code !== MenuOp.Use) this.cancelTarget();
         this.host.invalidate();
     }
     /** bda.a: runs the widget's onOp hook with the op number, then sends IF_BUTTON<op>. */

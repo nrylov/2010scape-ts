@@ -6,7 +6,9 @@ export interface CameraState { yaw: number; pitch: number; zoom: number }
 
 export interface KeyInfo { code: string; key: string; shift: boolean; ctrl: boolean; alt: boolean; repeat: boolean; typing: boolean }
 
-export interface MenuEntry { option: string; target: string; run(): void }
+/** A scene right-click entry as plugins see it (top row first). Entries a plugin adds need only option, target and run;
+ *  `action` is the client action code of built-in entries (src/menu/actions.ts) and defaults to the External code. */
+export interface MenuEntry { option: string; target: string; action?: number; run(): void }
 
 export interface PluginContext {
   /** Latest camera state and a setter; changes apply on the next frame. */

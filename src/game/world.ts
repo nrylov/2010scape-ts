@@ -8,7 +8,7 @@ import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
 export interface ActorAnimation { id: number; delay: number; version: number; }
-export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; }
+export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; }
 export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number }; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
@@ -471,13 +471,15 @@ export class ClientWorld {
     }
     r.take(5); r.u16();
     const name = r.text();
-    const combat = r.u8();
-    if (i === this.index) { this.name = name; this.appearance = data.slice(); return; }
+    const combat = r.u8(), total = r.u8(), ad = r.u8();
+    if (i === this.index) { this.name = name; this.combat = combat; this.combatTotal = total; this.appearance = data.slice(); return; }
     const p = this.players.get(i);
-    if (p) { p.name = name; p.combat = combat; p.appearance = data.slice(); }
+    if (p) { p.name = name; p.combat = combat; p.combatTotal = total; p.ad = ad === 255 ? -1 : ad; p.appearance = data.slice(); }
   }
 
   name = '';
+  /** Own combat level and the level including summoning (appearance block, client rda.sd / Bd). */
+  combat = 3; combatTotal = 3;
 
   private recordHit(npc: boolean, index: number, damage: number, type: number) {
     this.hits.push({ npc, index, damage, type });

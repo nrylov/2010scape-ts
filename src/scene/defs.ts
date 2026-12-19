@@ -133,6 +133,8 @@ export interface LocType {
   scaleX: number; scaleY: number; scaleZ: number; offsetX: number; offsetY: number; offsetZ: number;
   /** Visible right-click options 1-5 (null when absent or hidden). */
   actions: (string | null)[];
+  /** Opcode 19 interact type (fga.q): -1 = derived from model types and options, 0 = not clickable. */
+  interactType: number;
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
 }
 
@@ -141,7 +143,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null] };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null] };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -155,7 +157,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 5) { bank(true); bank(false); }
     else if (op === 2) t.name = r.text();
     else if (op === 14) t.sizeX = r.u8(); else if (op === 15) t.sizeY = r.u8();
-    else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) r.u8(); if (op === 17) t.solid = false; }
+    else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) t.interactType = r.u8(); if (op === 17) t.solid = false; }
     else if (op === 21) { t.contourType = 1; }
     else if (op === 22) t.mergeNormals = true;
     else if (op === 23) { /* model clipped */ }

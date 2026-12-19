@@ -77,7 +77,7 @@ export class Rs623Ui {
     /** Optional hook that sees every client packet (tests, logging) before it reaches the transport. */
     onOutgoing?: (opcode: number, body: Uint8Array) => void;
     /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
-    sceneMenu?: () => { option: string; target: string; run: () => void }[] | undefined;
+    sceneMenu?: () => import("../menu/model").MenuEntry[] | undefined;
     /** Left click on the minimap (content type 1338): the host walks to the clicked world tile. */
     onMinimapWalk?: (x: number, y: number) => void;
     private minimapTileAt(px: number, py: number): { x: number; y: number } | undefined {
@@ -333,11 +333,10 @@ export class Rs623Ui {
         if (m.count > 1 && f) m.openAt(p.x, p.y, f, this.canvas.width, this.canvas.height); else this.menu.close();
         this.dirty = true;
     }
-    /** Entries of the 3D view (tsps world picker) are added on top of the widget entries, bottom to top. */
+    /** Entries of the 3D view (src/menu pipeline, insertion order) are appended to the widget entries, then the list is reordered (R5). */
     private addSceneEntries(menu: Rs623Menu) {
-        const entries = this.sceneMenu?.();
-        if (entries && entries.length) { for (const e of [...entries].reverse()) menu.add({ option: e.option, target: e.target, opcode: 5000, identifier: 0, hash: 0, slot: 0, item: -1, run: e.run }); }
-        else menu.add({ option: "Walk here", target: "", opcode: 5000, identifier: 0, hash: 0, slot: 0, item: -1 });
+        for (const e of this.sceneMenu?.() ?? []) menu.add(e);
+        menu.finalize();
     }
     /**
      * Mouse and key input is captured on the stage (the 2D canvas itself is click-through) so events over the

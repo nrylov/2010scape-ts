@@ -7,6 +7,9 @@ import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
 import { EntityPicker } from './picking.ts';
+import { SceneMenu } from './menu/index.ts';
+import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
+import type { PlayerOption } from './menu/scene.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import type { PluginManager } from './plugins/manager.ts';
 import type { KeyInfo } from './plugins/api.ts';
@@ -85,10 +88,11 @@ export class GameView {
   username = '';
   /** Server PlayerOption (11): str option, le16 cursor, u8 top flag, sub8 slot (1-8); an empty/"null" option clears the slot. */
   private playerOption(body: Uint8Array) {
-    const r = new Reader(body), option = r.text(); r.le16(); r.u8(); const slot = r.sub8();
-    if (!option || option === 'null') this.playerOpts.delete(slot); else this.playerOpts.set(slot, option);
+    const r = new Reader(body), option = r.text(), cursor = r.le16(), priority = r.u8(), slot = r.sub8();
+    if (!option || option.toLowerCase() === 'null') this.playerOpts.delete(slot);
+    else this.playerOpts.set(slot, { text: option, cursor: cursor === 65535 ? -1 : cursor, priority: priority !== 0 });
   }
-  private playerOpts = new Map<number, string>();
+  private playerOpts = new Map<number, PlayerOption>();
   private huffman?: Huffman;
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
   private publicChat(body: Uint8Array) {
@@ -122,18 +126,19 @@ export class GameView {
     return t ? { x: t.x, y: t.y } : undefined;
   }
   picker?: EntityPicker;
-  /** Menu entries for the pointer position, display order (top first): entity options, then Walk here. */
+  private sceneMenu?: SceneMenu;
+  /** Scene entries (insertion order, bottom -> top) for the pointer position: the src/menu pipeline. */
   private sceneEntries() {
     const r = this.sceneCanvas.getBoundingClientRect(), t = this.tileAtPointer();
     const px = this.pointer.x - r.left, py = this.pointer.y - r.top;
-    const entries = this.plugins.menu(this.picker ? this.picker.entries(px, py, t) : []);
-    if (t) entries.push({ option: 'Walk here', target: '', run: () => { this.setFlag(t.x, t.y); this.session.walk(t.x, t.y); } });
-    // Click feedback (original uba.a): cross at the pointer when the action runs; yellow = walk, red = entity action.
-    return entries.length ? entries.map(e => ({ ...e, run: () => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, !(e.option === 'Walk here' && e.target === '')); return e.run(); } })) : undefined;
+    return this.sceneMenu?.build(px, py, t);
   }
   private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
-  private leftClickScene() { this.sceneEntries()?.[0]?.run(); }
+  private leftClickScene() {
+    const top = defaultEntry(finalizeMenu([cancelEntry(), ...(this.sceneEntries() ?? [])]));
+    if (top) this.ui.input.perform(top); else this.ui.input.cancelTarget();
+  }
 
   // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
   private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
@@ -187,7 +192,16 @@ export class GameView {
     scene.onFrame = dt => this.frame(dt);
     scene.setActorProvider(() => this.actorList());
     this.picker = new EntityPicker(this.cache, () => this.scene, this.session);
-    this.picker.playerOptions = this.playerOpts;
+    this.sceneMenu = new SceneMenu({
+      session: this.session, picker: this.picker, plugins: this.plugins, playerOptions: this.playerOpts,
+      target: () => { const t = this.ui.input.target; return t ? { verb: t.verb, name: t.name, mask: t.mask } : undefined; },
+      dispatch: {
+        ctrl: () => this.ui.input.isHeld(82),
+        source: () => { const t = this.ui.input.target; return t ? { hash: t.hash, slot: t.slot, item: t.item } : undefined; },
+        onWalk: (x, y) => this.setFlag(x, y),
+        feedback: (kind) => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, kind === 'red'); },
+      },
+    });
     scene.start();
     await this.ensureRegion();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
