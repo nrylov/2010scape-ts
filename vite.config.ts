@@ -17,9 +17,11 @@ function devKeys(): Plugin {
   };
 }
 
+const proxy = { '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` };
 export default defineConfig({
   plugins: [devKeys()],
   server: { host: '127.0.0.1', port: Number(process.env.WEB_PORT ?? 59330), proxy: {
     '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` } },
+  preview: { host: '127.0.0.1', port: Number(process.env.PREVIEW_PORT ?? 59331), proxy },
   build: { target: 'es2022' },
 });

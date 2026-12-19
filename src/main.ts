@@ -5,6 +5,7 @@ import type { ScriptCache } from './ui/script.ts';
 import { openGameSession } from './game/connect.ts';
 import { GameStateId } from './login/session.ts';
 import type { Session } from './game/session.ts';
+import type { SceneCache } from './scene/region.ts';
 import { GameView } from './game-view.ts';
 import { PluginManager } from './plugins/manager.ts';
 import { WasdCameraPlugin } from './plugins/wasd-camera.ts';
@@ -21,7 +22,7 @@ async function boot() {
   const repo = new CacheRepository({ request: (a, g) => conn.request(a, g) }, config.js5);
   status.textContent = 'verifying cache…';
   await repo.initialise();
-  const cache: ScriptCache = { files: (a, g) => repo.files(a, g) };
+  const cache = { files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), table: (a: number) => repo.table(a) } satisfies ScriptCache & SceneCache;
   const login = new Login623(cache, stage);
   (window as any).__login = login;
   const plugins = new PluginManager();
