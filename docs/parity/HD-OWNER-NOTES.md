@@ -15,3 +15,11 @@ Observed differences (owner: "textures look off"):
 - Camera pitch/field of view defaults differ (original default camera looks more top-down).
 Acceptance: side-by-side captures of the same camera pose differ only by sampling noise; Safe mode is the same code with
 features reduced. Source of truth: the original client's GL path (decompiled references; see docs/PARITY-PLAN.md W10).
+
+## Tree models (owner, same day)
+local/ref-owner/tree-ours.png vs tree-original.png (ignored dir): in ours the tree is wrong: foliage is split into a
+bright saturated-green cap and a grey-green lower body, and the trunk is missing/thin and drawn orange (a stray orange line
+through the tree), whereas the original shows uniform dark green leaf texture with a normal brown trunk. Suspects to check
+against the original client: loc model recolour/retexture tables (recolorFrom/To, retextureFrom/To applied per loc type),
+multi-model/shape selection (loc `types`/shape ids choose models), face colour vs texture priority, alpha/transparent
+foliage faces (render types), model scaling/offset opcodes, and texture id -> material mapping for the leaf texture.
