@@ -53,6 +53,7 @@ uniform int u_pass;          // 0 opaque, 1 blended
 uniform sampler2DArray u_tex;
 uniform sampler2D u_params;
 uniform int u_texEnabled;
+uniform int u_debug;
 out vec4 o_color;
 void main() {
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
@@ -82,6 +83,7 @@ void main() {
     float f = clamp((v_dist - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
     rgb = mix(rgb, u_fogColor, f);
   }
+  if (u_debug == 2) { o_color = vec4(mod(v_mat, 256.0) / 255.0, floor(v_mat / 256.0) / 255.0, v_flags / 255.0, 1.0); return; }
   if (u_pass == 0 && alpha < 0.999) discard;
   if (u_pass == 1 && alpha >= 0.999 && !water) discard;
   o_color = vec4(rgb, alpha);

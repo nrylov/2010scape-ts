@@ -50,6 +50,8 @@ export class SceneRenderer {
   private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
   private plane = 0;
   private sync = new Uint8Array(4);
+  /** 0 normal, 2 = write material layer id as colour (debug) */
+  debugMode = 0;
   readonly textures: TextureAtlas;
   stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
   onFrame?: (dtMs: number) => void;
@@ -123,7 +125,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_eye', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private upload(mesh: SquareMesh) {
@@ -198,7 +200,7 @@ export class SceneRenderer {
     gl.uniform1f(u.u_fogNear, q.fog ? far - fogBand : 1e9); gl.uniform1f(u.u_fogFar, q.fog ? far : 1e9 + 1);
     gl.uniform1f(u.u_time, timeMs / 1000);
     const useTex = q.textures && this.textures.ready;
-    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0);
+    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, this.debugMode);
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1); gl.activeTexture(gl.TEXTURE0); }
 

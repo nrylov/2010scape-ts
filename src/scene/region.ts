@@ -509,7 +509,7 @@ export class SceneData {
     const outFaces: number[] = [];
     for (let i = 0; i < nf; i++) {
       const al = alphas[i] === 0 ? 255 : 255 - alphas[i];
-      if (al <= 1) continue;
+      if (al <= 1 || (render[i] & 3) >= 2) continue; // render type 2/3 faces are never drawn as ordinary faces (tsps ModelData.light)
       outFaces.push(i);
     }
     const nOut = outFaces.length;
