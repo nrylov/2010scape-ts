@@ -17,7 +17,7 @@ import type { ItemIconRenderer } from "./itemIconsImpl";
 import type { Huffman } from "../game/shared/huffman";
 import { parseChatPrefix } from "./chat";
 import { Rs623Outgoing, type Rs623Transport } from "./outgoing";
-import { Rs623Menu, MENU_FONT, mouseOverText } from "./menu";
+import { Rs623Menu, MENU_FONT, MenuOp, mouseOverText, DEFAULT_SKIN_VALUES, type MenuSkin } from "./menu";
 import { Rs623Input, JK, type InputHost } from "./input";
 import type { WidgetModelRenderer } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
@@ -155,6 +155,7 @@ export class Rs623Ui {
             runtime: this.runtime, out: this.out, menu: this.menu,
             hits: () => this.painter.hits, invalidate: () => { this.dirty = true; },
             frameSize: () => ({ width: this.canvas.width, height: this.canvas.height }),
+            openMenu: (m, x, y) => this.openMenuFor(m, x, y),
         };
         this.input = new Rs623Input(host);
         this.stackedPointer = options.gamePackets === false;
@@ -333,6 +334,17 @@ export class Rs623Ui {
         if (m.count > 1 && f) m.openAt(p.x, p.y, f, this.canvas.width, this.canvas.height); else this.menu.close();
         this.dirty = true;
     }
+    /** Opens the menu built into `m` at the pointer (a right click, or a left click whose default entry is op 6-10: R10/R11). */
+    private openMenuFor(m: Rs623Menu, x: number, y: number) {
+        const f = this.painter.fonts.get(MENU_FONT);
+        if (m.count > 1 && f) m.openAt(x, y, f, this.canvas.width, this.canvas.height); else this.menu.close();
+    }
+    /** The skinned menu's sprites/colours: the values CS2 5424 stored (script 51), else the cache's own script-51 values. */
+    private readonly menuSkin: MenuSkin = {
+        values: DEFAULT_SKIN_VALUES,
+        sprite: (id) => this.painter.sprites.get(id),
+    };
+    private skinValues(): readonly number[] { const g = this.runtime.state.graphicsSprites; return g.length >= 11 ? g : DEFAULT_SKIN_VALUES; }
     /** Entries of the 3D view (src/menu pipeline, insertion order) are appended to the widget entries, then the list is reordered (R5). */
     private addSceneEntries(menu: Rs623Menu) {
         for (const e of this.sceneMenu?.() ?? []) menu.add(e);
@@ -358,15 +370,14 @@ export class Rs623Ui {
             if (this.menu.open) {
                 // The open menu owns the pointer: pick a row (left) or dismiss.
                 swallow(ev);
+                // R13/R14: only a left click acts (the menu closes whatever it hits); right/middle clicks leave it open.
                 if (me.button === 0) { const row = this.menu.rowAt(p.x, p.y); const e = row >= 0 ? this.menu.entries[row] : undefined; this.menu.close(); if (e) this.input.perform(e); }
-                else this.menu.close();
                 this.dirty = true; return;
             }
             if (me.button === 2) {
                 if (!over) return; // the scene opens its own menu (mirrored below)
                 swallow(ev);
-                const m = this.input.buildMenu(this.menu, p.x, p.y);
-                if (m.count > 1) { const f = this.painter.fonts.get(MENU_FONT); if (f) m.openAt(p.x, p.y, f, this.canvas.width, this.canvas.height); else this.menu.close(); }
+                this.openMenuFor(this.input.buildMenu(this.menu, p.x, p.y), p.x, p.y);
                 this.dirty = true; return;
             }
             if (me.button !== 0) { if (over) ev.stopPropagation(); return; }
@@ -377,7 +388,8 @@ export class Rs623Ui {
             if (mt) { this.onMinimapWalk!(mt.x, mt.y); return; }
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
-            if (top) this.input.perform(top); else this.input.cancelTarget();
+            if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click
+            else if (top) this.input.perform(top); else this.input.cancelTarget();
             this.dirty = true;
         };
         const onUp = (ev: Event) => {
@@ -409,7 +421,6 @@ export class Rs623Ui {
             const char = ev.key.length === 1 && !ev.ctrlKey && !ev.altKey ? ev.key.charCodeAt(0) : 0;
             const typed = char >= 32 && char < 256 ? char : 0;
             if (!this.input.wantsKeys()) return;
-            if (ev.key === "Escape" && this.menu.open) { this.menu.close(); this.dirty = true; swallow(ev); return; }
             this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0);
             this.lastKeyAt = performance.now(); // widget hooks run on the next input step; keep repainting until they settle
             const code = AWT[ev.keyCode] ?? ev.keyCode;
@@ -497,10 +508,13 @@ export class Rs623Ui {
         }
         if (!font) return;
         const draw = (c: CanvasRenderingContext2D, f: any, t: string, x: number, b: number, st: any) => this.painter.drawLine(c, f, t, x, b, st);
-        if (this.menu.open) this.menu.draw(ctx, font, draw, this.input.pointer.x, this.input.pointer.y);
+        if (this.menu.open) { (this.menuSkin as { values: readonly number[] }).values = this.skinValues(); this.menu.draw(ctx, font, draw, this.input.pointer.x, this.input.pointer.y, this.menuSkin); }
         else if (this.hoverText) {
             const vp = this.viewport ?? { x: 4, y: 4, width: 0, height: 0 };
+            // R34: white text over a black shadow, both at alpha 192 + (random & 31), reseeded every 1000 cycles (20 s).
+            ctx.save(); ctx.globalAlpha = (192 + hoverJitter(Math.floor(performance.now() / 20000))) / 255;
             draw(ctx, font, this.hoverText, vp.x + 4, vp.y + 16, { c: 0xffffff, shadow: 0, base: 0xffffff });
+            ctx.restore();
         }
     }
 
@@ -508,4 +522,10 @@ export class Rs623Ui {
         cancelAnimationFrame(this.raf); clearInterval(this.tickTimer); clearInterval(this.inputTimer); this.unsubscribe?.(); this.detachInput?.();
         this.runtime.close();
     }
+}
+
+/** Deterministic 0..31 jitter standing in for java.util.Random(seed).nextInt() & 31 (R34; the exact stream is unverified). */
+function hoverJitter(epoch: number): number {
+    let h = (epoch * 0x9e3779b1) >>> 0; h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b) >>> 0; h ^= h >>> 13;
+    return h & 31;
 }

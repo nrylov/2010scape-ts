@@ -45,6 +45,8 @@ export interface InputHost {
     invalidate(): void;
     /** Runs the entry of a widget op locally (onOp hook) and tells the server (IF_BUTTON). */
     frameSize(): { width: number; height: number };
+    /** Opens `menu` at the point (a left click whose default entry is op 6-10 behaves as a right click, R10). */
+    openMenu?(menu: Rs623Menu, x: number, y: number): void;
 }
 
 export class Rs623Input {
@@ -272,7 +274,9 @@ export class Rs623Input {
         if (!d.active) {
             // No drag happened: the click performs the default entry (deferred from the press).
             const menu = this.buildMenu(this.host.menu, x, y);
-            const top = menu.top; if (top) this.perform(top);
+            const top = menu.top;
+            if (top && top.action % 2000 === MenuOp.IfOpLow && this.host.openMenu) this.host.openMenu(menu, x, y);
+            else if (top) this.perform(top);
             return true;
         }
         const hits = this.hitsAt(x, y);
