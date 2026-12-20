@@ -147,3 +147,10 @@ test('F69 a click-blocking component (cd) wipes the entries of everything below 
   expect(rows(setup([below, block, above]).input)).toEqual(['Above | 59 | 1', 'Cancel | 1003 | 0']);
   expect(rows(setup([below, block]).input)).toEqual(['Cancel | 1003 | 0']);
 });
+test('client.java:1764 the selected component disappearing (interface closed) leaves target mode', () => {
+  const w = widget({ targetVerb: 'Cast' }, ev.mask(0x0e));
+  const { input } = setup([w]);
+  input.selectTarget(w); expect(input.target).not.toBeNull();
+  w.alive = false; input.step();
+  expect(input.target).toBeNull();
+});

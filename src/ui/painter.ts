@@ -12,6 +12,7 @@ import type { ItemIconProvider } from "./itemIcons";
 import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
 import { minimapToScreen } from "./minimapClick";
+import { outlineFrame } from "./spriteOutline";
 
 export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
 
@@ -258,13 +259,31 @@ export class Painter {
         }
     }
 
+    private readonly outlinedSprites = new Map<string, { frame: SpriteFrame; canvas: HTMLCanvasElement }>();
+    /** Sprite with the widget's outline/shadow baked in (n.a(r,boolean), see spriteOutline.ts); cached per sprite/outline/shadow. */
+    private outlined(id: number, sheet: SpriteSheet, f: SpriteFrame, outline: number, shadow: number) {
+        const key = `${id}:${outline}:${shadow}`;
+        let e = this.outlinedSprites.get(key);
+        if (!e) {
+            const o = outlineFrame(f, sheet.width, sheet.height, outline, shadow);
+            const canvas = document.createElement("canvas"); canvas.width = o.width; canvas.height = o.height;
+            const c = canvas.getContext("2d")!, img = c.createImageData(o.width, o.height), d = img.data;
+            for (let i = 0; i < o.pixels.length; i++) { const v = o.pixels[i]; d[i * 4] = (v >>> 16) & 255; d[i * 4 + 1] = (v >>> 8) & 255; d[i * 4 + 2] = v & 255; d[i * 4 + 3] = v >>> 24; }
+            c.putImageData(img, 0, 0);
+            e = { frame: { offsetX: o.offsetX, offsetY: o.offsetY, width: o.width, height: o.height, pixels: o.pixels }, canvas };
+            this.outlinedSprites.set(key, e);
+        }
+        return e;
+    }
+
     private paintSprite(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number, alpha: number) {
         if (w.sprite < 0) return;
         const entry = this.sprites.get(w.sprite);
         if (!entry) { this.loading = true; return; }
         const { sheet, frames } = entry;
-        const f = sheet.frames[0], fc = frames[0];
+        let f = sheet.frames[0], fc = frames[0];
         if (!f || !fc) return;
+        if ((w.outline > 0 || w.shadow !== 0) && !w.tiled) { const o = this.outlined(w.sprite, sheet, f, w.outline, w.shadow); f = o.frame; fc = o.canvas; }
         ctx.globalAlpha = alpha;
         ctx.imageSmoothingEnabled = false;
         if (w.tiled) {

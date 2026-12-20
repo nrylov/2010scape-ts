@@ -203,6 +203,7 @@ export class Rs623Input {
     step() {
         if (this.busy) return;
         this.cycle++;
+        if (this.target && !this.target.widget.alive) this.cancelTarget(); // client.java:1764: the selected component is gone (interface closed) -> qd.a
         const hits = this.host.hits();
         const menuOpen = this.host.menu.open;
         const dragging = !!this.drag?.active;
