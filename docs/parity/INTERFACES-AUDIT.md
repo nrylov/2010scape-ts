@@ -1,6 +1,6 @@
 # Interface parity audit (ours vs original 623 client)
 
-Harness: `tests/interfaces-audit.ts <ref|ours> [regex|group:x]` (cases in `tests/interfaces-audit-cases.ts`), `python3 tests/interfaces-audit-diff.py` (masked diff, writes `local/audit/diff/<case>.png` = REF | OURS | heat, and `local/audit/results.json`).
+Harness: `tests/interfaces-audit.ts <ref|ours> [regex|group:x]` (cases may also drag, right-click and hover); world map: `tests/interfaces-audit-worldmap.ts` (cases in `tests/interfaces-audit-cases.ts`), `python3 tests/interfaces-audit-diff.py` (masked diff, writes `local/audit/diff/<case>.png` = REF | OURS | heat, and `local/audit/results.json`).
 Both clients: 1024x768 WebKit, resizable display mode, fresh account on the scratch server, identical console preamble (`master`, `tele 3226 3218 3` = quiet roof tile so the 3D backdrop is static), then per case the backtick-console commands in the case list (`iface N`, `bank`, `shop`, `guide N`, ...), Escape to close. Reference = `tools/ref-client.sh` (:59340).
 
 Metric: mean absolute RGB difference (0-255) over the interface mask (pixels that changed vs the client's own base shot in BOTH clients, eroded/dilated); `bad` = share of masked pixels differing by more than 40. The 3D backdrop behind translucent panels differs between the clients (separate workstream), so panels sitting on the scene carry a noise floor of about 2-4 (tabs) and moving actors can add more; numbers are only comparable within one run. Masks differ between runs, so compare before/after with a fixed mask (see below).
@@ -47,13 +47,30 @@ Before/after against the recaptured reference, mask from the reference only (`lo
 Still open: equipment-stats extra empty slot backgrounds and missing weight text (not model related); NPC chat heads use the same rig but were not
 compared with a reference chat head; orthographic (flag 2) widget models are still not drawn. The table below predates this change.
 
+- **Dynamic children painted inside every sibling (painter.ts):** cc_create children carry their parent's id plus a child index, but the painter also found them through the parent index, so each of them was painted again inside every sibling at that sibling's offset. This is the root cause of the duplicated frame pieces / second close button on windowed interfaces, of **chat setup (982) overflowing to the right** (extra tab strip and swatch column; now identical to the reference) and of the world-map interface being drawn 8 times per frame.
+- **World map (755 content types 1400 / 1401), `src/worldmap/`:** implemented from the decompiled `rj`/`or`/`ag`/`sr`/`cw` classes: area list ("details"), per-area tile data ("area"), static elements, map-element config (group 36), 10x10 box-blurred underlay floor, overlay colours (secondary colour, else plain colour for invalid textures, else texture average), tile shapes through the `qc.a` masks, wall/door lines, map-scene sprites, upper layers, icons, labels in the aliased Helvetica-bold map font, polygon areas, flash markers, loading bar, 50 Hz zoom easing and centre easing, drag pan (press/drag sampled per 20 ms cycle like the client), overview (1401), WorldMapClick packet (57) and the script commands 5200-5237 (`ClientCommands.worldMap`). The software HSL->HSV palette (`ii.d` + `ev.a`) reproduces the reference floor colours to within 1-2/255 for the same random tint. Not implemented: element hover menus / click actions, the map search list data (scripts 5236), 5212/5213 (selected element) answers.
+
 ## Open defects (largest first)
 1. FIXED (see above): parchment scroll models darker / bumpier than the reference.
-2. World map (755): content renderer; reference shows Loading... then the map.
+2. ~~World map (755)~~ done, see above. Open: raw `iface 755` (console) loads the surface in ours while the reference stays on "Loading..." (-1%) until the real globe flow runs; hover menus on map elements.
 3. Equipment stats (667): doll FIXED (content type 328); extra empty slot backgrounds remain.
-4. Chat setup (982): content overflows the window to the right in ours.
+4. ~~Chat setup (982)~~ fixed (painter duplicate children).
 5. Chat input idle text: ours shows "Press Enter to Chat..." (intentional, chatGate plugin), reference shows "<name>:".
-6. Not covered yet: hover/tooltips, scrolling interactions, drag-drop, settings sub-pages (clicks inside the panel), real NPC dialogues, trade/duel with a partner, make-X with real recipes, Magic spell hover. All `iface N` cases are the raw cache layout without the server's content (identical packets to both clients).
+6. Still not covered: scrolling interactions, real NPC dialogues driven by an actual conversation, trade/duel with a partner, make-X with real recipes, Magic spell hover. All `iface N` cases are the raw cache layout without the server's content (identical packets to both clients).
+
+## World map parity (`tests/interfaces-audit-worldmap.ts <ref|ours>` then `... diff`)
+Real flow: teleport, click the minimap globe, wait for the loading bar to disappear (reference needs about 40 s for the surface), shoot; then a 200x100 px drag pan and one zoom-in click. Mean abs RGB difference over the map view (bottom bar excluded), reference vs ours; both clients tint the map with a different random hue/lightness per load (rj.s/rj.j), which alone costs about 5-10 points (forcing the same tint gave floor pixels within 2/255):
+
+| spot | static | after pan | after zoom |
+|---|---|---|---|
+| Lumbridge (3226,3218) | 10.5 | 16.8 | 15.7 |
+| Varrock (3213,3424) | 11.4 | 18.2 | 25.8 (label placement at 100 %) |
+| Taverley dungeon (2887,9800) | 3.5 | 5.8 | 6.8 |
+
+Pan displacement measured by cross-correlation: reference (-181,-91) px, ours (-181,-91) px for the same scripted drag (the client samples the pointer at the next 20 ms cycle, so the press position is the position one cycle later).
+
+## Interaction cases (group `interact`; hover text, context menus, drag and drop, settings sub-pages)
+`hover-tab-skills`, `hover-inv-slot`: identical mouse-over text ("Stats", "Wield Bronze hatchet / 3 more options"); `menu-inv-item` 0.25, `menu-tab-stone` 0.09 (identical right-click menus); `drag-inv-swap`: identical inventory after the drag (panel crop differs only by the 3D backdrop); `set-graphics` / `set-audio`: identical windows except the preset highlight (reference MID, ours CUSTOM: graphics state) and the fullscreen box (reference "N/A", ours lists 1024x768); `bank-menu-item` 6.1, `bank-tab-click` 6.1 (scene noise). The `set-chat` / `set-house` click targets did not open anything in either client (coordinates need checking). Per-case numbers of this group are dominated by the 3D backdrop and by state left behind by earlier cases (windows opened from the settings tab stay open in the reference); run a case alone for a clean number.
 
 ## Table (current run)
 
@@ -64,7 +81,7 @@ compared with a reference chat head; orthographic (flag 2) widget models are sti
 | spirit-tree | misc | 70.83 | 0.7773 | parchment scroll model: darker than reference |
 | message-scroll | misc | 60.99 | 0.9252 | parchment scroll model: darker than reference |
 | charter-map | misc | 54.87 | 0.906 | parchment scroll model: darker than reference (same as letter-scroll) |
-| world-map | misc | 42.0 | 0.2566 | ours draws an empty frame, ref shows "Loading..." then the map (ref still loading at capture); world-map content renderer missing/unverified |
+| world-map | misc | - | - | FIXED: see the world map parity section (the raw `iface 755` flow is not comparable) |
 | guide-12 |  | 41.38 | 0.6368 |  |
 | guide-00 |  | 39.25 | 0.6101 |  |
 | guide-06 |  | 39.02 | 0.6029 |  |
@@ -100,7 +117,7 @@ compared with a reference chat head; orthographic (flag 2) widget models are sti
 | quest-complete | quest | 14.74 | 0.0351 | parchment scroll model (see letter-scroll) |
 | quest-journal-scroll | quest | 12.34 | 0.0262 |  |
 | tanner | misc | 11.29 | 0.1131 |  |
-| chat-setup-982 | misc | 11.24 | 0.0965 | ours lets children overflow the right edge of the window (clipping/size of the inner container; open) |
+| chat-setup-982 | misc | 1.19 | 0.002 | FIXED: duplicated dynamic children (painter) |
 | attack-style-664 | misc | 10.3 | 0.1038 | raw-open state; background scene noise |
 | report-abuse-instr | misc | 10.23 | 0.0334 | FIXED (flat wood faces): 80 -> 10 |
 | monster-spy | misc | 10.15 | 0.1174 |  |

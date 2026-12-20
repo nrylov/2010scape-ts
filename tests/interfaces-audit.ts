@@ -13,9 +13,16 @@ for (const k of sel) {
     if (k.tab === 4) { await c.page.mouse.click(TAB_X[0], TAB_Y); await sleep(500); }
     if (k.tab !== undefined) { await c.page.mouse.click(TAB_X[k.tab], TAB_Y); await sleep(900); }
     for (const [x, y] of k.clicks ?? []) { await c.page.mouse.click(x, y); await sleep(600); }
-    await sleep(k.wait ?? 900); await c.page.mouse.move(512, 130); await sleep(200);
+    for (const [[x0, y0], [x1, y1]] of k.drags ?? []) {
+      await c.page.mouse.move(x0, y0); await sleep(150); await c.page.mouse.down(); await sleep(150);
+      for (let i = 1; i <= 8; i++) { await c.page.mouse.move(x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8); await sleep(60); }
+      await sleep(150); await c.page.mouse.up(); await sleep(700);
+    }
+    if (k.rclick) { await c.page.mouse.move(...k.rclick); await sleep(200); await c.page.mouse.click(k.rclick[0], k.rclick[1], { button: 'right' }); await sleep(700); }
+    await sleep(k.wait ?? 900);
+    if (!k.rclick) { await c.page.mouse.move(...(k.hover ?? [512, 130])); await sleep(k.hover ? 900 : 200); }
     await c.shot(k.name); console.log(kind, 'shot', k.name);
   } catch (e) { console.log(kind, 'FAIL', k.name, String(e).slice(0, 100)); }
-  if (!k.keep) { await c.page.keyboard.press('Escape'); await sleep(500); await c.page.keyboard.press('Escape'); await sleep(300); if (k.tab !== undefined) { await c.page.mouse.click(TAB_X[4], TAB_Y); await sleep(300); } }
+  if (!k.keep) { if (k.rclick) { await c.page.mouse.move(512, 300); await sleep(300); } await c.page.keyboard.press('Escape'); await sleep(500); await c.page.keyboard.press('Escape'); await sleep(300); if (k.tab !== undefined) { await c.page.mouse.click(TAB_X[4], TAB_Y); await sleep(300); } }
 }
 await c.close();

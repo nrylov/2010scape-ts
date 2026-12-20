@@ -1,6 +1,11 @@
 /** Case list of the interface parity audit. `cmds` are backtick-console commands run on both clients (same scratch server), `tab` clicks
  *  a side stone (resizable bottom row), `clicks` are extra page clicks after the interface is open. Shots are full 1024x768 pages. */
-export interface Case { name: string; cmds?: string[]; tab?: number; clicks?: [number, number][]; wait?: number; keep?: boolean; group: string }
+export interface Case {
+  name: string; cmds?: string[]; tab?: number; clicks?: [number, number][]; wait?: number; keep?: boolean; group: string;
+  /** right-click at a point after the clicks (opens the context menu) */ rclick?: [number, number];
+  /** press at [0], move in steps, release at [1] (drag and drop) */ drags?: [[number, number], [number, number]][];
+  /** final pointer position for the shot (default: a neutral spot) */ hover?: [number, number];
+}
 export const TAB_X = [559, 589, 618, 648, 679, 708, 738, 768, 798, 828, 858, 888, 918, 948, 977, 1008], TAB_Y = 748;
 const tabNames = ['combat', 'skills', 'quests', 'diary', 'inventory', 'equipment', 'prayer', 'magic', 'summoning', 'friends', 'ignore', 'clan', 'settings', 'emotes', 'music', 'logout'];
 export const cases: Case[] = [
@@ -107,4 +112,18 @@ export const cases: Case[] = [
   { name: 'chat-setup-982', cmds: ['iface 982'], group: 'misc' },
   { name: 'notes-34', cmds: ['iface 34'], group: 'misc' },
   { name: 'kinship-993', cmds: ['iface 993'], group: 'misc' },
+  // ---- interaction coverage: settings sub-pages, hover, context menus, drag and drop ----
+  { name: 'hover-tab-skills', hover: [589, 748], group: 'interact' },
+  { name: 'hover-inv-slot', cmds: ['item coins 1000', 'item abyssal_whip'], tab: 4, hover: [858, 492], group: 'interact' },
+  { name: 'menu-inv-item', cmds: ['item coins 1000', 'item abyssal_whip'], tab: 4, rclick: [858, 492], group: 'interact' },
+  { name: 'menu-tab-stone', rclick: [679, 748], group: 'interact' },
+  { name: 'drag-inv-swap', cmds: ['item coins 1000', 'item abyssal_whip'], tab: 4, drags: [[[858, 492], [940, 560]]], group: 'interact' },
+  { name: 'drag-bank-item', cmds: ['empty', 'item coins 5000', 'item abyssal_whip', 'item 1511 20', 'bank'], drags: [[[108, 235], [200, 235]]], group: 'interact' },
+  { name: 'bank-menu-item', cmds: ['empty', 'item coins 5000', 'item abyssal_whip', 'item 1511 20', 'bank'], rclick: [108, 235], group: 'interact' },
+  { name: 'bank-tab-click', cmds: ['empty', 'item coins 5000', 'item abyssal_whip', 'bank'], clicks: [[170, 80]], group: 'interact' },
+  { name: 'set-graphics', tab: 12, clicks: [[894, 526]], group: 'interact' },
+  { name: 'set-audio', tab: 12, clicks: [[950, 526]], group: 'interact' },
+  { name: 'set-chat', tab: 12, clicks: [[979, 618]], group: 'interact' },
+  { name: 'set-house', tab: 12, clicks: [[979, 688]], group: 'interact' },
+  { name: 'set-mouse-toggle', tab: 12, clicks: [[868, 618]], group: 'interact' },
 ];
