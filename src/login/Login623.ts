@@ -154,7 +154,8 @@ export class Login623 {
      *  only, so the cache scripts keep reading and writing their own transparency/hidden values (their sequence gates the camera
      *  scenes); without a ready scene the picture is always drawn opaque, so a failed or slow scene never leaves an empty title. */
     private backdropAlpha(): number {
-        if (!this.animatedBackground || !this.sceneReadyAt || this.session.state !== GameStateId.Login) return 0;
+        if (this.session.state !== GameStateId.Login) return -1; // not policed (lobby/world)
+        if (!this.animatedBackground || !this.sceneReadyAt) return 0;
         const p = (performance.now() - this.sceneReadyAt) / Login623.CROSS_FADE_MS;
         if (p < 1) this.ui.repaint();
         return Math.min(255, Math.max(0, Math.round(p * 255)));
@@ -175,14 +176,19 @@ export class Login623 {
         painter.paint = (...args: unknown[]) => {
             let bg: WidgetInstance | undefined;
             try { bg = this.findBackdrop(); } catch { bg = undefined; }
-            if (!bg) return paint(...args);
+            // Only the title (state Login) is policed; the lobby/world keep the cache scripts' own values for the widget.
+            if (!bg || this.session.state !== GameStateId.Login) return paint(...args);
             const t = bg.transparency, h = bg.hidden, a = this.backdropAlpha();
             bg.transparency = a; bg.hidden = a >= 255 ? h : false;
             try { return paint(...args); } finally { bg.transparency = t; bg.hidden = h; }
         };
     }
     /** For tests: what the painter currently draws for the static picture. */
-    backdropInfo() { const bg = this.findBackdrop(); return { found: !!bg, transparency: bg ? this.backdropAlpha() : -1, animated: this.animatedBackground, sceneReady: this.sceneReadyAt > 0 }; }
+    backdropInfo() {
+        const bg = this.findBackdrop(), a = bg ? this.backdropAlpha() : -1;
+        // drawn: what the painter draws right now (the policy's value on the title, the scripts' own hidden/transparency elsewhere).
+        const drawn = !!bg && (a >= 0 ? a < 255 : !bg.hidden && bg.transparency < 255);
+        return { found: !!bg, drawn, state: this.session.state, transparency: bg ? (a >= 0 ? a : bg.transparency) : -1, animated: this.animatedBackground, sceneReady: this.sceneReadyAt > 0 }; }
 
     private onSessionEvent(e: LoginHostEvent) {
         switch (e.kind) {
