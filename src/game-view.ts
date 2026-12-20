@@ -278,7 +278,7 @@ export class GameView {
     const w = this.session.world, out: import('./render/actors/index.ts').ActorInput[] = [];
     if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection, faceTarget: this.faceTargetId(w.faceEntity) });
     for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection, faceTarget: this.faceTargetId(p.faceEntity) });
-    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null });
+    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, faceDirection: n.faceDirection, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null });
     return out;
   }
 

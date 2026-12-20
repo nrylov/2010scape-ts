@@ -9,7 +9,7 @@ import { decodeNpcType, type NpcType } from '../../defs/npc.ts';
 import { PLAYER_623_RECOLOR_FROM, PLAYER_623_RECOLOR_TO } from './designColors.ts';
 
 export interface EquipmentItem { id: number; amount: number; }
-export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; }
+export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** NPC definition opcode 103 turn speed (client rb.j, default 32); 0 = the client never turns the NPC to a target or tile */ turnSpeed: number; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; }
 export interface PlayerActorModel { mesh: DecodedModel; renderAnim: number; npcId?: number }
 
 const MAX_CACHED = 128;
@@ -31,6 +31,8 @@ type KitDefinition = { models: number[]; recolors: [number, number][]; retexture
 type ItemDefinition = {
   maleModels: number[]; femaleModels: number[]; maleOffset: [number, number, number]; femaleOffset: [number, number, number];
   recolors: [number, number][]; retextures: [number, number][]; lendId: number; lendTemplate: number;
+  /** op 23 / op 25 present (raw u16, 65535 included, as the client's oba.j / oba.hb >= 0): membership of the wearable list (client cv.b: oba.j / oba.hb >= 0) */
+  primaryWear: boolean;
 };
 
 /** Resolve revision-623 appearance, identity-kit, item, and NPC models from a verified cache. */
@@ -45,8 +47,9 @@ export class ActorModels {
   constructor(private readonly cache: Pick<CacheRepository, 'files'> & Partial<Pick<CacheRepository, 'table'>>) {}
 
   /** Build the static body pose described by a revision-623 player appearance block. */
-  async player(appearance: Uint8Array, equipment?: readonly (EquipmentItem | null)[]): Promise<PlayerActorModel> {
+  async player(appearance: Uint8Array, equipment?: readonly (EquipmentItem | null)[], hands?: SequenceHands): Promise<PlayerActorModel> {
     const parsed = parseAppearance(appearance, equipment);
+    if (hands) applySequenceHands(parsed, hands);
     if (parsed.npcId !== undefined) { const n = await this.npc(parsed.npcId); return { mesh: n.mesh, renderAnim: parsed.renderAnim, npcId: parsed.npcId }; }
     const parts: DecodedModel[] = [];
     for (let slot = 0; slot < parsed.slots.length; slot++) {
@@ -54,19 +57,25 @@ export class ActorModels {
       if (!value) continue;
       if (value >= 256 && value < 512) {
         const kit = await this.kit(value - 256);
-        for (const id of kit.models.slice(0, MAX_PARTS - parts.length)) {
-          if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), kit.recolors, kit.retextures));
-        }
+        try {
+          const kit = await this.kit(value - 256);
+          for (const id of kit.models.slice(0, MAX_PARTS - parts.length)) {
+            if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), kit.recolors, kit.retextures));
+          }
+        } catch (err) { console.warn('player part skipped', slot, value, err); }
       } else if (value >= 0x8000) {
-        const wearableIndex = parsed.wearableIndices?.[slot] ?? -1;
-        const itemId = wearableIndex >= 0 ? await this.wearableId(wearableIndex) : value - 0x8000;
-        const item = await this.wearableItem(itemId);
-        const female = parsed.gender !== 0;
-        const modelIds = female ? item.femaleModels : item.maleModels;
-        const offset = female ? item.femaleOffset : item.maleOffset;
-        for (const id of modelIds.slice(0, MAX_PARTS - parts.length)) {
-          if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), item.recolors, item.retextures, offset));
-        }
+        // One unresolvable worn item drops only its own part, never the whole player.
+        try {
+          const wearableIndex = parsed.wearableIndices?.[slot] ?? -1;
+          const itemId = wearableIndex >= 0 ? await this.wearableId(wearableIndex) : value - 0x8000;
+          const item = await this.wearableItem(itemId);
+          const female = parsed.gender !== 0;
+          const modelIds = female ? item.femaleModels : item.maleModels;
+          const offset = female ? item.femaleOffset : item.maleOffset;
+          for (const id of modelIds.slice(0, MAX_PARTS - parts.length)) {
+            if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), item.recolors, item.retextures, offset));
+          }
+        } catch (err) { console.warn('player part skipped', slot, value, err); }
       }
       if (parts.length >= MAX_PARTS) break;
     }
@@ -145,7 +154,7 @@ export class ActorModels {
     const ids: number[] = [];
     for (const [id, item] of definitions) {
       const source = item.lendTemplate === -1 ? item : definitions.get(item.lendId);
-      if (source && (source.maleModels.length > 0 || source.femaleModels.length > 0)) ids.push(id);
+      if (source?.primaryWear) ids.push(id);
     }
     ids.sort((a, b) => a - b);
     if (ids.length > MAX_WEARABLES) throw new RangeError(`Cache contains more than ${MAX_WEARABLES} wearable items`);
@@ -197,7 +206,7 @@ export class ActorModels {
       const base = await this.model(modelId);
       parts.push(await this.recolored(base, definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY));
     }
-    return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, renderAnim: definition.renderAnim };
+    return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, turnSpeed: definition.rotationSpeed, renderAnim: definition.renderAnim };
   }
 
   private async recolored(model: DecodedModel, recolors: [number, number][], retextures: [number, number][], offset: [number, number, number] = [0, 0, 0], scaleX = 128, scaleY = 128, scaleZ = scaleX): Promise<DecodedModel> {
@@ -227,6 +236,18 @@ export class ActorModels {
     const value = (await this.cache.files(archive, group)).get(file);
     if (!value) throw new Error(`${label} definition is missing from cache group ${archive}:${group}, file ${file}`);
     return value;
+  }
+}
+
+/** A playing sequence's hand overrides (client wt.w op 6 / wt.t op 7): -1 none, 65535 hide, else the item id shown. */
+export interface SequenceHands { left: number; right: number }
+
+/** Client jaa.a: op 6 replaces appearance slot 5 (shield), op 7 slot 3 (weapon); 65535 empties the slot; item ids bypass the wearable index. */
+export function applySequenceHands(parsed: { slots: number[]; wearableIndices?: number[] }, hands: SequenceHands) {
+  for (const [slot, value] of [[5, hands.left], [3, hands.right]] as const) {
+    if (value < 0) continue;
+    parsed.slots[slot] = value === 0xffff ? 0 : 0x8000 + value;
+    if (parsed.wearableIndices) parsed.wearableIndices[slot] = -1;
   }
 }
 
@@ -278,18 +299,18 @@ function parseKit(data: Uint8Array): KitDefinition {
   return { models, recolors, retextures };
 }
 
-function parseItem(data: Uint8Array): ItemDefinition {
+export function parseItem(data: Uint8Array): ItemDefinition {
   const r = new DataReader(data);
-  const item: ItemDefinition = { maleModels: [], femaleModels: [], maleOffset: [0, 0, 0], femaleOffset: [0, 0, 0], recolors: [], retextures: [], lendId: -1, lendTemplate: -1 };
+  const item: ItemDefinition = { maleModels: [], femaleModels: [], maleOffset: [0, 0, 0], femaleOffset: [0, 0, 0], recolors: [], retextures: [], lendId: -1, lendTemplate: -1, primaryWear: false };
   let male = [-1, -1, -1], female = [-1, -1, -1], ended = false;
   while (r.remaining) {
     const op = r.u8(); if (op === 0) { ended = true; break; }
     if (op === 1) r.u16();
     else if (op === 2) r.string();
     else if ([4, 5, 6, 7, 8, 18, 23, 24, 25, 26, 78, 79, 90, 91, 92, 93, 95, 97, 98, 110, 111, 112, 121, 122].includes(op)) {
-      if (op === 23) male[0] = modelOrNone(r.u16());
+      if (op === 23) { male[0] = modelOrNone(r.u16()); item.primaryWear = true; }
       else if (op === 24) male[1] = modelOrNone(r.u16());
-      else if (op === 25) female[0] = modelOrNone(r.u16());
+      else if (op === 25) { female[0] = modelOrNone(r.u16()); item.primaryWear = true; }
       else if (op === 26) female[1] = modelOrNone(r.u16());
       else if (op === 78) male[2] = modelOrNone(r.u16());
       else if (op === 79) female[2] = modelOrNone(r.u16());
@@ -301,7 +322,8 @@ function parseItem(data: Uint8Array): ItemDefinition {
     else if (op >= 30 && op <= 39) r.string();
     else if (op === 40) item.recolors.push(...parsePairs(r));
     else if (op === 41) item.retextures.push(...parsePairs(r));
-    else if (op === 42) r.i8();
+    else if (op === 42) r.skip(r.u8()); // recolour palette indices (client oba: count + bytes)
+    else if (op === 96) r.u8(); // client oba.D
     else if (op >= 100 && op < 110) { r.u16(); r.u16(); }
     else if (op === 113 || op === 114) r.i8();
     else if (op === 115) r.u8();

@@ -9,7 +9,7 @@ import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
 export interface ActorAnimation { id: number; delay: number; version: number; }
 export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; }
-export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number }; movementDirection?: number; }
+export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
 export interface GroundItem { id: number; amount: number; x: number; y: number; plane: number; }
@@ -556,13 +556,13 @@ export class ClientWorld {
       if (bits.read(1)) flagged.push(index);
       const plane = bits.read(2);
       const dy = (bits.read(5) << 27) >> 27;
-      bits.read(3);
+      const direction = bits.read(3);
       const dx = (bits.read(5) << 27) >> 27;
       bits.read(1);
       const id = bits.read(14);
       // An index the client already tracks is replaced, never listed twice (a duplicate slot would draw the NPC twice and shift every later bit).
       if (this.npcs.has(index)) { const at = kept.indexOf(index); if (at >= 0) kept.splice(at, 1); this.npcAnimations.delete(index); }
-      this.npcs.set(index, { index, id, x: this.x + dx, y: this.y + dy, plane });
+      this.npcs.set(index, { index, id, x: this.x + dx, y: this.y + dy, plane, faceDirection: ((direction + 4) & 7) * 256 });
       kept.push(index);
     }
     this.npcOrder = kept;
