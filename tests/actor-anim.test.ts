@@ -41,7 +41,7 @@ describe('actor animation state', () => {
     expect(t.entry().models).toMatchObject({ idle: 12021, walk: 12024, run: 12023 });
     t.tick(100); expect(t.entry().seqKey).toBe('12021:l');
     t.set({ anim: { id: 14788, version: 1 } }); await until(() => !!t.entry().action?.seq);
-    t.tick(100); expect(t.entry().seqKey).toBe('14788:1');
+    t.tick(100); expect(t.entry().seqKey).toBe('14788:a');
     t.tick(73 * 20); // 14788 lasts 73 client cycles
     expect(t.entry().seqKey).toBe('12021:l');
     t.tick(2000); expect(t.entry().seqKey).toBe('12021:l');
@@ -50,7 +50,7 @@ describe('actor animation state', () => {
   cached('anim -1 (65535) stops the playing sequence', async () => {
     const t = system(); t.set({}); await until(() => t.entry().ready);
     t.set({ anim: { id: 14788, version: 1 } }); await until(() => !!t.entry().action?.seq);
-    t.tick(100); expect(t.entry().seqKey).toBe('14788:1');
+    t.tick(100); expect(t.entry().seqKey).toBe('14788:a');
     t.set({ anim: { id: 0xffff, version: 2 } }); t.tick(40);
     expect(t.entry().seqKey).toBe('12021:l');
   }, 120_000);
@@ -78,11 +78,41 @@ describe('actor animation state', () => {
     const e = t.entry(), base = e.baseGpu, faces = base.vertexCount;
     t.set({ anim: { id: 858, version: 1 } }); await until(() => !!e.action?.seq);
     t.tick(40); await until(() => e.variants.get('65535,65535')); t.tick(40);
-    expect(e.seqKey).toBe('858:1');
+    expect(e.seqKey).toBe('858:a');
     expect(e.gpu).not.toBe(base);
     expect(e.gpu.vertexCount).toBeLessThan(faces); // the sword's faces are gone
     t.tick(5000);
     expect(e.seqKey).toBe('813:l');
     expect(e.gpu).toBe(base);
+  }, 120_000);
+  cached('skilling: a chop re-sent every 4 ticks (replay mode 1) loops without ever showing the stand pose, weapon override kept', async () => {
+    const t = system(); t.set({ appearance: bronze }); await until(() => t.entry().ready);
+    const e = t.entry(); let v = 0; const frames = new Set<number>(); let stand = 0, started = false;
+    t.set({ anim: { id: 879, version: ++v, delay: 0 } }); await until(() => !!e.action?.seq && e.variants.get('1351,65535'));
+    for (let tick = 0; tick < 30; tick++) {                      // 30 ticks of 600 ms, the server resends the animation every 4th
+      if (tick % 4 === 0) t.set({ anim: { id: 879, version: ++v, delay: 0 } });
+      for (let c = 0; c < 30; c++) { t.tick(20); if (e.seqKey === '879:a') { started = true; frames.add(e.lastFrame % 1000); } else if (started) stand++; }
+      if (started) expect(e.gpu).not.toBe(e.baseGpu);          // axe override model stays (no worn-weapon flash)
+    }
+    expect(stand).toBe(0); expect(frames.size).toBe(10);
+  }, 120_000);
+
+  cached('skilling: a fishing animation re-sent while playing (replay mode 2) carries on instead of restarting at frame 0', async () => {
+    const t = system(); t.set({ appearance: bronze }); await until(() => t.entry().ready);
+    const e = t.entry(); let v = 0;
+    t.set({ anim: { id: 621, version: ++v, delay: 0 } }); await until(() => !!e.action?.seq);
+    t.tick(170 * 20);                                            // late in the first pass
+    const before = e.lastFrame % 1000; expect(before).toBeGreaterThan(20);
+    t.set({ anim: { id: 621, version: ++v, delay: 0 } }); t.tick(20);
+    const after = e.lastFrame % 1000; expect(after).toBeGreaterThanOrEqual(before); // no jump back to frame 0
+    for (let i = 0; i < 40; i++) { t.set({ anim: { id: 621, version: ++v, delay: 0 } }); t.tick(2400); expect(e.seqKey).toBe('621:a'); } // 96 s, never ends
+  }, 120_000);
+
+  cached('delay cycles hold the stand pose before the animation starts; a stopped sequence started again plays from frame 0', async () => {
+    const t = system(); t.set({}); await until(() => t.entry().ready);
+    const e = t.entry();
+    t.set({ anim: { id: 14788, version: 1, delay: 10 } }); await until(() => !!e.action?.seq);
+    t.tick(100); expect(e.seqKey).toBe('12021:l');
+    t.tick(200); expect(e.seqKey).toBe('14788:a');
   }, 120_000);
 });

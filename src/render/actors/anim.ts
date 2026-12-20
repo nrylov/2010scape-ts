@@ -12,6 +12,8 @@ const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3, ALPHA = 5;
 
 /** leftHand / rightHand: client wt.w (op 6) / wt.t (op 7): -1 none, 65535 hide the shield / weapon, else the item id worn instead while the sequence plays */
 export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number;
+  /** op 5 (wt.i): animation priority, default 5; op 9 (wt.k) / op 10 (wt.v): movement / stand precedence (-1 = default); op 11 (wt.n): replay mode, default 2 (1 restart, 2 reset loop count, 0 ignore) */
+  priority: number; walkPrecedence: number; standPrecedence: number; replayMode: number;
   /** Per-frame sound entries (wt.r, op 13): [packed id<<8|repeat<<5|range, alternative ids...] or null; consumed by src/audio/frameSound.ts */
   sounds?: (number[] | null)[]; /** op 18 (wt.d): Vorbis (archive 14) samples instead of synthesised effects */ soundVorbis?: boolean;
   /** op 19 (wt.F): per-frame volume (255 default) */ soundVolume?: number[]; /** op 20 (wt.B/wt.A): per-frame random playback-rate range (256 default) */ soundRateMin?: number[]; soundRateMax?: number[]; }
@@ -22,7 +24,7 @@ export interface Bas { idle: number; walk: number; run: number; hpBar: number; t
 
 export function decodeSeq(id: number, data: Uint8Array): Seq {
   const r = new SceneReader(data);
-  const s: Seq = { id, frameLengths: [], frameIds: [], loopOffset: -1, maxLoops: 99, leftHand: -1, rightHand: -1 };
+  const s: Seq = { id, frameLengths: [], frameIds: [], loopOffset: -1, maxLoops: 99, leftHand: -1, rightHand: -1, priority: 5, walkPrecedence: -1, standPrecedence: -1, replayMode: 2 };
   for (;;) {
     const op = r.u8(); if (!op) break;
     if (op === 1) {
@@ -32,7 +34,10 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
       for (let i = 0; i < n; i++) s.frameIds[i] += r.u16() << 16;
     } else if (op === 2) s.loopOffset = r.u16();
     else if (op === 3) r.take(r.u8());
-    else if (op === 5 || op === 9 || op === 10 || op === 11) r.u8();
+    else if (op === 5) s.priority = r.u8();
+    else if (op === 9) s.walkPrecedence = r.u8();
+    else if (op === 10) s.standPrecedence = r.u8();
+    else if (op === 11) s.replayMode = r.u8();
     else if (op === 6) s.leftHand = r.u16();
     else if (op === 7) s.rightHand = r.u16();
     else if (op === 8) s.maxLoops = r.u8();
@@ -171,6 +176,43 @@ export function seqFrameAt(s: Seq, elapsedMs: number, looping: boolean): { frame
   let f = 0;
   while (f < n - 1 && cycles >= Math.max(s.frameLengths[f], 1)) { cycles -= Math.max(s.frameLengths[f], 1); f++; }
   return { frame: f, done, loop };
+}
+
+/**
+ * Server (action) animation timeline, ported from the client's per-cycle advance (il.java: `++vc; if (z[yb] < vc) { ++yb; vc = 1 }`,
+ * then at the end `yb -= loopOffset; if (++loops >= maxLoops || yb out of range) stop`). `loopOffset` is the number of trailing frames
+ * (n - loopOffset = restart frame; -1 or 0 = no loop), `maxLoops` the number of passes (the first pass counts). Cycles are 20 ms.
+ */
+function frameCycles(s: Seq, f: number) { return Math.max(s.frameLengths[f] ?? 0, 1); }
+function loopStart(s: Seq): number { const n = s.frameIds.length, r = n - s.loopOffset; return s.loopOffset > 0 && r >= 0 && r < n ? r : -1; }
+/** Cycles of the whole first pass, of one loop pass (0 = the sequence cannot loop) and the total before the action stops. */
+export function actionCycles(s: Seq): { first: number; loop: number; total: number } {
+  const n = s.frameIds.length; let first = 0; for (let f = 0; f < n; f++) first += frameCycles(s, f);
+  const r = loopStart(s); let loop = 0; if (r >= 0) for (let f = r; f < n; f++) loop += frameCycles(s, f);
+  return { first, loop, total: loop > 0 ? first + Math.max(0, s.maxLoops - 1) * loop : first };
+}
+/** Frame of an action sequence `elapsedMs` after it started (past the delay); `done` once the client would clear it. `loop` = completed loop passes. */
+export function actionFrameAt(s: Seq, elapsedMs: number): { frame: number; done: boolean; loop: number } {
+  const n = s.frameIds.length; if (!n) return { frame: 0, done: true, loop: 0 };
+  const c = actionCycles(s); let cycles = Math.floor(Math.max(0, elapsedMs) / 20), loops = 0, base = 0;
+  if (cycles >= c.total) return { frame: n - 1, done: true, loop: Math.max(0, Math.min(s.maxLoops, c.loop > 0 ? s.maxLoops : 1) - 1) };
+  if (cycles >= c.first) { cycles -= c.first; loops = 1 + Math.floor(cycles / c.loop); cycles %= c.loop; base = loopStart(s); }
+  let f = base;
+  while (f < n - 1 && cycles >= frameCycles(s, f)) { cycles -= frameCycles(s, f); f++; }
+  return { frame: f, done: false, loop: loops };
+}
+/**
+ * A server animation id arrives for an actor already playing the same id (client jfa.a): replay mode 1 restarts it (frame 0, loops 0,
+ * new delay), mode 2 (default) only resets the loop counter - the frame keeps advancing, mode 0 ignores it. Returns the new start
+ * time in ms, or null to keep the running one. A sequence that already stopped is simply started again by the caller.
+ */
+export function replayStart(s: Seq, start: number, now: number, delayCycles: number): number | null {
+  if (s.replayMode === 1) return now + delayCycles * 20;
+  if (s.replayMode !== 2) return null;
+  const c = actionCycles(s), cycles = Math.floor(Math.max(0, now - start) / 20);
+  if (cycles < c.first || c.loop <= 0) return null;
+  const k = 1 + Math.floor((cycles - c.first) / c.loop);
+  return start + k * c.loop * 20;
 }
 
 /** Poses a skinned model: returns new vertex arrays (RS units) after applying one frame (transform0, rev-623 integer rotation). */
