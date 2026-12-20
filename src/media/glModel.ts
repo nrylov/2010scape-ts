@@ -21,7 +21,7 @@ import { COS, SIN, type Camera } from "./raster";
 export const GL_BRIGHTNESS = 3;
 export const GL_RIG = {
     ambient: Math.fround(Math.fround(0.7 + 0.1 * GL_BRIGHTNESS) * 1.1523438), sun: 0.69921875, back: 1.2,
-    direction: [-200, -240, -200] as const,
+    direction: [-200, -240, -200] as number[],
 };
 
 export interface GlModel {
@@ -45,7 +45,10 @@ export function glModel(m: DecodedModel, ambient: number, contrast: number, mate
     return { mesh, x: m.x, y: m.y, z: m.z, height };
 }
 
-const L = (() => { const d = GL_RIG.direction, l = Math.hypot(d[0], d[1], d[2]); return [d[0] / l, d[1] / l, d[2] / l]; })();
+const L = [0, 0, 0];
+function rigLight() { const d = GL_RIG.direction, l = Math.hypot(d[0], d[1], d[2]); L[0] = d[0] / l; L[1] = d[1] / l; L[2] = d[2] / l; }
+/** Calibration hook for the audit harness (tests/interfaces-audit-heads-fit.ts): the rig can be tuned from the page. */
+if (typeof window !== "undefined") (window as unknown as { __glRig: typeof GL_RIG }).__glRig = GL_RIG;
 
 /** Software emulation of the GL draw of one widget model (depth tested, back faces culled, per-vertex fixed-function lighting). */
 export class GlRaster {
@@ -95,7 +98,7 @@ export class GlRaster {
 
     /** Draws `m`; pixels are 0xAARRGGBB (alpha 0 = untouched). */
     draw(m: GlModel, cam: Camera, textures: ReadonlyMap<number, GlTexture>) {
-        this.project(m, cam);
+        this.project(m, cam); rigLight();
         const mesh = m.mesh, nf = mesh.faces, ls = mesh.lightScale;
         // the normals turn with the model (same rotation order as the vertices); the rig's light stays in view space
         const fx = 2 * Math.PI / 2048;
@@ -155,11 +158,11 @@ export class GlRaster {
                 const w1 = ((x2 - cx) * (y0 - cy) - (x0 - cx) * (y2 - cy)) * inv;
                 const w2 = 1 - w0 - w1;
                 if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                const z = w0 * z0 + w1 * z1 + w2 * z2;
+                // GL interpolates window depth (1 / z) linearly in screen space: perspective-correct depth, not linear view z
+                const q0 = w0 / z0, q1 = w1 / z1, q2 = w2 / z2, qs = 1 / (q0 + q1 + q2);
+                const z = qs;
                 const idx = py * this.width + px;
                 if (z >= this.depth[idx]) continue;
-                // perspective-correct colour and uv
-                const q0 = w0 / z0, q1 = w1 / z1, q2 = w2 / z2, qs = 1 / (q0 + q1 + q2);
                 const a0 = q0 * qs, a1 = q1 * qs, a2 = q2 * qs;
                 let r = a0 * rgb[0] + a1 * rgb[3] + a2 * rgb[6], g = a0 * rgb[1] + a1 * rgb[4] + a2 * rgb[7], b = a0 * rgb[2] + a1 * rgb[5] + a2 * rgb[8];
                 let a = faceAlpha;
@@ -169,7 +172,9 @@ export class GlRaster {
                     r *= smp[0]; g *= smp[1]; b *= smp[2]; a *= smp[3];
                 }
                 const R = Math.round(r * 255), G = Math.round(g * 255), B = Math.round(b * 255);
-                if (a >= 1) {
+                // opaque: the bilinear weights of an alpha-255 texture sum to 0.99999..., which must not demote the pixel to the blended
+                // (no depth write) path: the skull drawn after a helmet shell then shows through it in speckles
+                if (a >= 0.998) {
                     this.depth[idx] = z;
                     this.pixels[idx] = (0xff000000 | (R << 16) | (G << 8) | B) >>> 0;
                 } else {

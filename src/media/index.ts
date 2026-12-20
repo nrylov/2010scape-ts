@@ -1,4 +1,5 @@
 /** Interface media services: item icons (36x32 sprites) and type-6 model widgets, wired to the interface painter. */
+import { extractVarbit } from "../ui/config";
 import { ActorModels } from "../render/actors/defs";
 import { Animations } from "../render/actors/anim";
 import type { SceneCache } from "../scene/region";
@@ -15,6 +16,8 @@ export interface MediaOptions {
     /** appearance block of a visible player; index < 0 is the local player */
     appearance(index: number): Uint8Array | undefined;
     localIndex(): number;
+    /** interface runtime: live varps/varbits for multi-form NPC heads */
+    runtime?: { varps: Map<number, number>; configs: { varbit(id: number): Promise<Parameters<typeof extractVarbit>[0]> } };
 }
 
 export function createMedia(o: MediaOptions) {
@@ -23,7 +26,7 @@ export function createMedia(o: MediaOptions) {
     const anims = new Animations(o.cache);
     let repaint = () => {};
     const icons = new ItemIcons(defs, o.assets, () => repaint());
-    const models = new WidgetModels({ defs, actors, anims, heads: new PlayerHeads(defs, actors, o.cache), appearance: o.appearance, localIndex: o.localIndex }, () => repaint());
+    const models = new WidgetModels({ defs, actors, anims, heads: new PlayerHeads(defs, actors, o.cache), appearance: o.appearance, localIndex: o.localIndex, vars: o.runtime && { varp: id => o.runtime!.varps.get(id) ?? 0, varbit: async id => { const d = await o.runtime!.configs.varbit(id); return extractVarbit(d, o.runtime!.varps.get(d.varp) ?? 0); } } }, () => repaint());
     const items: ItemIconRenderer & { bind(cb: () => void): void } = {
         renderToCanvas: (id, count, opt) => icons.icon(id, count, opt.quantityMode, opt.outline ?? 0, opt.shadow ?? 0),
         bind(cb) { repaint = cb; },

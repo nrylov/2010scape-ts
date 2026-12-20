@@ -39,7 +39,7 @@ export class PlayerHeads {
         if (p.npcId !== undefined) {
             const n = await this.defs.npcHead(p.npcId);
             const parts: DecodedModel[] = [];
-            for (const id of n?.headModels ?? []) { const m = id >= 0 ? await this.defs.model(id) : null; if (m) parts.push(adjustModel(m, n!)); }
+            for (const id of n?.headModels ?? []) { const m = id >= 0 ? await this.defs.model(id) : null; if (m) parts.push(adjustModel(m, { recolorFrom: n!.recolorFrom, recolorTo: n!.recolorTo, retextureFrom: n!.retextureFrom, retextureTo: n!.retextureTo })); }
             return parts.length ? mergeParts(parts) : null;
         }
         const parts: DecodedModel[] = [];

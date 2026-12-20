@@ -44,16 +44,41 @@ Before/after against the recaptured reference, mask from the reference only (`lo
 | equipment-stats | 7.68 | 4.25 | 0.095 | 0.033 |
 | hairdresser / item-info / player-spy | 17.8 / 14.5 / 10.1 | 17.6 / 14.6 / 10.1 | | (layout/text, not models) |
 
-Still open: equipment-stats extra empty slot backgrounds and missing weight text (not model related); NPC chat heads use the same rig but were not
-compared with a reference chat head; orthographic (flag 2) widget models are still not drawn. The table below predates this change.
-
-- **Dynamic children painted inside every sibling (painter.ts):** cc_create children carry their parent's id plus a child index, but the painter also found them through the parent index, so each of them was painted again inside every sibling at that sibling's offset. This is the root cause of the duplicated frame pieces / second close button on windowed interfaces, of **chat setup (982) overflowing to the right** (extra tab strip and swatch column; now identical to the reference) and of the world-map interface being drawn 8 times per frame.
-- **World map (755 content types 1400 / 1401), `src/worldmap/`:** implemented from the decompiled `rj`/`or`/`ag`/`sr`/`cw` classes: area list ("details"), per-area tile data ("area"), static elements, map-element config (group 36), 10x10 box-blurred underlay floor, overlay colours (secondary colour, else plain colour for invalid textures, else texture average), tile shapes through the `qc.a` masks, wall/door lines, map-scene sprites, upper layers, icons, labels in the aliased Helvetica-bold map font, polygon areas, flash markers, loading bar, 50 Hz zoom easing and centre easing, drag pan (press/drag sampled per 20 ms cycle like the client), overview (1401), WorldMapClick packet (57) and the script commands 5200-5237 (`ClientCommands.worldMap`). The software HSL->HSV palette (`ii.d` + `ev.a`) reproduces the reference floor colours to within 1-2/255 for the same random tint. Not implemented: element hover menus / click actions, the map search list data (scripts 5236), 5212/5213 (selected element) answers.
+## Chat heads, orthographic models, equipment stats (2026-12-20)
+**Chat heads** (type-6 widgets, model types 2/3; interfaces 241-244 / 64-65). Harness: `tests/interfaces-audit-heads.ts <ref|ours>` spawns an NPC
+(`npc <id>`) on a fresh plane-3 tile, talks to it and captures every dialogue page (NPC head, option menu, player head, NPC reply; `WEAR=x,y`
+equips an item first); `tests/interfaces-audit-heads-diff.py` (REF | OURS sheets, masked diff), `-ratio.py` (mean colour ratio ref/ours, skin vs
+other), `-fit.ts/.py` (rig calibration through `window.__glRig`). Crops REF | before | after: `local/heads/final-ref-before-after.png`.
+Causes found, all in `src/media`:
+1. **`mergeParts` dropped every texture field** (material ids, texCoords, texP/M/N, faceUv, faceSkins). Multi-part heads (every NPC head, every
+   player head) therefore drew all textured faces flat in the face colour: Wise Old Man's beard white with no strands, Doric's helmet and beard,
+   Cook's hat, Hans' hair, the iron full helm. Now merged like the client's `kk(kk[], int)` (regression test `tests/media-merge.test.ts`).
+2. **Opaque textured pixels were demoted to the blended path**: the bilinear weights of an alpha-255 texel sum to 0.99999, so `a >= 1` failed, no
+   depth was written and whatever was drawn later (a skull under a helmet shell) showed through in orange speckles. Fixed for every type-6 model.
+3. Head lighting is `r.a(kk, flags, light, 64, 768)` (rb.a / jaa head variant); the head path used the body contrast 850. NPC heads also ignore the
+   body resize (opcodes 97/98) and use the current form of a multi-form NPC (`ActorModels.resolveNpcId` with the live varps/varbits through
+   `createMedia({ runtime })`; implemented from rb.a, NOT exercised: the two multi-form NPCs tried (Doric 697, 'null'-named bases) did not open a
+   dialogue in either client).
+4. GL depth is interpolated as 1/z in screen space (perspective-correct), not linear view z.
+Head-only numbers (mean abs RGB over our head pixels, 100x130 crop; the translucent chat box shows the scene in the reference, ours is opaque, so
+only model pixels are compared): Hans NPC page 5.9 (before: not drawn textured, 77), Cook 10.8 (95 before: click missed), Wise Old Man 21.6 -> 11.4
+(player page 17.3 -> 10.3), Doric 12.7 -> 6.4, Ug 14.4 -> 8.7, Fenkenstrain 5.4 -> 6.0, player head Hans page 2 4.9, Cook page 2 6.7, iron full helm
+player head 4.4 (speckled before). Mean colour ratio ref/ours over 7 NPCs: skin 0.965, hair/metal/cloth 1.01 (ours skin about 3% brighter).
+Not verified: female player head (no console path to change the appearance), mouth animation phase (random per capture), Gypsy Aris (alpha hair,
+capture missed in the final run; before/after 6.1 earlier). The multi-form head path is untested (no dialogue-capable multi-form NPC found).
+**Orthographic widget models (flag 2)**: `src/media/widgetModels.ts` keeps not drawing them. Scan of all 6996 type-6 widget definitions in cache
+623: none sets the flag (n.java reads it only from the definition, CS2 has no op for it; op 1111 sets the unrelated flag 4). Nothing to compare;
+the original path (ei.java: `pu.l.oa/ZA/AA/U` camera rotations + translation, no projection-centre shift) is unused data.
+**Equipment stats (667)**: the extra empty slot sprites and the missing weight text came from the painter bug fixed in f51a6e2 (cc children
+painted inside every sibling hid/duplicated script 787's dynamic slots); re-audited with that build: 3.01/0.031 -> 1.51/0.015 (mean/bad).
+Other model cases re-run after the glModel changes (letter-scroll 1.65, skill-details-741 1.05, spirit-tree 1.10, charter-map 3.84, book 2.13,
+tanner 2.91, quest-complete 2.96, guide-00 2.02, fairy-ring 1.57, glider-map 2.67, message-scroll 1.80): unchanged or better than the table below.
+Still open: chat box transparency (reference shows the scene through the dialogue panel).
 
 ## Open defects (largest first)
 1. FIXED (see above): parchment scroll models darker / bumpier than the reference.
 2. ~~World map (755)~~ done, see above. Open: raw `iface 755` (console) loads the surface in ours while the reference stays on "Loading..." (-1%) until the real globe flow runs; hover menus on map elements.
-3. Equipment stats (667): doll FIXED (content type 328); extra empty slot backgrounds remain.
+3. Equipment stats (667): FIXED (doll: content type 328; slot sprites/weight: painter fix f51a6e2).
 4. ~~Chat setup (982)~~ fixed (painter duplicate children).
 5. Chat input idle text: ours shows "Press Enter to Chat..." (intentional, chatGate plugin), reference shows "<name>:".
 6. Still not covered: scrolling interactions, real NPC dialogues driven by an actual conversation, trade/duel with a partner, make-X with real recipes, Magic spell hover. All `iface N` cases are the raw cache layout without the server's content (identical packets to both clients).
@@ -150,7 +175,7 @@ Pan displacement measured by cross-correlation: reference (-181,-91) px, ours (-
 | tab-00-combat |  | 3.27 | 0.0048 | FIXED: Combat Lvl read constant 3 (op 3326) -> own appearance level |
 | tab-02-quests |  | 3.25 | 0.0045 |  |
 | tab-05-equipment |  | 3.09 | 0.005 |  |
-| equipment-stats | misc | 3.01 | 0.0314 | doll model 6675 renders as a pink armoured figure in ours, bald player in the reference; extra empty slot sprites at the right in ours (open) |
+| equipment-stats | misc | 1.51 | 0.0150 | fixed (doll content type 328; slots/weight after painter fix f51a6e2) |
 | soul-wars-rewards | misc | 2.99 | 0.0243 |  |
 | stake-victory | misc | 2.91 | 0.0316 |  |
 | graphics-options-742 | misc | 2.87 | 0.0126 |  |

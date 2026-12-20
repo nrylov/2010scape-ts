@@ -167,24 +167,37 @@ export function adjustModel(m: DecodedModel, o: { recolorFrom?: number[]; recolo
     return { ...m, x, y, z, colors: colours, ...(textures ? { textures } : {}) };
 }
 
-/** Concatenates models (vertex/face index offsets); used for NPC head parts and player parts. */
+/**
+ * Concatenates models (vertex/face index offsets); used for NPC/player head parts and player parts. Keeps the per-face material ids, texture
+ * mappings and projected uvs of every part (the client's kk(kk[], int) merge keeps them: heads of multi-part NPCs, e.g. the Wise Old Man's
+ * beard, are textured in the original; dropping them drew every textured head face with its flat colour).
+ */
 export function mergeParts(parts: DecodedModel[]): DecodedModel {
     const vc = parts.reduce((n, p) => n + p.x.length, 0), fc = parts.reduce((n, p) => n + p.a.length, 0);
     const x = new Int32Array(vc), y = new Int32Array(vc), z = new Int32Array(vc);
     const a = new Int32Array(fc), b = new Int32Array(fc), c = new Int32Array(fc);
     const colors = new Uint16Array(fc), alphas = new Int8Array(fc), renderTypes = new Int8Array(fc);
-    const vertexSkins = new Uint8Array(vc).fill(255);
+    const textures = new Int16Array(fc).fill(-1), texCoords = new Int8Array(fc).fill(-1);
+    const vertexSkins = new Uint8Array(vc).fill(255), faceSkins = new Uint8Array(fc).fill(255);
+    const texP: number[] = [], texM: number[] = [], texN: number[] = [];
+    let faceUv: Float32Array | undefined;
     let v = 0, f = 0;
     for (const p of parts) {
+        const texAt = texP.length;
         x.set(p.x, v); y.set(p.y, v); z.set(p.z, v);
         if (p.vertexSkins) for (let i = 0; i < p.x.length; i++) vertexSkins[v + i] = p.vertexSkins[i] & 255;
+        if (p.faceSkins) for (let i = 0; i < p.a.length; i++) faceSkins[f + i] = p.faceSkins[i] & 255;
         for (let i = 0; i < p.a.length; i++) {
             a[f + i] = p.a[i] + v; b[f + i] = p.b[i] + v; c[f + i] = p.c[i] + v;
             colors[f + i] = p.colors[i]; if (p.alphas) alphas[f + i] = p.alphas[i]; if (p.renderTypes) renderTypes[f + i] = p.renderTypes[i];
+            if (p.textures) textures[f + i] = p.textures[i];
+            if (p.texCoords && p.texCoords[i] >= 0) texCoords[f + i] = texAt + p.texCoords[i];
         }
+        if (p.faceUv) { faceUv ??= new Float32Array(fc * 6).fill(NaN); faceUv.set(p.faceUv, f * 6); }
+        if (p.texP) for (let i = 0; i < p.texP.length; i++) { texP.push(p.texP[i] + v); texM.push(p.texM![i] + v); texN.push(p.texN![i] + v); }
         v += p.x.length; f += p.a.length;
     }
-    return { x, y, z, a, b, c, colors, alphas, renderTypes, vertexSkins };
+    return { x, y, z, a, b, c, colors, alphas, renderTypes, vertexSkins, faceSkins, textures, texCoords, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 export interface NpcHeadDefinition { name: string; models: number[]; headModels: number[]; recolorFrom: number[]; recolorTo: number[]; retextureFrom: number[]; retextureTo: number[]; resizeX: number; resizeY: number; resizeZ: number; standSeq: number }

@@ -21,6 +21,8 @@ export interface WidgetMediaServices {
     /** appearance block of the local player (index < 0) or a visible player */
     appearance(index: number): Uint8Array | undefined;
     localIndex(): number;
+    /** live variables for multi-form NPC heads */
+    vars?: { varbit(id: number): Promise<number> | number; varp(id: number): number };
 }
 
 interface Prepared { gl: GlModel; model: DecodedModel; labels: number[][]; textures: Map<number, GlTexture> }
@@ -149,12 +151,20 @@ export class WidgetModels implements WidgetModelRenderer {
             const raw = def.modelId >= 0 ? await s.defs.model(def.modelId) : null;
             if (raw) { model = adjustModel(raw, def); ambient = 64 + def.ambient; contrast = 768 + def.contrast; }
         } else if (kind === "nh") {
-            const def = await s.defs.npcHead(Number(arg));
+            // client rb.a(cf, r, ...): a multi-form NPC shows the head of its current form; heads ignore the body resize (97/98) and are
+            // built with ambient 64 / contrast 768 (rb.a: r2.a(kk, flags, rb.r, 64, 768)), not the definition's body lighting
+            let id = Number(arg);
+            const vars = s.vars;
+            if (vars) { const r = await s.actors.resolveNpcId(id, vars); id = r.id; }
+            const def = id >= 0 ? await s.actors.npcType(id) : null;
             if (def && def.headModels.length) {
                 const parts: DecodedModel[] = [];
-                for (const id of def.headModels) { const m = id >= 0 ? await s.defs.model(id) : null; if (m) parts.push(adjustModel(m, def)); }
+                for (const hid of def.headModels) {
+                    const m = hid >= 0 && hid !== 0xffff ? await s.defs.model(hid) : null;
+                    if (m) parts.push(adjustModel(m, { recolorFrom: def.recolors.map(p => p[0]), recolorTo: def.recolors.map(p => p[1]), retextureFrom: def.retextures.map(p => p[0]), retextureTo: def.retextures.map(p => p[1]) }));
+                }
                 if (parts.length) model = mergeParts(parts);
-                ambient = 64; contrast = 850;
+                ambient = 64; contrast = 768;
             }
         } else if (kind === "nb") {
             model = (await s.actors.npc(Number(arg))).mesh;
@@ -162,7 +172,7 @@ export class WidgetModels implements WidgetModelRenderer {
         } else if (kind === "ph" || kind === "pb") {
             const a = s.appearance(kind === "ph" || w.model < 0 || w.model === s.localIndex() ? -1 : w.model);
             if (a) model = kind === "ph" ? await s.heads.head(a) : (await s.actors.player(a)).mesh;
-            ambient = 64; contrast = 850;
+            if (kind === "ph") { ambient = 64; contrast = 768; } else { ambient = 64; contrast = 850; } // jaa head variant: r2.a(kk, flags, uaa.d, 64, 768)
         }
         if (!model || !model.a.length) return null;
         await slice();
