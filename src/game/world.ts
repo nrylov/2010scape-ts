@@ -2,6 +2,7 @@
  * Adapted from 2010scape revision-623 client protocol code.
  * Copyright (C) 2026 Nikolai Rylov. AGPL-3.0-only; derived work.
  */
+import { faceDirection14To2048 } from './facing';
 import { BitReader } from './bits.ts';
 import { Reader } from './shared/binary.ts';
 import { applyMisc, newMiscState, type MiscState } from './handlers/apply.ts';
@@ -10,7 +11,7 @@ import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
 export interface ActorAnimation { id: number; delay: number; version: number; }
-export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
+export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; /** counts face-direction masks received (the mask is one-shot even when the value repeats) */ faceDirectionV?: number; faceEntity?: number | null; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
 export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
@@ -57,6 +58,7 @@ export class ClientWorld {
   appearance?: Uint8Array;
   playerAnimation?: ActorAnimation;
   faceDirection: number | null = null;
+  faceDirectionV = 0;
   faceEntity: number | null = null;
   movementDirection: number | null = null;
   /** Latest animation masks for remote player indices. Version changes even when the id repeats. */
@@ -485,9 +487,10 @@ export class ClientWorld {
     }
     if (mask & 0x1) r.u8();
     if (mask & 0x10) {
-      const direction = r.le16();
-      if (i === this.index) this.faceDirection = direction;
-      else { const p = this.players.get(i); if (p) p.faceDirection = direction; }
+      // Client rda.md: 14-bit heading (16384 = full turn), the same unit as 0x3fff & atan2 * 2607.59; actors here use 2048.
+      const direction = faceDirection14To2048(r.le16());
+      if (i === this.index) { this.faceDirection = direction; this.faceDirectionV++; }
+      else { const p = this.players.get(i); if (p) { p.faceDirection = direction; p.faceDirectionV = (p.faceDirectionV ?? 0) + 1; } }
     }
     if (mask & 0x2000) r.take(9);
     if (mask & 0x4) {
