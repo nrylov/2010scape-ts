@@ -8,15 +8,15 @@ import { tileShapeTriangles, type SceneData } from './region.ts';
 
 const WALL = 0xeeeeee, DOOR = 0xee0000;
 
-export async function renderMinimap(data: SceneData, centerX: number, centerY: number, sizePx: number, pxPerTile = 4, plane = 0): Promise<HTMLCanvasElement> {
+export async function renderMinimap(data: SceneData, centerX: number, centerY: number, sizePx: number, pxPerTile = 4, plane = 0, base?: HTMLCanvasElement): Promise<HTMLCanvasElement> {
   const [underlays, overlays] = await data.floors();
-  const tiles = Math.ceil(sizePx / pxPerTile) + 1, half = Math.floor(tiles / 2);
+  const tiles = base ? Math.floor(sizePx / pxPerTile) : Math.ceil(sizePx / pxPerTile) + 1, half = Math.floor(tiles / 2);
   const x0 = Math.floor(centerX) - half, y0 = Math.floor(centerY) - half;
   const pal = hslPalette(0.95);
   const canvas = document.createElement('canvas'); canvas.width = sizePx; canvas.height = sizePx;
   const g = canvas.getContext('2d')!;
   const img = g.createImageData(sizePx, sizePx), px = new Uint32Array(img.data.buffer);
-  px.fill(0xff000000);
+  if (base) { g.drawImage(base, 0, 0); img.data.set(g.getImageData(0, 0, sizePx, sizePx).data); } else px.fill(0xff000000);
   const rgbOf = (hsl: number) => (hsl < 0 ? 0 : pal[hsl & 0xffff]);
   const abgr = (rgb: number) => 0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255);
   // blended underlay colours over the window (+5 radius), classic 10-wide window
@@ -30,9 +30,9 @@ export async function renderMinimap(data: SceneData, centerX: number, centerY: n
     for (let a = i - 4; a <= i + 5; a++) for (let b = j - 4; b <= j + 5; b++) { if (a < 0 || b < 0 || a >= W || b >= W) continue; const u = uid[a * W + b]; if (!u) continue; const d = underlays.get(u - 1); if (!d) continue; h += d.hue; s += d.saturation; l += d.lightness; m += d.hueMultiplier; n++; }
     return n ? packHsl(((h * 256) / m) | 0, (s / n) | 0, (l / n) | 0) : -1;
   };
-  const originPx = (sizePx - tiles * pxPerTile) >> 1; // centre the tile grid
+  const originPx = base ? 0 : (sizePx - tiles * pxPerTile) >> 1; // centre the tile grid
   const cx = (tx: number) => originPx + (tx - x0) * pxPerTile, cy = (ty: number) => originPx + (tiles - 1 - (ty - y0)) * pxPerTile; // y flipped: north up
-  for (let tx = x0; tx < x0 + tiles; tx++) for (let ty = y0; ty < y0 + tiles; ty++) {
+  if (!base) for (let tx = x0; tx < x0 + tiles; tx++) for (let ty = y0; ty < y0 + tiles; ty++) {
     const t = data.tileInfo(plane, tx, ty);
     const ub = t.underlay ? blended(tx, ty) : -1;
     const underRgb = ub === -1 ? 0 : rgbOf(adjustUnderlayLight(ub, 96));
@@ -77,3 +77,18 @@ function inside(x: number, y: number, p: [number, number][]): boolean {
   return u >= 0 && v >= 0 && u + v <= 1;
 }
 import { rgbToHsl as rgbToHslLocal } from './color.ts';
+
+/** Map-function icons of one square on `plane` (loc placements whose type, or first transform with one, has a map function): tile-centre coordinates + sprite group. */
+export async function squareMapIcons(data: SceneData, sx: number, sy: number, plane: number): Promise<{ x: number; y: number; spriteId: number }[]> {
+  const sprites = await data.mapFunctions(), out: { x: number; y: number; spriteId: number }[] = [];
+  for (const p of await data.placements(sx, sy)) {
+    if (p.plane !== plane) continue;
+    const lt = await data.resolveLoc(p.id); if (!lt) continue;
+    let mf = lt.mapFunction;
+    if (mf < 0 && lt.transforms) for (const t of lt.transforms) if (t >= 0) { const o = await data.locType(t); if (o && o.mapFunction >= 0) { mf = o.mapFunction; break; } }
+    const sprite = mf >= 0 ? sprites.get(mf) : undefined; if (sprite === undefined) continue;
+    const swap = p.rotation & 1, w = swap ? lt.sizeY : lt.sizeX, h = swap ? lt.sizeX : lt.sizeY;
+    out.push({ x: p.x + w / 2, y: p.y + h / 2, spriteId: sprite });
+  }
+  return out;
+}

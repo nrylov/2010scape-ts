@@ -220,6 +220,13 @@ export class GameView {
     if (!same) { l.length = 0; for (const t of m.values()) l.push(t); this.minimapListSize = m.size; }
     return l;
   }
+  private minimapIcons = new Map<number, { x: number; y: number; spriteId: number }[]>();
+  private minimapIconAll: { x: number; y: number; spriteId: number }[] = [];
+  private minimapIconVersion = -1; private minimapIconRev = 0;
+  private minimapIconList() {
+    if (this.minimapIconVersion !== this.minimapIconRev) { this.minimapIconVersion = this.minimapIconRev; this.minimapIconAll = [...this.minimapIcons.values()].flat(); }
+    return this.minimapIconAll;
+  }
   private minimapSnapshot(): MinimapSnapshot | undefined {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
@@ -230,7 +237,7 @@ export class GameView {
     for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
     for (const p of w.players.values()) if (p.index !== w.index) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
     const me = at('self', w.x, w.y);
-    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: [], dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
+    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: this.minimapIconList(), dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
   }
 
   /** Server face-entity value -> actor id: 32768 + n is player index n, other values are NPC indices; null/0xffff = none. */
@@ -276,7 +283,7 @@ export class GameView {
     (window as any).__stream = stream;
     stream.onSquare = (sx, sy, what) => {
       if (what === 'loaded') { void this.buildMinimapSquare(sx, sy); void this.picker?.prepareSquare(sx, sy).catch(() => {}); }
-      else this.minimapTiles.delete((sx << 8) | sy);
+      else { this.minimapTiles.delete((sx << 8) | sy); this.minimapIcons.delete((sx << 8) | sy); this.minimapIconRev++; }
     };
     world.onObject = o => stream.objectChanged(o);
     world.onZoneClear = (x, y, plane) => stream.zoneCleared(x, y, plane);
@@ -291,7 +298,7 @@ export class GameView {
   private async buildMinimapSquare(sx: number, sy: number) {
     const scene = this.scene, key = (sx << 8) | sy; if (!scene || this.minimapTiles.has(key) || this.minimapBusy.has(key)) return;
     this.minimapBusy.add(key);
-    try { const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4); if (scene.hasSquare(sx, sy)) this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); }
+    try { const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4); if (scene.hasSquare(sx, sy)) { this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); this.minimapIcons.set(key, await scene.mapIcons(sx, sy)); this.minimapIconRev++; } }
     catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
     this.minimapBusy.delete(key);
   }
@@ -299,7 +306,7 @@ export class GameView {
   private async ensureRegion() {
     const w = this.session.world;
     if (!this.scene || !this.stream) return;
-    if (w.plane !== this.minimapPlane) { this.minimapPlane = w.plane; this.minimapTiles.clear(); this.scene.setPlane(w.plane); for (const sq of this.scene.loadedSquares()) void this.buildMinimapSquare(sq >> 8, sq & 255); }
+    if (w.plane !== this.minimapPlane) { this.minimapPlane = w.plane; this.minimapTiles.clear(); this.minimapIcons.clear(); this.minimapIconRev++; this.scene.setPlane(w.plane); for (const sq of this.scene.loadedSquares()) void this.buildMinimapSquare(sq >> 8, sq & 255); }
     this.stream.sync();
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */

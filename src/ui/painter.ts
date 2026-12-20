@@ -356,7 +356,7 @@ export class Painter {
             c.save();
             c.translate(cx, cy);
             c.rotate(-snap.yaw * YAW_TO_RAD);
-            c.imageSmoothingEnabled = false;
+            c.imageSmoothingEnabled = true; // the original samples its minimap texture bilinearly
             for (const t of snap.tiles) {
                 const img = t.canvas ?? this.image(t.url);
                 if (img) c.drawImage(img, (t.baseX - snap.worldX) * Z, (snap.worldY - t.baseY - t.size) * Z, t.size * Z, t.size * Z);

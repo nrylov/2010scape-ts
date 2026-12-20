@@ -227,6 +227,11 @@ export class SceneData {
     this.overlays ??= (async () => { const m = new Map<number, Overlay>(); for (const [id, b] of await this.cache.files(2, 4)) m.set(id, decodeOverlay(b)); return m; })();
     return Promise.all([this.underlays, this.overlays]);
   }
+  private mapFns?: Promise<Map<number, number>>;
+  /** Map-function id -> sprite group (config group 36, opcode 1 = first-listed sprite; 623 vc.r), for minimap icons. */
+  mapFunctions(): Promise<Map<number, number>> {
+    return this.mapFns ??= (async () => { const m = new Map<number, number>(); for (const [id, b] of await this.cache.files(2, 36)) if (b.length >= 3 && b[0] === 1) m.set(id, (b[1] << 8) | b[2]); return m; })();
+  }
   locType(id: number): Promise<LocType | undefined> {
     let p = this.locTypes.get(id);
     if (!p) {

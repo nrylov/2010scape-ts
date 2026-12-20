@@ -21,7 +21,7 @@ import { TextureAtlas } from './textures.ts';
 import { WaterResources } from './waterGpu.ts';
 import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
-import { renderMinimap } from '../scene/minimap.ts';
+import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
 
@@ -50,6 +50,7 @@ export const batchKey = (level: number, sx: number, sy: number) => (level << 16)
 export type { CameraState, SceneCache };
 export { QUALITY as QUALITY_PRESETS };
 
+const TD_AMBIENT = 1.9, TD_SUN = 0.5;
 interface VisList { b: Batch[]; c: MeshCell[]; n: number }
 export class SceneRenderer {
   readonly gl: WebGL2RenderingContext;
@@ -256,7 +257,8 @@ export class SceneRenderer {
    * Top-down north-up minimap of the loaded squares centred on a world tile, `sizePx` square, `pxPerTile` pixels per tile
    * (the original fixed minimap uses 4). Async because wall locs are resolved from the cache. Draw it rotated by the camera yaw.
    */
-  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane); }
+  mapIcons(sx: number, sy: number) { return squareMapIcons(this.data, sx, sy, this.plane); }
+  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane, base); }
   setQuality(q: Quality) { this.quality = q; if (this.lastSize) this.resize(...this.lastSize); }
   get environment(): RegionEnvironment { return this.env; }
 
@@ -529,6 +531,73 @@ export class SceneRenderer {
     const cpu = performance.now() - t0;
     this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches, hiddenRoofTiles: this.roofHidden?.size ?? 0 };
   }
+
+  /**
+   * Original 623 minimap source: the loaded scene of one map square rendered top-down (orthographic, north up) with the
+   * client's own lighting/materials into a `size`-px texture (4 px per tile; ea.java/eu.java render the level meshes into a
+   * 512x512 texture). Only the player's plane is drawn, so roofs of upper levels are absent. Synchronous; call between frames.
+   */
+  renderTopDown(sx: number, sy: number, pxPerTile = 4, plane = this.plane): HTMLCanvasElement | undefined {
+    const gl = this.gl, q = QUALITY[this.quality], size = 64 * pxPerTile;
+    const list = [...this.batches.values()].filter(b => b.level === plane && b.mesh.sx === sx && b.mesh.sy === sy);
+    if (!list.length) return undefined;
+    this.td ??= (() => { const fbo = gl.createFramebuffer()!, tex = gl.createRenderbuffer()!, depth = gl.createRenderbuffer()!; return { fbo, tex, depth, size: 0 }; })();
+    const td = this.td;
+    if (td.size !== size) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, td.tex); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, size, size);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, td.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, size, size);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, td.fbo);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, td.tex);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, td.depth);
+      td.size = size;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, td.fbo); gl.viewport(0, 0, size, size);
+    const env = this.env, fog = env.fogColor;
+    gl.clearColor(((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255, 0); gl.clearDepth(1);
+    gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW); gl.disable(gl.BLEND);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    // ortho: x east, GL z = -north (north up on screen), depth by height
+    const half = 32 * 128, cx = (sx * 64 + 32) * 128, cz = -(sy * 64 + 32) * 128, H = 16384, m = this.tdMatrix;
+    m.fill(0); m[0] = 1 / half; m[6] = -1 / H; m[9] = -1 / half; m[12] = -cx / half; m[13] = cz / half; m[15] = 1;
+    gl.useProgram(this.program);
+    const u = this.uniforms;
+    gl.uniformMatrix4fv(u.u_viewProj, false, m);
+    gl.uniform3f(u.u_eye, cx, 8000, cz); gl.uniform3f(u.u_forward, 0, -1, 0);
+    gl.uniform1i(u.u_mode, 1);
+    const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl);
+    gl.uniform3f(u.u_sunColor, 1, 1, 1);
+    gl.uniform1f(u.u_ambient, TD_AMBIENT); gl.uniform1f(u.u_sun, TD_SUN); gl.uniform1f(u.u_back, 0);
+    gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1);
+    gl.uniform1f(u.u_shadowSize, 0); gl.uniform1i(u.u_shadow, 2); gl.uniform1f(u.u_time, 0); gl.uniform1f(u.u_yaw, 0);
+    const useTex = this.textures.ready;
+    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 0); gl.uniform1i(u.u_waterFx, 0);
+    if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.mapTexture); gl.uniform1i(u.u_layerMap, 3); }
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.empty); gl.activeTexture(gl.TEXTURE0);
+    for (const pass of [0, 1]) {
+      gl.uniform1i(u.u_pass, pass);
+      if (pass) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+      for (const b of list) {
+        gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
+        for (const c of b.cells) if (c.alpha === !!pass) gl.drawArrays(gl.TRIANGLES, c.first, c.count);
+      }
+    }
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    const px = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const out = document.createElement('canvas'); out.width = size; out.height = size;
+    const g = out.getContext('2d')!, img = g.createImageData(size, size);
+    for (let y = 0; y < size; y++) img.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+    g.putImageData(img, 0, 0);
+    return out;
+  }
+  private td?: { fbo: WebGLFramebuffer; tex: WebGLRenderbuffer; depth: WebGLRenderbuffer; size: number };
+  private tdMatrix = new Float32Array(16);
 
   /** Blocks until the GPU finished the last frame and returns the elapsed wall time; for benchmarks only. */
   measureFrame(): number { const t = performance.now(); this.render(t); this.gl.finish(); this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null); this.gl.readPixels(0, 0, 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, this.sync); const ms = performance.now() - t; this.stats.frameMs = ms; return ms; }

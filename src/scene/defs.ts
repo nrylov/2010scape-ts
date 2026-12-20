@@ -146,6 +146,8 @@ export interface LocType {
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
   /** fga.Gb: casts a ground shadow in the GL scenery-shadow pass (default true, opcode 88 clears it; see ufa/rca constructors). */
   castsShadow: boolean;
+  /** fga.fb (opcode 107): map-function id drawn as an icon on the minimap, -1 = none. */
+  mapFunction: number;
 }
 
 /** Revision-623 loc decoder (`fga`): the opcode table of tsps `LocType.decodeOpcode623`. */
@@ -153,7 +155,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true, mapFunction: -1 };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -207,7 +209,8 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 95) { t.contourType = 5; r.i16(); }
     else if (op === 99 || op === 100) r.take(3);
     else if (op === 101 || op === 104) r.u8();
-    else if (op === 102 || op === 107) r.u16();
+    else if (op === 107) { t.mapFunction = r.u16(); if (t.mapFunction === 65535) t.mapFunction = -1; }
+    else if (op === 102) r.u16();
     else if (op === 106) r.take(r.u8() * 3);
     else if (op === 160) r.take(r.u8() * 2);
     else if (op === 162) { t.contourType = 3; r.take(4); }
