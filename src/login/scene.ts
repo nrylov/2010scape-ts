@@ -17,7 +17,10 @@ export class LoginScene {
     Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', zIndex: '0' });
     stage.insertBefore(this.canvas, stage.firstChild);
     // No server packet carries map keys before login, so the relay config supplies the title squares' keys.
-    this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys });
+    // The key file has no entry for some title squares (incl. the centre 37_69): those landscapes are unencrypted, i.e. zero key.
+    const allKeys = new Map(keys);
+    for (let sx = TITLE_SQUARE[0] - 1; sx <= TITLE_SQUARE[0] + 1; sx++) for (let sy = TITLE_SQUARE[1] - 1; sy <= TITLE_SQUARE[1] + 1; sy++) if (!allKeys.has((sx << 8) | sy)) allKeys.set((sx << 8) | sy, [0, 0, 0, 0]);
+    this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys: allKeys });
     // Camera units: 512 per tile and heights up-negative (client units); renderer: 128 per tile, y up.
     camera.groundHeight = (x, z) => -this.renderer.heightAt(x / 512, z / 512) * 4;
     this.renderer.onFrame = () => this.applyCamera();

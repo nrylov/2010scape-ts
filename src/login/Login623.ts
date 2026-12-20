@@ -11,6 +11,7 @@ import type { ScriptCache } from "../ui/script";
 import { rs623Bus } from "../ui/bus";
 import { Reader } from "../ui/binary";
 import { CutsceneCamera } from "./cutsceneCamera";
+import type { WidgetInstance } from "../ui/state";
 import { LoginCommands } from "./loginCommands";
 import { GameStateId, LoginSession, ResponseCode, type LobbyDetails, type LoginHostEvent } from "./session";
 import { VK_TO_RS } from "./keyTable";
@@ -115,7 +116,15 @@ export class Login623 {
         let cycles = Math.min(5, Math.floor((now - this.lastCycleAt) / 20));
         this.lastCycleAt += cycles * 20 || 0;
         if (now - this.lastCycleAt > 200) this.lastCycleAt = now;
-        while (cycles-- > 0) this.camera.cycle();
+        while (cycles-- > 0) { this.camera.cycle(); if (this.camera.takeSplineFinished()) this.fireCamFinished(); }
+    }
+
+    /** Client `pw.p`: the camera spline reached its end, so every widget with an onCamFinished listener (1426) runs it
+     *  (the title script uses it to start the next camera scene, which is what keeps the title scene cycling). */
+    private fireCamFinished() {
+        const walk = (w: WidgetInstance, out: WidgetInstance[]) => { out.push(w); for (const c of w.children) if (c) walk(c, out); return out; };
+        const rt = this.ui.runtime;
+        for (const root of rt.state.all()) for (const w of walk(root, [])) if (w.alive && w.listeners.get(1426)) void rt.event(w, 1426).catch(() => {});
     }
 
     private keyDown(e: KeyboardEvent) {
