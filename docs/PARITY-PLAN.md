@@ -303,3 +303,16 @@ Fourth slot if available: W06-prep CS2 opcode table (haiku, S, read-only): `docs
 opcode literal in `src/ui/*.ts` and `src/login/loginCommands.ts` with file:line and STUB flag.
 
 As soon as W00 and M0 land: launch WM-M1, W03, W06 and one of W01/W07.
+
+## 8. Status log (2026-12-19, coordinator)
+
+Done and committed (details in each worker's doc/commit): WM menus (M0-M7 except entry cursors, R71 param check, R12 drag-right-click),
+W01 motion/animation/facing, W02 camera, W04 item icons (pixel-exact vs reference) + chat heads/model widgets (approximate),
+W05 interaction/dialogue (client bug fixed; inventory-drag and NPC retaliation timing are SERVER issues), W06 CS2 (573/573 opcodes
+handled, 109 seam-only), W07 scene (planes, roofs, streaming, dynamic regions, live loc updates), W08 overhead chat + hit splats +
+health bars + click cross + minimap flag (head icons, force-chat chat line missing), W09 effects (no particles for Lumbridge), W10
+fidelity pass 1+2 (lighting, shadows, blend, water, particles, atlas paging), W11 lobby/session/reconnect, W12 audio (not judged by
+ear; no animation/ambient sounds), W13 social, W14 layout/settings, W16 plugin API, shared NPC decoder.
+Open: W03 GPU 2D painter (deferred: Canvas2D UI measured at ~0.45 ms/frame), W15 packet remainder, W17 mobile, W18 world map/GE slots,
+head icons (prayer/skull), entry cursors, minimap icons/dots polish, particles for non-Lumbridge verified only by eye, spec fixture F37
+correction, quick chat packets, server-side fixes (combat tick timing, inventory drag slot>=28).
