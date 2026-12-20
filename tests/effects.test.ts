@@ -4,7 +4,7 @@ import { decodeGroundItem, decodeSpotAnim, stackVariant } from '../src/effects/d
 import type { Seq } from '../src/render/actors/anim.ts';
 
 const flat = () => 0;
-const seq = (lengths: number[], loopOffset = -1): Seq => ({ id: 0, frameLengths: lengths, frameIds: lengths.map((_, i) => i), loopOffset, maxLoops: 99 });
+const seq = (lengths: number[], loopOffset = -1): Seq => ({ id: 0, frameLengths: lengths, frameIds: lengths.map((_, i) => i), loopOffset, maxLoops: 99, leftHand: -1, rightHand: -1 });
 
 describe('projectile flight (client kh)', () => {
   test('straight flight (no slope) reaches the target height and tile at the arrival cycle', () => {

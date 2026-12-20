@@ -10,14 +10,15 @@ import type { DecodedModel } from '../../scene/model.ts';
 
 const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3;
 
-export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; }
+/** leftHand / rightHand: client wt.w (op 6) / wt.t (op 7): -1 none, 65535 hide the shield / weapon, else the item id worn instead while the sequence plays */
+export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number; }
 export interface Base { count: number; types: number[]; labels: number[][]; }
 export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
 export interface Bas { idle: number; walk: number; run: number; }
 
 export function decodeSeq(id: number, data: Uint8Array): Seq {
   const r = new SceneReader(data);
-  const s: Seq = { id, frameLengths: [], frameIds: [], loopOffset: -1, maxLoops: 99 };
+  const s: Seq = { id, frameLengths: [], frameIds: [], loopOffset: -1, maxLoops: 99, leftHand: -1, rightHand: -1 };
   for (;;) {
     const op = r.u8(); if (!op) break;
     if (op === 1) {
@@ -28,7 +29,8 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
     } else if (op === 2) s.loopOffset = r.u16();
     else if (op === 3) r.take(r.u8());
     else if (op === 5 || op === 9 || op === 10 || op === 11) r.u8();
-    else if (op === 6 || op === 7) r.u16();
+    else if (op === 6) s.leftHand = r.u16();
+    else if (op === 7) s.rightHand = r.u16();
     else if (op === 8) s.maxLoops = r.u8();
     else if (op === 12) r.take(r.u8() * 4);
     else if (op === 13) { const n = r.u16(); for (let i = 0; i < n; i++) { const k = r.u8(); if (k > 0) { r.take(3); r.take((k - 1) * 2); } } }
