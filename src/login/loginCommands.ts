@@ -172,8 +172,9 @@ export class LoginCommands {
         if (opcode in CONSTANT_GETTERS) { I(CONSTANT_GETTERS[opcode]); return true; }
         // preference setters (6001-6039): one int in
         if (opcode >= 6001 && opcode <= 6039 && opcode !== 6026) {
-            if (s.setPrefBySetter(opcode, pi())) return true;
-            pi(); return true; // an unmodelled setting (display mode, AA, particles): consumed
+            // Exactly one pop: a setter the session does not model (display mode, AA, particles) is consumed with its value.
+            // (Popping again after a refused setter underflowed the stack and aborted the first-run graphics script 2710.)
+            s.setPrefBySetter(opcode, pi()); return true;
         }
         // preference getters (6101-6145)
         if (opcode >= 6101 && opcode <= 6145) { I(s.pref(opcode)); return true; }

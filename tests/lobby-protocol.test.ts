@@ -118,6 +118,17 @@ describe('login session responses', () => {
     s.attemptType = 2; s.receiveResponse(ResponseCode.AccountDetail, 4);
     expect([s.worldResponse, s.extraResponse]).toEqual([29, 4]);
   });
+  test('6001-6039 setters pop exactly one int, modelled or not (script 2710 underflow regression)', async () => {
+    const { LoginCommands } = await import('../src/login/loginCommands.ts');
+    const session = new LoginSession();
+    const cmds = new LoginCommands({ session, camera: {} as any, openSub: async () => {}, closeSub: async () => {} });
+    for (const op of [6001, 6002, 6011, 6021, 6035, 6039]) {
+      const ints = [7, 1];
+      const st = { popInt: () => { if (!ints.length) throw new Error('Integer stack underflow'); return ints.pop()!; }, pushInt: (v: number) => { ints.push(v); }, popString: () => '', pushString: () => {} } as any;
+      expect(await cmds.execute(op, false, st)).toBe(true);
+      expect(ints).toEqual([7]);
+    }
+  });
 });
 
 describe('system update countdown (3317)', () => {
