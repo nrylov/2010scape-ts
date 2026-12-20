@@ -12,7 +12,11 @@ export interface EmitterDef {
   forces: number[]; texture: number; warmup: number;
   /** op16: [startsActive, startTick, period, repeats] window */
   window: { active: boolean; from: number; period: number; repeat: boolean } | null;
-  minDetail: number; unlit: boolean; lowDetailTexture: boolean;
+  minDetail: number;
+  /** kea.Q -> mca.E (default true, op 32 clears it): cm.a draws the particle with the scene's light-model ambient (vi.I); false = ambient 1.0 */
+  sceneAmbient: boolean; lowDetailTexture: boolean;
+  /** ops 12 / 13 (kea.lb / kea.x, default -2; kea.k when either is > -2): per-plane kill limits checked in a.a (-1 = the emitter's own plane / the plane above) */
+  floorPlane: number; ceilingPlane: number;
   /** kea.c (default true, op 34 clears it): a particle below the level-0 terrain dies (a.a) */
   groundKill: boolean;
 }
@@ -29,7 +33,7 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
   const r = new R(bytes);
   const e: EmitterDef = { yawMin: 0, yawMax: 0, pitchMin: 0, pitchMax: 0, speedMin: 0, speedMax: 0, endSpeed: -1, speedPct: 100, sizeMin: 0, sizeMax: 0, endSize: -1, sizePct: 100,
     colorMin: 0, colorMax: 0, endColor: 0, colorPct: 100, alphaPct: 100, independentChannels: false, lifeMin: 1, lifeMax: 1, rateMin: 0, rateMax: 0, forces: [], texture: -1, warmup: 0,
-    window: null, minDetail: 0, unlit: true, lowDetailTexture: false, groundKill: true };
+    window: null, minDetail: 0, sceneAmbient: true, lowDetailTexture: false, groundKill: true, floorPlane: -2, ceilingPlane: -2 };
   for (;;) {
     const op = r.u8(); if (op === 0) break;
     switch (op) {
@@ -45,7 +49,8 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
       case 9: { const n = r.u8(); for (let i = 0; i < n; i++) r.u16(); break; } // local fields (positional, not simulated)
       case 10: { const n = r.u8(); for (let i = 0; i < n; i++) e.forces.push(r.u16()); break; }
       case 25: { const n = r.u8(); for (let i = 0; i < n; i++) r.u16(); break; }
-      case 12: case 13: r.i8(); break;
+      case 12: e.floorPlane = r.i8(); break;
+      case 13: e.ceilingPlane = r.i8(); break;
       case 14: e.warmup = r.u16(); break;
       case 15: e.texture = r.u16(); if (e.texture === 65535) e.texture = -1; break;
       case 16: { const g = r.u8() === 1, from = r.u16(), period = r.u16(), repeat = r.u8() === 1; e.window = { active: g, from, period, repeat }; break; }
@@ -61,7 +66,7 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
       case 28: e.sizePct = r.u8(); break;
       case 29: r.i16(); break;
       case 30: e.lowDetailTexture = true; break;
-      case 32: e.unlit = false; break;
+      case 32: e.sceneAmbient = false; break;
       case 34: e.groundKill = false; break;
       case 26: case 33: break;
       default: throw new Error('particle emitter opcode ' + op);

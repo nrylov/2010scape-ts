@@ -100,6 +100,8 @@ export class SceneRenderer {
   readonly textures: TextureAtlas;
   private readonly waterGpu: WaterResources;
   readonly particles: ParticleSystem;
+  /** depth-only pass of translucent actor / effect faces before the particles (see draw); a switch for side-by-side checks */
+  particleOccluders = true;
   readonly shadows: ShadowMaps;
   private materialsLoad?: Promise<void>;
   readonly actors: ActorSystem;
@@ -130,10 +132,9 @@ export class SceneRenderer {
     if (this.pool) { const pool = this.pool; this.textures.offload = (id, size, flipV, brightness) => pool.texture(id, size, flipV, brightness); }
     this.waterGpu = new WaterResources(gl, this.textures);
     this.particles = new ParticleSystem(gl, cache, this.textures);
-    this.particles.ground = (x, z) => { // bilinear level-0 terrain (client a.a compares with plane 0 below the lowest level)
-      const d = this.data, tx = Math.floor(x / 128), ty = Math.floor(z / 128), fx = x - tx * 128, fy = z - ty * 128, h = (a: number, b: number) => d.height(0, a, b);
-      return ((h(tx, ty) * (128 - fx) + h(tx + 1, ty) * fx) * (128 - fy) + (h(tx, ty + 1) * (128 - fx) + h(tx + 1, ty + 1) * fx) * fy) / 16384;
-    };
+    // client a.a compares the particle with `i.b(x, z)` = the height of the SW corner vertex of its tile (no interpolation), plane 0 below the lowest level
+    this.particles.planeHeight = (plane, x, z) => this.data.height(plane, Math.floor(x / 128), Math.floor(z / 128));
+    this.particles.ground = (x, z) => this.data.height(0, Math.floor(x / 128), Math.floor(z / 128));
     this.shadows = new ShadowMaps(gl);
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
@@ -663,13 +664,23 @@ export class SceneRenderer {
     this.fx()?.draw(1, setModel);
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
+    if (q.particles && this.particleOccluders && this.particles.stats.particles > 0) {
+      // the client draws actor / spot-animation / projectile models with depth writes on, translucent faces included (ji: kga.j -> Ze 8), and
+      // their particle systems right after them with depth test and no depth write (cm.a): particles inside a translucent model (the quest cape
+      // beam's dust, a fire strike's smoke) are hidden behind its faces. Depth-only pass of those translucent faces before the particles.
+      gl.colorMask(false, false, false, false); gl.uniform1i(u.u_pass, 1);
+      this.actors.draw(1, setModel);
+      this.fx()?.draw(1, setModel);
+      gl.uniform1f(u.u_yaw, 0); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
+    }
     if (q.particles) {
       this.particles.setRoofState(this.plane, this.roofHidden);
       this.actors.emitParticles(this.particles); // effects (spot animations, projectiles) feed theirs in fx().update
       this.particles.endMovingFrame();
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
-      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fr.enabled ? fogStart : 1e9, far: fr.enabled ? fogEnd : 1e9 + 1, curve: fr.curve });
+      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fr.enabled ? fogStart : 1e9, far: fr.enabled ? fogEnd : 1e9 + 1, curve: fr.curve },
+        { sun: [((env.sunColor >> 16) & 255) / 255, ((env.sunColor >> 8) & 255) / 255, (env.sunColor & 255) / 255], ambient: env.ambient * (0.7 + 0.1 * this.brightness) });
     }
     this.onDrawActors?.(gl, this.viewProj, eye);
 

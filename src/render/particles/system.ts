@@ -82,6 +82,10 @@ export class ParticleSystem {
   private forces = new Map<number, ForceDef>();
   /** level-0 terrain height (scene y, down positive) at a scene x / z: particles below it die (client a.a, kea.c) */
   ground?: (x: number, z: number) => number;
+  /** terrain height of `plane` (0..3) at a scene x / z, for the per-plane kill limits of ops 12 / 13 (client a.a: `i.b` = the tile's corner height) */
+  planeHeight?: (plane: number, x: number, z: number) => number;
+  /** the player's plane (host of moving emitters: actors, spot animations and projectiles are drawn on it) */
+  private plane = 0;
   private loaded?: { emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> };
   private readonly moving = new Map<string, Emitter>();
   private frame = 0;
@@ -135,6 +139,7 @@ export class ParticleSystem {
 
   /** Host visibility (roof removal): an emitter of a plane above `plane` on a hidden roof tile is dropped with its live particles and restarts (warm-up) when the roof returns. */
   setRoofState(plane: number, hiddenTiles: ReadonlySet<number> | undefined) {
+    this.plane = plane;
     for (const em of this.emitters) {
       const hide = hostHidden(em.level, plane, em.tile, hiddenTiles);
       if (hide === em.hidden) continue;
@@ -188,6 +193,8 @@ export class ParticleSystem {
     const forces: ForceDef[] = d.forces.map(i => this.forces.get(i)).filter((f): f is ForceDef => !!f && f.kind === 2);
     const list = em.particles; let w = 0;
     const ground = d.groundKill ? this.ground : undefined;
+    // a.a, kea.k (ops 12 / 13 > -2): -1 = below the floor of the emitter's own plane / above the floor of the plane above (8 tiles above the top plane)
+    const ph = this.planeHeight, limits = ph && (d.floorPlane > -2 || d.ceilingPlane > -2), own = em.prev ? this.plane : em.level;
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       if (++p.age >= p.life) { this.total--; continue; }
@@ -198,11 +205,21 @@ export class ParticleSystem {
       for (const f of forces) { p.dx += f.x; p.dy += f.y; p.dz += f.z; }
       const k = p.speed * SPEED_K;
       p.x += p.dx * k; p.y += p.dy * k; p.z += p.dz * k;
+      if (limits && this.outsidePlanes(d, own, p, ph!)) { this.total--; continue; }
       if (ground && p.y > ground(p.x, p.z)) { this.total--; continue; } // a.a: below the level-0 ground (kea.c) = removed
       list[w++] = p;
     }
     list.length = w;
     if (em.prev) for (let i = 0; i < 9; i++) em.prev[i] = em.tri[i];
+  }
+
+  private outsidePlanes(d: EmitterDef, own: number, p: Particle, ph: (plane: number, x: number, z: number) => number) {
+    const floor = ph(own, p.x, p.z), above = own < 3 ? ph(own + 1, p.x, p.z) : floor - 8 * 128;
+    if (d.floorPlane === -1 && p.y > floor) return true;
+    if (d.floorPlane >= 0 && p.y > ph(d.floorPlane, p.x, p.z)) return true;
+    if (d.ceilingPlane === -1 && p.y < above) return true;
+    if (d.ceilingPlane >= 0 && d.ceilingPlane < 3 && p.y < ph(d.ceilingPlane + 1, p.x, p.z)) return true;
+    return false;
   }
 
   /** Advances the simulation to `timeMs` (20 ms ticks); emitters farther than 40 tiles from the eye are paused. */
@@ -218,14 +235,31 @@ export class ParticleSystem {
     }
   }
 
-  draw(viewProj: Float32Array, view: Float32Array, eye: [number, number, number], forward: [number, number, number], fog: { color: [number, number, number]; near: number; far: number; curve?: number }) {
+  /**
+   * Colour scale of an emitter's particles under the GL state cm.a draws them with: lighting stays enabled with lights 0 and 1 disabled, so the
+   * colour is the light-model ambient (kga.k: sun colour x kga.mf) times the vertex colour (glColorMaterial AMBIENT_AND_DIFFUSE); mf is the scene
+   * ambient (vi.I) when the emitter keeps kea.Q (mca.E) and 1.0 after op 32. Material shader 6 (cv: sparkles, flames) turns lighting off
+   * (kga.a(true, true) -> kg), leaving the plain vertex colour.
+   */
+  static lightScale(def: EmitterDef, shaderId: number | undefined, light: { sun: [number, number, number]; ambient: number } | undefined): [number, number, number] {
+    if (!light || shaderId === 6) return [1, 1, 1];
+    const a = def.sceneAmbient ? light.ambient : 1;
+    return [Math.min(1, light.sun[0] * a), Math.min(1, light.sun[1] * a), Math.min(1, light.sun[2] * a)];
+  }
+
+  draw(viewProj: Float32Array, view: Float32Array, eye: [number, number, number], forward: [number, number, number], fog: { color: [number, number, number]; near: number; far: number; curve?: number }, light?: { sun: [number, number, number]; ambient: number }) {
     const gl = this.gl, rx = view[0], ry = view[4], rz = view[8], ux = view[1], uy = view[5], uz = view[9];
-    const items: { p: Particle; depth: number; mat: number }[] = [];
+    const items: { p: Particle; depth: number; mat: number; k: [number, number, number] }[] = [];
     let live = 0;
-    for (const em of this.emitters) for (const p of em.particles) {
-      live++;
-      const gx = p.x, gy = -p.y, gz = -p.z, depth = (gx - eye[0]) * forward[0] + (gy - eye[1]) * forward[1] + (gz - eye[2]) * forward[2];
-      if (depth > 0) items.push({ p, depth, mat: em.def.texture >= 0 ? em.def.texture + 1 : 0 });
+    const mats = (this.atlas as { materials?: { get(id: number): { shaderId: number } | undefined } }).materials;
+    for (const em of this.emitters) {
+      if (!em.particles.length) continue;
+      const tex = em.def.texture, k = ParticleSystem.lightScale(em.def, tex >= 0 ? mats?.get(tex)?.shaderId : undefined, light);
+      for (const p of em.particles) {
+        live++;
+        const gx = p.x, gy = -p.y, gz = -p.z, depth = (gx - eye[0]) * forward[0] + (gy - eye[1]) * forward[1] + (gz - eye[2]) * forward[2];
+        if (depth > 0) items.push({ p, depth, mat: tex >= 0 ? tex + 1 : 0, k });
+      }
     }
     this.stats = { emitters: this.emitters.length, particles: live, drawn: items.length };
     if (!items.length) return;
@@ -235,7 +269,7 @@ export class ParticleSystem {
     const corners: [number, number, number, number][] = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
     for (const it of items) {
       const p = it.p, s = Math.max(0, p.size) * SIZE_K, gx = p.x, gy = -p.y, gz = -p.z;
-      const cr = Math.max(0, Math.min(255, p.r)), cg = Math.max(0, Math.min(255, p.g)), cb = Math.max(0, Math.min(255, p.b)), ca = Math.max(0, Math.min(255, p.a));
+      const k = it.k, cr = Math.max(0, Math.min(255, p.r)) * k[0], cg = Math.max(0, Math.min(255, p.g)) * k[1], cb = Math.max(0, Math.min(255, p.b)) * k[2], ca = Math.max(0, Math.min(255, p.a));
       for (const q of [0, 1, 2, 0, 2, 3]) {
         const [cx, cy, tu, tv] = corners[q], w = o * 7;
         f[w] = gx + s * (cx * rx + cy * ux); f[w + 1] = gy + s * (cx * ry + cy * uy); f[w + 2] = gz + s * (cx * rz + cy * uz);
