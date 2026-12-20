@@ -9,6 +9,8 @@ export interface Material {
   valid: boolean; alpha: boolean; small: boolean; disabled: boolean; brightness: number; blanch: number;
   shaderId: number; shaderParam: number; averageHsl: number; animU: number; animV: number;
   flipV: boolean; mipmap: number; repeatS: boolean; repeatT: boolean; floatTexture: boolean; combineMode: number; shaderParam2: number;
+  /** last column (ah.s, tfa): keep the generated alpha even for shaders other than 1/7 (bj.a: otherwise the opaque RGB variant is used, black = transparent) */
+  argb?: boolean;
 }
 
 export class MaterialTable {
@@ -40,6 +42,7 @@ export class MaterialTable {
       col(m => (m.flipV = r.u8() === 1)); col(m => (m.mipmap = r.i8()));
       col(m => (m.repeatS = r.u8() === 1)); col(m => (m.repeatT = r.u8() === 1)); col(m => (m.floatTexture = r.u8() === 1));
       col(m => (m.combineMode = r.u8())); col(m => (m.shaderParam2 = r.i32()));
+      if (r.remaining > 0) col(m => (m.argb = r.u8() === 1));
     }
     return new MaterialTable(mats);
   }

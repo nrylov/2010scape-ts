@@ -55,6 +55,8 @@ export { QUALITY as QUALITY_PRESETS };
 const TD_AMBIENT = 1.9, TD_SUN = 0.5;
 interface VisList { b: Batch[]; c: MeshCell[]; n: number }
 export class SceneRenderer {
+  /** The quality presets (tests tweak them at runtime, e.g. tests/flicker.ts EXP). */
+  static readonly presets = QUALITY;
   readonly gl: WebGL2RenderingContext;
   readonly data: SceneData;
   quality: Quality;
@@ -65,13 +67,14 @@ export class SceneRenderer {
   /** Free (scripted) camera in GL units: eye position, yaw (0 = looking north, atan2 convention of the client) and downward pitch, radians. Overrides the orbit camera while set. */
   freeCamera?: { x: number; y: number; z: number; yaw: number; pitch: number };
   private follow?: () => { x: number; y: number } | undefined;
-  private env: RegionEnvironment = DEFAULT_ENV;
-  private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
   /** Brightness setting 1..4 (ig.c.W): fga.b / tl.a scale the GL light-model ambient by 0.7 + 0.1 * W. Default 3 (fp constructor); with it courtyard ground/wall/bush pixels match the reference within 2-5%. */
   brightness = 3;
+  private env: RegionEnvironment = DEFAULT_ENV;
+  private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
   private fboSize = [0, 0]; private fboSamples = 0;
   private raf = 0; private lastFrame = 0;
   private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
+  private viewRel = new Float32Array(16); private viewProjRel = new Float32Array(16);
   private plane = 0;
   /** roof removal (client option, default on) and its per-frame state */
   roofRemoval = true;
@@ -291,7 +294,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -441,11 +444,18 @@ export class SceneRenderer {
     perspective(c.fov, w / h, 20, far + 512, this.proj);
     lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], this.view);
     multiply(this.proj, this.view, this.viewProj);
+    // Camera-relative rendering: the world program gets a view-projection with the eye at the origin and every batch / model origin
+    // minus the eye (computed here in doubles). Absolute scene coordinates (~400 000 units) in float32 carry ~0.03-unit rounding per
+    // vertex that changes with every camera move, which made coplanar faces (wall tops, layered decals) z-fight and shimmer.
+    lookAt(0, 0, 0, target[0] - eye[0], target[1] - eye[1], target[2] - eye[2], this.viewRel);
+    multiply(this.proj, this.viewRel, this.viewProjRel);
+    const [ex0, ey0, ez0] = eye;
 
     gl.useProgram(this.program);
     const u = this.uniforms;
-    gl.uniformMatrix4fv(u.u_viewProj, false, this.viewProj);
-    gl.uniform3f(u.u_eye, eye[0], eye[1], eye[2]);
+    gl.uniformMatrix4fv(u.u_viewProj, false, this.viewProjRel);
+    gl.uniform3f(u.u_eye, 0, 0, 0);
+    gl.uniform3f(u.u_wrap, ex0 - Math.floor(ex0 / 8192) * 8192, ey0, ez0 - Math.floor(ez0 / 8192) * 8192);
     { const fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2], fl = Math.hypot(fx, fy, fz) || 1; gl.uniform3f(u.u_forward, fx / fl, fy / fl, fz / fl); }
     gl.uniform1i(u.u_mode, q.lighting === 'environment' ? 1 : 0);
     const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
@@ -468,11 +478,11 @@ export class SceneRenderer {
     const waterFx = q.water && q.lighting === 'environment' && this.waterGpu.update(env.sky);
     gl.uniform1i(u.u_waterFx, waterFx ? 1 : 0);
     if (waterFx) {
-      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
       gl.activeTexture(gl.TEXTURE0);
     } else { // sampler uniforms of unused units must still point at a texture of their type
-      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
       gl.activeTexture(gl.TEXTURE0);
     }
@@ -503,12 +513,17 @@ export class SceneRenderer {
     gl.uniform1i(u.u_pass, 0);
     gl.disable(gl.BLEND);
     gl.uniform1f(u.u_yaw, 0);
+    // opaque pass on the MSAA target: texture alpha -> sample coverage (soft alpha edges like kga's alpha-test-greater-0 + blending,
+    // without the sparkle of a hard cut); the colour buffer's alpha stays the clear value 1 (the canvas is not see-through)
+    gl.uniform1i(u.u_alphaCoverage, q.msaa > 0 ? 1 : 0);
+    gl.colorMask(true, true, true, false);
+    if (q.msaa > 0 && this.debugMode === 0) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     let bound: Batch | undefined;
     const drawCells = (list: VisList) => {
       for (let i = 0; i < list.n; i++) {
         const b = list.b[i], c = list.c[i];
         if (bound !== b) {
-          bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
+          bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128 - ex0, -ey0, -(b.mesh.originY * 128) - ez0);
           if (q.shadows) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.texture((b.mesh.sx << 8) | b.mesh.sy) ?? this.shadows.empty); gl.activeTexture(gl.TEXTURE0); }
         }
         if (c.idx) { if (c.idx.count) gl.drawElements(gl.TRIANGLES, c.idx.count, gl.UNSIGNED_INT, c.idx.first * 4); draws++; verts += c.idx.count; }
@@ -516,17 +531,19 @@ export class SceneRenderer {
       }
       bound = undefined;
     };
+    const setModel = (x: number, y: number, z: number, yaw: number) => { gl.uniform3f(u.u_origin, x - ex0, y - ey0, z - ez0); gl.uniform1f(u.u_yaw, yaw); };
     drawCells(vo);
-    this.actors.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
-    this.effects?.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    this.actors.draw(0, setModel);
+    this.effects?.draw(0, setModel);
     gl.uniform1f(u.u_yaw, 0);
+    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     drawCells(va);
-    this.actors.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
-    this.effects?.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    this.actors.draw(1, setModel);
+    this.effects?.draw(1, setModel);
     gl.uniform1f(u.u_yaw, 0);
-    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
     if (q.particles) {
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
@@ -572,7 +589,7 @@ export class SceneRenderer {
     gl.useProgram(this.program);
     const u = this.uniforms;
     gl.uniformMatrix4fv(u.u_viewProj, false, m);
-    gl.uniform3f(u.u_eye, cx, 8000, cz); gl.uniform3f(u.u_forward, 0, -1, 0);
+    gl.uniform3f(u.u_eye, cx, 8000, cz); gl.uniform3f(u.u_wrap, 0, 0, 0); gl.uniform3f(u.u_forward, 0, -1, 0);
     gl.uniform1i(u.u_mode, 1);
     const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
     gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl);
@@ -581,11 +598,11 @@ export class SceneRenderer {
     gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1);
     gl.uniform1f(u.u_shadowSize, 0); gl.uniform1i(u.u_shadow, 2); gl.uniform1f(u.u_time, 0); gl.uniform1f(u.u_yaw, 0);
     const useTex = this.textures.ready;
-    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 0); gl.uniform1i(u.u_waterFx, 0);
+    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 0); gl.uniform1i(u.u_alphaCoverage, 0); gl.uniform1i(u.u_waterFx, 0);
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.mapTexture); gl.uniform1i(u.u_layerMap, 3); }
-    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.empty); gl.activeTexture(gl.TEXTURE0);
     for (const pass of [0, 1]) {

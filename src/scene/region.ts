@@ -723,6 +723,9 @@ export class SceneData {
       // an untextured base with a textured blend layer is drawn as base = untextured colour, blend = texture over it
       const sc = baseM.tex >= 0 ? baseM.scale : blendM && blendM.tex >= 0 ? blendM.scale : baseM.scale;
       const flags = (t.isOverlay ? (water ? FLAG_WATER : 0) : baseMat || blendMat ? FLAG_FLOOR_NORM : 0) | FLAG_GROUND | (blendMat << FLAG_BLEND_SHIFT);
+      // world x/z / scale minus a whole number of repeats per square: the same texels, but small uvs (absolute ones, ~3000 repeats, lose
+      // ~0.03 texel of float32 precision in the varyings, which made floor textures and their mip selection shimmer while the camera moves)
+      const uo = Math.floor(Math.floor(tx / 8192) * 8192 / sc), vo = Math.floor(Math.floor(tz / 8192) * 8192 / sc);
       for (let v = 0; v < 3; v++) {
         const p = t.p[v], m = mats[v], [fx, fz] = posOf(p);
         const lightB = bil(light, fx, fz), lightG = bil(glLight, fx, fz);
@@ -734,7 +737,7 @@ export class SceneData {
         if (hu !== INVALID_HSL && hu >= 0) { const c = palUnlit[hu & 0xffff], mt = m.tex >= 0 ? materials?.get(m.tex) : undefined; unlit = mt ? applyMaterialTint(c, lightG, mt, true) : c; }
         const weight = blendMat && m.tex + 1 === blendMat && blendKey === keys[v] ? 255 : 0;
         const X = tx + (fx >> 2), Z = tz + (fz >> 2);
-        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, t.isOverlay && water ? depthByte(fx, fz) : 255, weight, X / sc, Z / sc, baseMat, flags);
+        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, t.isOverlay && water ? depthByte(fx, fz) : 255, weight, X / sc - uo, Z / sc - vo, baseMat, flags);
       }
     }
   }

@@ -9,7 +9,8 @@ layout(location=4) in vec2 a_uv;
 layout(location=5) in vec2 a_mat;
 uniform mat4 u_viewProj;
 uniform vec3 u_origin;
-uniform vec3 u_eye;
+uniform vec3 u_eye;   // camera position in render space (camera-relative: 0 for the world view)
+uniform vec3 u_wrap;  // render space + u_wrap = absolute position modulo 8192 (64 tiles) per axis: water noise / ripple phase only
 uniform float u_yaw;
 uniform vec3 u_forward;
 out vec3 v_normal;
@@ -27,7 +28,7 @@ void main() {
   float cy = cos(u_yaw), sy = sin(u_yaw);
   vec3 rp = vec3(a_pos.x * cy + a_pos.z * sy, a_pos.y, -a_pos.x * sy + a_pos.z * cy);
   vec3 world = rp + u_origin;
-  v_world = world;
+  v_world = world + u_wrap;
   v_normal = vec3(a_normal.x * cy + a_normal.z * sy, a_normal.y, -a_normal.x * sy + a_normal.z * cy);
   v_unlit = a_unlit;
   v_baked = a_baked;
@@ -68,9 +69,11 @@ uniform sampler2D u_params;
 uniform sampler2D u_layerMap; // R32F: atlas layer + 1 of each global material id (0 = not resident)
 uniform int u_texEnabled;
 uniform int u_debug;
+uniform int u_alphaCoverage; // 1: MSAA target with SAMPLE_ALPHA_TO_COVERAGE: texture alpha becomes sample coverage (kga: alpha test > 0 + SRC_ALPHA blending), else a hard 0.5 alpha test
 uniform vec3 u_eye;
+uniform vec3 u_wrap;
 uniform int u_waterFx;       // 1 = HD water surface (reflection cube + animated normals), 0 = flat tint
-uniform highp sampler3D u_waterNormals; // 128x128x16 normal volume (or.a relief shader), alpha = height
+uniform highp sampler2DArray u_waterNormals; // 128x128 x 16 time slices of the normal volume (or.a relief shader), alpha = height, mipmapped per slice
 uniform samplerCube u_sky;    // sky cube of the region (six sky materials), reflected by the water
 uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
 uniform float u_shadowSize;   // texels per side, 0 = no shadows
@@ -91,11 +94,15 @@ void main() {
   bool water = (flags & 1) != 0;
   if (water) { shoreDepth = alpha * 4.0; alpha = 1.0; } // water vertices carry the distance to the shore (tiles / 4) in their alpha byte
   vec3 tc = vec3(1.0);
+  float texAlpha = 1.0;
   if (u_texEnabled == 1) {
     int layer = matLayer(v_mat);
     if (layer >= 0) {
       vec4 t = texture(u_tex, vec3(v_uv, float(layer)));
-      if (t.a < 0.5) discard;
+      // kga draws every material with GL_ALPHA_TEST GREATER 0 and SRC_ALPHA blending: soft texture alpha, only alpha 0 is cut away. A hard
+      // 0.5 cut made leaves, grass and other alpha-textured faces sparkle/flicker under motion as mip filtering moved texels across it.
+      if (t.a < (u_alphaCoverage == 1 ? 0.004 : 0.5)) discard;
+      if (!water) texAlpha = t.a;
       tc = t.rgb;
       // safe preset only: the baked software colours already carry the floor hue, keep the texture's detail around its mean
       if (u_mode == 0 && (flags & 2) != 0) tc = clamp(tc / texelFetch(u_params, ivec2(layer, 0), 0).rgb, 0.0, 2.0);
@@ -126,12 +133,20 @@ void main() {
       if (u_waterFx == 1) {
         // dca / em fragment shader (623 GL water): reflect the view ray off a normal from the animated volume, look the reflection up in
         // the sky cube, fresnel * shore as the surface alpha, sun specular on top, fogged like the rest of the scene
-        vec3 wv = normalize(v_world - u_eye);
-        vec4 nt = texture(u_waterNormals, vec3(v_world.xz / 1024.0, fract(u_time / 40.0)));
-        vec3 wn = normalize(nt.rbg * 2.0 - 1.0);
+        vec3 wv = normalize(v_world - u_wrap - u_eye);
+        // time axis: linear between the two nearest of the 16 slices, wrapping (what the 3D volume's R filtering did)
+        float ts = fract(u_time / 40.0) * 16.0 - 0.5, t0 = floor(ts);
+        vec2 wuv = v_world.xz / 1024.0;
+        vec4 nt = mix(texture(u_waterNormals, vec3(wuv, mod(t0, 16.0))), texture(u_waterNormals, vec3(wuv, mod(t0 + 1.0, 16.0))), ts - t0);
+        vec3 nraw = nt.rbg * 2.0 - 1.0;
+        float nlen = max(length(nraw), 1e-3);
+        vec3 wn = nraw / nlen;
         vec3 refl = reflect(wv, wn);
         vec3 env = texture(u_sky, refl).rgb;
-        float spec = pow(clamp(dot(u_sunDir, refl), 0.0, 1.0), 96.0 + 928.0 * abs(u_sunDir.y));
+        // Toksvig: mip-averaged normals are shorter where the waves vary under one pixel; widen the glint there instead of letting
+        // single pixels flash at full intensity (specular aliasing)
+        float sp = 96.0 + 928.0 * abs(u_sunDir.y), nl = min(nlen * 1.006, 1.0), tk = nl / (nl + sp * (1.0 - nl)); // 1.006: 8-bit normals of mip 0 are 1 +- 0.006
+        float spec = pow(clamp(dot(u_sunDir, refl), 0.0, 1.0), sp * tk) * tk;
         float shore = clamp(shoreDepth / 1.5 - 0.35 * nt.a, 0.0, 1.0);
         float fres = pow(1.0 - abs(dot(wv, wn)), 2.0);
         vec3 surface = env + u_sunColor * spec * shore;
@@ -139,16 +154,24 @@ void main() {
         rgb = mix(base, mix(surface, u_fogColor, f), clamp(fres * shore, 0.0, 1.0));
         f = 0.0;
       } else {
-        float w = sin(v_world.x * 0.021 + u_time * 1.3) * sin(v_world.z * 0.017 - u_time * 1.1);
+        float w = sin(v_world.x * 0.0207087 + u_time * 1.3) * sin(v_world.z * 0.0168739 - u_time * 1.1);
         rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);
         if (u_mode == 1) alpha = 0.82;
       }
     }
     rgb = mix(rgb, u_fogColor, f);
   }
+  if (u_debug >= 2 && ((u_pass == 0 && alpha < 0.999) || (u_pass == 1 && alpha >= 0.999 && !water))) discard;
+  if (u_debug == 4) { // linear eye depth, 1/1024 unit fixed point in 24 bits (tests/flicker.ts attribution)
+    float q = floor(clamp(v_depth, 0.0, 16000.0) * 1024.0);
+    o_color = vec4(mod(q, 256.0) / 255.0, mod(floor(q / 256.0), 256.0) / 255.0, floor(q / 65536.0) / 255.0, 1.0); return; }
+  if (u_debug == 5) { // ground surface point: world x/z modulo 64 tiles in 2-unit steps, 12 + 12 bits (tests/flicker.ts texel stability); 0 = not ground
+    if ((flags & 4) == 0) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    float qx = floor(mod(v_world.x, 8192.0) / 2.0), qz = floor(mod(v_world.z, 8192.0) / 2.0);
+    o_color = vec4(mod(qx, 256.0) / 255.0, (floor(qx / 256.0) + mod(qz, 16.0) * 16.0) / 255.0, (floor(qz / 16.0) + 0.0) / 255.0, 1.0); return; }
   if (u_debug == 3) { o_color = vec4(texture(u_shadow, (v_local / 8.0 + 1.0) / max(u_shadowSize, 1.0)).r * 3.0, float(flags) / 8.0, u_shadowSize / 2048.0, 1.0); return; }
-  if (u_debug == 2) { o_color = vec4(mod(v_mat, 256.0) / 255.0, floor(v_mat / 256.0) / 255.0, v_flags / 255.0, 1.0); return; }
+  if (u_debug == 2) { o_color = vec4(mod(v_mat, 256.0) / 255.0, mod(floor(v_mat / 256.0), 256.0) / 255.0, mod(floor(v_flags + 0.5), 256.0) / 255.0, 1.0); return; }
   if (u_pass == 0 && alpha < 0.999) discard;
   if (u_pass == 1 && alpha >= 0.999 && !water) discard;
-  o_color = vec4(rgb, alpha);
+  o_color = vec4(rgb, u_pass == 0 ? (u_alphaCoverage == 1 ? texAlpha : 1.0) : alpha * texAlpha);
 }`;

@@ -40,7 +40,7 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).
 - Locs: all shapes (walls 0-3, wall decorations 4-8 incl. displacement/mirroring, diagonal 9, objects 10/11, roofs 12+, floor decoration 22), recolour/retexture, scale/offset, multi-state locs at var state 0, classic vertex lighting, contour-ground type 1, render-type 2/3 faces hidden, alpha faces in a second pass.
-- Textures: the 623 procedural material graphs (archive 9 + sprites archive 8) generated on the CPU with the tsps port in `src/render/texgen` (BSD, see `TSPS-LICENSE.txt`), 128x128 into one TEXTURE_2D_ARRAY, mipmapped + anisotropic, only for materials that are on screen.
+- Textures: the 623 procedural material graphs (archive 9 + sprites archive 8) generated on the CPU with the tsps port in `src/render/texgen` (BSD, see `TSPS-LICENSE.txt`), 128x128 into one TEXTURE_2D_ARRAY, mipmapped (trilinear, no anisotropy: jf/mga use LINEAR_MIPMAP_LINEAR only), only for materials that are on screen.
 - Presets from one code path (`QUALITY` in index.ts): high = 4x MSAA, GL-toolkit lighting, fog, scenery shadows, water tint, 29-tile far plane; safe = no MSAA, baked classic vertex light, no fog/shadows, 22 tiles.
 - GL look (W10, from 623-clean-cfr): vertex colours from the 0.7-gamma palette `aj.n` (am.a) at lightness x (64 + loc ambient)/128 for models
   (fga.a/ji.a) and x (74 - blurred loc occlusion)/128 for terrain (sm.BA), material blanch/brightness on textured faces (ji.a, ut.a), lit as
@@ -82,6 +82,20 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   done: positional fields, drag, scene collision / kill-below-ground, particles of spot animations / NPCs / interfaces, the Particles A/B counter,
   detail-level gating. Lumbridge's courtyard fountain (loc 36781) has no emitter: its models carry none; test cases are Falador 3038,3353 and Varrock 3212,3428.
 - Bloom / post effects: none in the 623 GL path (searched `kga`, `dda`, the shader sources dca/em/mea/or): no HDR or post-processing pass exists.
+
+## Flicker pass (2026-12-20; detector `bun tests/flicker.ts [renderUrl] [location]`, `GAME=<url>` for the live client)
+- Detector: consecutive frames of fixed / slowly turning / drifting poses (harness) or the live game camera (`live-orbit`, `live-pan`,
+  `live-walk`); luminance spikes (A->B->A) per pixel, attributed with debug renders `u_debug` 2 (material/flags), 4 (eye depth) and 5
+  (ground world point, for per-texel stability). Helpers: `flicker-probe.ts` (coplanar overlapping triangles of a square, all levels),
+  `flicker-alpha.ts` (atlas alpha per material), `flicker-model.ts`, `flicker-texdet.ts` (texture generation determinism: deterministic).
+- Fixed: 8x anisotropic filtering (the 623 GL textures, jf/mga, use LINEAR_MIPMAP_LINEAR only) made fine leaf/gravel textures shimmer
+  under motion (tree spikes -80 %); hard 0.5 alpha cut -> MSAA alpha-to-coverage with kga's alpha test > 0; per-material alpha as in
+  bj.a/ls: shaders 1 (fh) and 7 (mea) take fragment alpha from the vertex colour (solid: Varrock shields, material 91), materials with
+  the argb flag (ah.s, last material-table column) keep the generated alpha, all others are opaque with black texels cut;
+  camera-relative world rendering (no float32 rounding of ~400 000-unit coordinates); small ground uvs; mipmapped water normal slices
+  with a Toksvig-limited sun glint.
+- Remaining (measured): sub-pixel geometry at a distance (grass tuft blades, thin trims; 4x MSAA) is the bulk of what is left; the
+  frozen/time scenarios are flicker-free everywhere (no paging, no rebuild toggling). Fountain jets of Varrock (animated loc) still missing.
 
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).

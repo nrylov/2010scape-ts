@@ -9,7 +9,7 @@
 import type { SceneCache } from '../scene/region.ts';
 import { time } from '../scene/prof.ts';
 import { slice } from '../scene/sched.ts';
-import type { MaterialTable } from '../scene/materials.ts';
+import type { Material, MaterialTable } from '../scene/materials.ts';
 import { ByteBuffer } from './texgen/ByteBuffer.ts';
 import { IndexedSprite } from './texgen/IndexedSprite.ts';
 import { ProceduralTexture } from './texgen/ProceduralTexture.ts';
@@ -51,6 +51,21 @@ export function decodeSprite(bytes: Uint8Array): IndexedSprite {
   sprite.width = width; sprite.height = height; sprite.xOffset = xo[0]; sprite.yOffset = yo[0]; sprite.subWidth = ws[0]; sprite.subHeight = hs[0];
   sprite.palette = palette; sprite.pixels = pixels;
   return sprite;
+}
+
+/**
+ * Alpha channel a material's GL texture carries (bj.a / id.a + ls / fh in the 623 client):
+ *  - shaders 1 (fh, specular cube) and 7 (mea, environment map): ARGB is generated, but their texture env takes the fragment alpha
+ *    from the vertex colour (combine ALPHA = GL_REPLACE of PRIMARY_COLOR / PREVIOUS), so the face is solid whatever the texture alpha
+ *    (Varrock's shields and the fountain jets: material 91, shader 1, has alpha ~0.2 everywhere);
+ *  - the material's argb flag (ah.s) with any other shader: the generated alpha (alpha test > 0 + SRC_ALPHA blending);
+ *  - every other material: the opaque RGB variant (ve.a: alpha 255, pure black texels 0 = cut out).
+ */
+export function alphaMode(m: Material | undefined): 'argb' | 'opaque' | 'blackCut' {
+  if (!m) return 'argb';
+  if (m.shaderId === 1 || m.shaderId === 7) return 'opaque';
+  if (m.argb) return 'argb';
+  return 'blackCut';
 }
 
 /** 2x2 box filter of an RGBA8 image `size` pixels wide (what generateMipmap does for UNSIGNED_BYTE RGBA). */
@@ -101,8 +116,8 @@ export class TextureAtlas implements TextureLoader {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
-    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-    if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    // No anisotropic filtering: the 623 GL textures (jf / mga) use LINEAR_MIPMAP_LINEAR only. 8x anisotropy kept the fine leaf / gravel
+    // detail too sharp at grazing angles and it shimmered while the camera moved (tests/flicker.ts: tree/path spikes -80 %).
     this.texture = t;
     const pt = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, pt);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, LAYERS, 2);
@@ -215,7 +230,8 @@ export class TextureAtlas implements TextureLoader {
         try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, MATERIAL_BRIGHTNESS)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
         const layer = this.allocLayer();
         if (layer === undefined) { console.warn('texture atlas: every layer is pinned, material', id, 'stays untextured'); continue; }
-        const rgba = time('tex.toRgba', () => { const r = new Uint8Array(SIZE * SIZE * 4); for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = (p >>> 24) & 255; } return r; });
+        const mode = alphaMode(this.materials?.get(id));
+        const rgba = time('tex.toRgba', () => { const r = new Uint8Array(SIZE * SIZE * 4); for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = mode === 'argb' ? (p >>> 24) & 255 : mode === 'opaque' ? 255 : (p & 0xffffff) === 0 ? 0 : 255; } return r; });
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
         time('tex.upload', () => { gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SIZE, SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba); let src: Uint8Array<ArrayBuffer> = rgba; for (let lvl = 1, n = SIZE >> 1; n >= 1; lvl++, n >>= 1) { src = halve(src, n * 2); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, lvl, 0, 0, layer, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, src); } }); // CPU box-filter mip chain: no whole-array generateMipmap per batch
         this.layerOf.set(id, layer);
