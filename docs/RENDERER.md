@@ -83,12 +83,18 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Atlas paging (`render/textures.ts`): vertices carry the global material id (+1); an R32F map texture (`u_layerMap`) resolves id -> layer in the shader.
   512 layers, per-batch pins (`prepare(data, batchKey)` / `release`), least-recently-prepared unpinned layers are evicted when a new material needs one,
   a full atlas of pinned layers leaves the material untextured (counter `overflow`). Generation stays time-sliced through the atlas queue.
-- Water (high preset; `render/water.ts`, `waterGpu.ts`, shader `u_waterFx`): the client's 128x128x16 noise volume (fg seed 419684, 8 octaves, 0.6
-  persistence) is generated in the browser and is byte-identical to the original's (80 ms); normal volume = or.a's relief shader on the CPU; surface =
-  dca fragment shader (reflect view ray on the animated normal, sky cube lookup, fresnel * shore alpha, sun specular, fog). Vertex alpha carries the
-  distance to the shore in tiles (the original's per-vertex bed depth needs bed heights the builder does not model); the shore ramp (1.5 tiles), the
-  volume scale (8 tiles per repeat) and the 40 s period are not derived (em/dca texture-matrix inputs unknown). Shader 4 water (em: waves/foam) and
-  fountain water (shader 2 param 3, `mea` environment mapping) are not done; the default sky cube for regions without a sky record is the title set 682-687.
+- Water (high preset; 2026-12-20 rework, `render/waterNoise.ts`, `waterGpu.ts`, `scene/region.ts` bed*): as the 623 GL client draws it.
+  Underwater scene (vr: `cs.c = new js(1, ..)`): `um<x>_<y>` (one plane, opcode 1 = depth below the surface ground, added to the surface
+  heights as `cs.c.a(.., fca.d.t[0], ..)`) and `ul<x>_<y>` (unencrypted underwater locs: bridge pillars, sea weed, rocks), meshed into
+  the surface square's level-0 buffers under HD water tiles only; tinted per pixel as the sda programs: f = clamp(depth / (32 op14) +
+  op16 / 255), t = clamp(2f - 0.5), lit colour -> op13 water colour (per-overlay table, unit 6); near the far plane the bed rises to
+  the surface (sda waterPlane lift). Surface: material shader 4 and 8 (dca.b() is false, ls falls back to ap) = ap fixed function:
+  rgb = 2 (lit vertex colour + L), alpha = A + eye-linear ramp across the fog band, fog pulled in by one band, L/A from hi.A (bs ridged
+  noise 128x128x16, 4 s period, uv / 4), no material texture; shader 2 (nn) = material texture x colour + L at uv / 8, opaque
+  (texcoord turbulence not done). dca/em (reflection cube, `water.ts` normal volume) are not used by the 623 client. Bed vertices are
+  pushed behind coplanar bank ground (shore z-fight). Measured vs reference (loc-compare mean |diff|): Lumbridge river 34 -> 7.6,
+  Port Sarim 34 -> 12.8, Draynor 18 -> 13.3, Falador pond 37 -> 19.2. Open: um shore tiles' magenta overlay drawn as underlay (sm
+  behaviour for a -1 vertex colour unverified), underwater animated locs untinted.
 - Particles (`render/particles`): emitter types (archive 27 group 0), forces (group 1), emitters attached to model faces (Type 1 model footer flag 2,
   `scene/model.ts`; 152 emitter models used to fail to decode), spawned per 20 ms tick at random points of the face, normal +- yaw/pitch window, constant
   forces (gravity 8, wind 9), colour/alpha/size/speed ramps, billboards sorted far to near, SRC_ALPHA, no depth write, scene fog; high preset only. Not
