@@ -127,6 +127,7 @@ export class GameView {
     this.ui.membersWorld = () => session.world.members;
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
+    this.ui.commands.localCombatProvider = () => this.session.world.combat;
     this.ui.onConsoleMessage = text => this.devConsole.print(text);
     this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
