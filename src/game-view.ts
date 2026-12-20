@@ -349,9 +349,9 @@ export class GameView {
         ctrl: () => this.ui.input.isHeld(82),
         source: () => { const t = this.ui.input.target; return t ? { hash: t.hash, slot: t.slot, item: t.item } : undefined; },
         onWalk: (x, y) => this.setFlag(x, y),
+        onApproach: (k, a, b) => this.approachFlag(k, a, b),
         feedback: (kind) => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, kind === 'red'); },
       },
-        onApproach: (k, a, b) => this.approachFlag(k, a, b),
     });
     scene.start();
     const stream = this.stream = new RegionStreamer(scene, world);
