@@ -587,8 +587,9 @@ export class ClientWorld {
       }
       if (mask & 0x400) { const h = readSecondHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
       if (mask & 8) {
+        // Half-tile units: the server sends 2 * tile + size; the client (eu.a) aims at 256 * (value - 2 * region base).
         const x = r.add16(), y = r.le16(), npc = this.npcs.get(index);
-        if (npc) npc.faceTile = { x, y };
+        if (npc) npc.faceTile = { x, y, v: (npc.faceTile?.v ?? 0) + 1 };
       }
     }
   }
