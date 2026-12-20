@@ -69,6 +69,7 @@ export class Rs623Ui {
     private readonly stackedPointer: boolean;
     private pointer: Pointer = { x: -1, y: -1, down: false };
     private hovered: WidgetInstance | null = null;
+    private repeatOver = new Set<WidgetInstance>();
     private pressed: WidgetInstance | null = null;
     private viewport: Rs623ViewportRect | null = null;
     private errors = new Map<string, number>();
@@ -465,6 +466,8 @@ export class Rs623Ui {
             const me = ev as MouseEvent;
             if (kind === "leave") {
                 if (this.hovered?.alive) this.fire(this.hovered, 1404);
+                for (const q of this.repeatOver) if (q.alive && q !== this.hovered && q.listeners.get(1404)) this.fire(q, 1404);
+                this.repeatOver = new Set();
                 this.hovered = null; return;
             }
             const p = this.toLogical(me); this.pointer.x = p.x; this.pointer.y = p.y;
@@ -478,10 +481,15 @@ export class Rs623Ui {
                     if (w) this.fire(w, 1403, { mouseX: p.x, mouseY: p.y });
                 } else if (w) this.fire(w, 1412, { mouseX: p.x, mouseY: p.y });
                 // Widgets that listen only for the held pointer (1412) see every move over their area.
+                // Such a widget may also carry a leave hook (1404, e.g. the login text field restoring its normal sprites), which
+                // fires when the pointer leaves its area even though another widget on top holds the hover.
+                const nowOver = new Set<WidgetInstance>();
                 for (const q of this.painter.hits) {
-                    if (q.widget === w || !q.widget.listeners.get(1412) || q.widget.listeners.get(1403) || q.widget.listeners.get(1404)) continue;
-                    if (p.x >= q.clip[0] && p.y >= q.clip[1] && p.x < q.clip[2] && p.y < q.clip[3]) this.fire(q.widget, 1412, { mouseX: p.x, mouseY: p.y });
+                    if (q.widget === w || !q.widget.listeners.get(1412)) continue;
+                    if (p.x >= q.clip[0] && p.y >= q.clip[1] && p.x < q.clip[2] && p.y < q.clip[3]) { nowOver.add(q.widget); this.fire(q.widget, 1412, { mouseX: p.x, mouseY: p.y }); }
                 }
+                for (const q of this.repeatOver) if (!nowOver.has(q) && q.alive && q !== w && q.listeners.get(1404)) this.fire(q, 1404, { mouseX: p.x, mouseY: p.y });
+                this.repeatOver = nowOver;
                 if (over) ev.stopPropagation();
                 return;
             }
