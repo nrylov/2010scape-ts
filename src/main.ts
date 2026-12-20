@@ -16,6 +16,8 @@ import { clientPrefs } from './ui/prefs.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
+// The browser's own context menu (image/save-as) must never appear over the game: the client draws its own menus.
+stage.addEventListener('contextmenu', e => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault(); });
 const params = new URLSearchParams(location.search);
 
 async function boot() {
