@@ -11,7 +11,7 @@ import type { BuildState, FromWorker, ToWorker, WireBuild } from './scene-wire.t
 import { time } from '../scene/prof.ts';
 import { setBzip2Offload } from '../cache/container.ts';
 
-interface Slot { w: Worker; busy: number; tex: number; broken: boolean }
+interface Slot { w: Worker; busy: number; tex: number; broken: boolean; alive?: boolean; watchdog?: ReturnType<typeof setTimeout>; started?: number }
 export interface PoolBuild { result: WireBuild; slot: number }
 
 export class ScenePool {
@@ -30,14 +30,26 @@ export class ScenePool {
     for (let i = 0; i < size; i++) {
       const w = factory(), slot: Slot = { w, busy: 0, tex: 0, broken: false }, index = i;
       w.onmessage = (e: MessageEvent<FromWorker>) => time('pool.receive', () => this.receive(index, e.data)); // e.data: the structured-clone read happens here
-      w.onerror = e => { slot.broken = true; console.warn('scene worker failed', e.message); for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error('scene worker failed')); }
-        for (const x of this.unzipWaits.values()) x.reject(new Error('scene worker failed')); this.unzipWaits.clear(); // callers decompress themselves
-        for (const r of this.texWaits.values()) r(null); this.texWaits.clear(); };
+      w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message}`); };
+      // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
+      slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
       w.postMessage({ t: 'init', key: remote.key, nocache, socket } satisfies ToWorker);
       this.slots.push(slot);
     }
   }
   get size() { return this.slots.filter(s => !s.broken).length; }
+  /** Retires a worker: its build is rejected (the renderer meshes it on the main thread), other waits settle, later work goes elsewhere. */
+  private fail(index: number, why: string) {
+    const slot = this.slots[index]; if (!slot || slot.broken) return;
+    slot.broken = true; clearTimeout(slot.watchdog); console.warn(why);
+    try { slot.w.terminate(); } catch { /* already gone */ }
+    for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error(why)); }
+    for (const x of this.unzipWaits.values()) x.reject(new Error(why)); this.unzipWaits.clear(); // callers decompress themselves
+    for (const r of this.texWaits.values()) r(null); this.texWaits.clear();
+    this.dispatch();
+  }
+  /** a build that takes longer than this (ms) retires its worker (fallback: main thread); generous, a cold square under load takes ~2 s */
+  static buildTimeoutMs = 45000;
   /** A renderer's id in the workers; `onMesh` receives the loc meshes its picking entries reference. */
   client(onMesh: (key: string, mesh: LocMesh) => void): number { const id = ++this.nextClient; this.meshSinks.set(id, onMesh); return id; }
   dispose(client: number) { this.meshSinks.delete(client); this.broadcast({ t: 'dispose', client }); }
@@ -67,6 +79,7 @@ export class ScenePool {
       slot.busy++;
       this.waits.set(id, { resolve: r => { slot.busy--; job.resolve(r); this.dispatch(); }, reject: e => { slot.busy--; job.reject(e); this.dispatch(); }, slot: slotIndex });
       slot.w.postMessage({ t: 'build', id, client: job.client, sx: job.sx, sy: job.sy, level: job.level, state: job.state } satisfies ToWorker);
+      clearTimeout(slot.watchdog); slot.watchdog = setTimeout(() => { if (this.waits.has(id)) this.fail(slotIndex, 'scene worker build timed out'); }, ScenePool.buildTimeoutMs);
     }
   }
   private texWaits = new Map<number, (a: Int32Array | null) => void>();
@@ -77,7 +90,12 @@ export class ScenePool {
     if (best < 0) return Promise.resolve(null);
     const id = ++this.nextId, slot = this.slots[best];
     slot.tex++;
-    return new Promise<Int32Array | null>(resolve => { this.texWaits.set(id, resolve); slot.w.postMessage({ t: 'tex', id, tex, size, flipV, brightness, } satisfies ToWorker); }).finally(() => { slot.tex--; });
+    // no answer in 10 s (a stalled worker): null, the atlas generates it on the main thread rather than keep the square waiting
+    return new Promise<Int32Array | null>(resolve => {
+      const timer = setTimeout(() => { if (this.texWaits.delete(id)) { console.warn('scene worker texture timed out', tex); resolve(null); } }, 10000);
+      this.texWaits.set(id, a => { clearTimeout(timer); resolve(a); });
+      slot.w.postMessage({ t: 'tex', id, tex, size, flipV, brightness } satisfies ToWorker);
+    }).finally(() => { slot.tex--; });
   }
   private unzipWaits = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void }>();
   private unzipNext = 0;
@@ -91,6 +109,9 @@ export class ScenePool {
   recycle(slot: number, buf: ArrayBufferLike) { const s = this.slots[slot]; if (s && !s.broken && buf instanceof ArrayBuffer && buf.byteLength) s.w.postMessage({ t: 'recycle', buf } satisfies ToWorker, [buf]); }
 
   private receive(slot: number, m: FromWorker) {
+    const sl = this.slots[slot];
+    if (!sl.alive) { sl.alive = true; if (!sl.busy) clearTimeout(sl.watchdog); }
+    if (m.t === 'hello') return;
     if (m.t === 'raw') {
       this.stats.raw++;
       const w = this.slots[slot].w;
@@ -103,7 +124,7 @@ export class ScenePool {
     } else if (m.t === 'tex') {
       const r = this.texWaits.get(m.id); this.texWaits.delete(m.id); r?.(m.argb);
     } else if (m.t === 'built') {
-      const w = this.waits.get(m.id); if (!w) return; this.waits.delete(m.id);
+      const w = this.waits.get(m.id); if (!w) return; this.waits.delete(m.id); clearTimeout(sl.watchdog);
       if (m.result) { this.stats.builds++; this.stats.workerMs += m.result.ms; if (m.result.prof) this.prof[slot] = m.result.prof; w.resolve({ result: m.result, slot }); } else { this.stats.failed++; w.reject(new Error(m.err ?? 'build failed')); }
     }
   }

@@ -63,6 +63,7 @@ export type ToWorker =
   | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }
   | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
 export type FromWorker =
+  | { t: 'hello' }
   | { t: 'raw'; id: number; archive: number; group: number }
   | { t: 'meshes'; client: number; list: [string, LocMesh][] }
   | { t: 'built'; id: number; result?: WireBuild; err?: string }

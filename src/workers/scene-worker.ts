@@ -116,6 +116,7 @@ async function texture(m: Extract<ToWorker, { t: 'tex' }>) {
   post({ t: 'tex', id: m.id, argb }, argb ? [argb.buffer] : []);
 }
 
+post({ t: 'hello' }); // started (the pool's startup watchdog)
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
@@ -124,8 +125,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       // A JS5 connection of this worker's own (same relay): no main-thread hop per container. Any failure of it (refused, closed, timed
       // out) falls back to the main thread's connection for that request and every later one.
       let own: CacheConnection | undefined;
-      if (m.socket) try { own = new CacheConnection(m.socket); own.ready.catch(() => { own = undefined; }); } catch { own = undefined; }
-      const source = { request: (archive: number, group: number) => (archive === 255 && group === 255) || !own ? viaMain(archive, group) : own.request(archive, group).catch(() => { own = undefined; return viaMain(archive, group); }) };
+      const drop = (e: unknown) => { if (own) console.warn('scene worker: own JS5 connection dropped, using the page connection:', (e as Error)?.message ?? e); own = undefined; };
+      if (m.socket) try { own = new CacheConnection(m.socket, () => {}, 8000); own.ready.catch(drop); } catch (e) { drop(e); }
+      const source = { request: (archive: number, group: number) => (archive === 255 && group === 255) || !own ? viaMain(archive, group) : own.request(archive, group).catch(e => { drop(e); return viaMain(archive, group); }) };
       repo = new CacheRepository(source, m.key, m.nocache ? null : openGroupStore());
       ready = repo.initialise(); ready.catch(() => {});
       break;

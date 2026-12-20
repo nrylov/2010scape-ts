@@ -19,7 +19,8 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 ## World streaming and scene completeness (W07)
 - `src/scene/stream.ts` `RegionStreamer`: the server's RebuildNormal/RebuildDynamic packet (`world.lastRebuild`) is the loaded window (the squares it sent keys for).
   Squares entering get every render level meshed (ground level first, nearest first, levels near the player's plane before the rest); squares leaving are
-  evicted (`SceneRenderer.removeSquare`: vertex/index buffers, VAO, shadow map, terrain/placement/pick/loc caches). One serialised queue, all builders time-sliced (`sched.ts`).
+  evicted (`SceneRenderer.removeSquare`: vertex/index buffers, VAO, shadow map, terrain/placement/pick/loc caches). One priority queue; one build per scene worker in flight
+  (see "Scene workers"), else serial and time-sliced (`sched.ts`).
   Squares whose landscape file has no key or does not decode (the scratch server's keyless squares) are empty squares, never fatal (`SceneData.placements`).
 - Render levels (`SceneData.levelOf`, client `dda.b`): a tile/loc of plane p draws at level 0 if its flag has bit 8, one level lower if plane 1 has a bridge flag
   (bit 2), else at p. Batches are keyed `level << 16 | sx << 8 | sy` (`batchKey`); level 0 keys are the old plain keys.
@@ -36,6 +37,27 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Diagnostics: `window.__stream.stats` (window, built, evicted, rebuilt, composed, queue), `__scene.memory()` (batches, squares, vertices, GPU bytes, decode-cache sizes), `stats.hiddenRoofTiles`.
 - Not done: loc animations (ObjectAnim, seq locs draw in rest pose), contour types 2-5, large locs overhanging into neighbour squares, incremental loc re-mesh (a door
   change re-meshes its whole level of the square, ~300 ms in slices), exact fringe/overhang rules of the original roof removal (`hw.a` also keeps wall pieces of the building).
+
+## Scene workers (src/workers)
+- `ScenePool` (`pool.ts`): `navigator.hardwareConcurrency - 1` workers, at most 4, created with the first renderer; `?noworkers` (or a failed Worker) keeps every
+  build on the main thread, the old path, unchanged. Each worker (`scene-worker.ts`) runs the very same `SceneData.buildSquare` + `bucketIntoCells`; the main thread
+  sends the state a build reads (`BuildState`: XTEA key, live locs, var maps, composed terrain/placements, ObjectAnim forced locs, shadow light, flags) and gets the
+  cell-ordered vertex buffer transferred (recycled back after the GPU upload), cells, triangle tags, shadow map, material ids, and the side outputs `installBuild`
+  (`scene-wire.ts`) writes into the main `SceneData` (picking entries with their loc meshes, sent once per key in ~1 MB messages; animated locs; loc deps; contour
+  specs travel as numbers + height plane and get main-thread height closures back).
+- Cache in the workers: a `CacheRepository` of their own (verification, XTEA, gzip/bzip2, definitions, models), raw containers from their own JS5 connection to the
+  relay (fallback: the page's connection via `CacheRepository.remote()`; `CacheConnection` shares in-flight requests), the IndexedDB group store opened per worker;
+  while the store keeps missing, the network request is sent together with the lookup. The main repository's bzip2 containers >= 2 KB are decompressed in the
+  workers too (`setBzip2Offload`). Procedural material textures are generated in the workers (`render/texture-source.ts`, the atlas' GL-free half); the main thread
+  only uploads them.
+- Main thread per build: install side outputs, atlas prepare (waits for its own textures; prepares of concurrent builds overlap), GPU upload in 1 MB `bufferSubData`
+  chunks with a 2 ms slice budget (`SceneRenderer.uploadSliceMs`), then the level's batch is swapped atomically. Scheduling: one build per worker, the newest renderer
+  first (game scene before a title scene still loading).
+- Memory: past 6000 main-thread loc meshes the unreferenced ones are dropped (held until in-flight builds answered, workers resend on demand); workers drop their
+  model/loc-mesh caches past 6000/12000 between builds. `tests/perf.ts soak` (5 min teleport loop): batches, vertices, caches bounded per place.
+- Parity: `tests/worker-parity.test.ts` (bun, real Worker, scratch JS5 59310): vertex buffer, cells, tags, shadow, emitters, picking meshes, animated locs, deps and
+  material textures byte-identical to the main-thread path; `tests/worker-pixels.ts` (dev server): rendered frames of three places pixel-identical.
+- Timing counters: `__scene.workerStats` (build/worker/io/tex/upload ms), `__scene.pool.stats`, `pool.prof` (per worker prof.ts buckets).
 
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).
