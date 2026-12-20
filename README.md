@@ -1,4 +1,4 @@
-# 2010scape-web
+# 2010scape-ts
 
 TypeScript browser client for the revision-623 2010scape server. See docs/REQUIREMENTS.md and the research report
 in ~/Repositories/2010scape-client-research/REPORT.md. License: AGPL-3.0-only (code under src/cache and src/net is
