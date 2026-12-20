@@ -67,8 +67,8 @@ export class SceneRenderer {
   private follow?: () => { x: number; y: number } | undefined;
   private env: RegionEnvironment = DEFAULT_ENV;
   private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
-  /** Brightness setting 1..4 (ig.c.W): fga.b / tl.a scale the GL light-model ambient by 0.7 + 0.1 * W. The reference client after Auto Setup measures W = 4 (ambient x1.1 matches its untextured ground pixels). */
-  brightness = 4;
+  /** Brightness setting 1..4 (ig.c.W): fga.b / tl.a scale the GL light-model ambient by 0.7 + 0.1 * W. Default 3 (fp constructor); with it courtyard ground/wall/bush pixels match the reference within 2-5%. */
+  brightness = 3;
   private fboSize = [0, 0]; private fboSamples = 0;
   private raf = 0; private lastFrame = 0;
   private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
