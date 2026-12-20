@@ -129,6 +129,7 @@ export function lightModel(m: DecodedModel, ambient: number, contrast: number, l
 
 /** OSRS/623 texture-space coordinates of one face (mapping triangle P, M, N or the face itself). */
 function textureCoordinates(m: DecodedModel, f: number, out: Float32Array) {
+    if (m.faceUv && !Number.isNaN(m.faceUv[f * 6])) { for (let j = 0; j < 6; j++) out[f * 6 + j] = m.faceUv[f * 6 + j]; return; } // projected mapping types 1..3
     const k = m.texCoords ? m.texCoords[f] : -1;
     const p = k >= 0 && m.texP ? m.texP[k] : m.a[f], mm = k >= 0 && m.texM ? m.texM[k] : m.b[f], nn = k >= 0 && m.texN ? m.texN[k] : m.c[f];
     const px = m.x[p], py = m.y[p], pz = m.z[p];
