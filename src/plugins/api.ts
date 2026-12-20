@@ -169,6 +169,75 @@ export interface OverlayGraphics {
   tile(tileX: number, tileY: number, stroke?: string, fill?: string): void;
 }
 
+// ---- screen UI: overlays, info boxes, tooltips, sidebar panels (RuneLite-style; see docs/PLUGINS.md) ----
+/** Anchor of a screen overlay inside the 3D viewport; overlays sharing an anchor stack (use ctx.ui.tooltip for pointer tooltips). */
+export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'top-center';
+export interface ScreenOverlaySpec {
+  /** Unique within the plugin; the saved position is keyed by `<plugin id>:<id>`. */
+  id: string;
+  label?: string;
+  position?: OverlayPosition;
+  /** Alt+drag moves it (default true); the position is saved per overlay. */
+  draggable?: boolean;
+  /** Draws from (0,0) into a scratch 2D context (CSS pixels, at most 600x600) and returns the drawn size; nothing/zero size hides the overlay this frame. */
+  render(ctx: CanvasRenderingContext2D): { width: number; height: number } | void;
+}
+export interface ScreenOverlayHandle { remove(): void; resetPosition(): void }
+export type InfoBoxIcon = { item: number; amount?: number } | { sprite: number; frame?: number } | { text: string; color?: string };
+export interface InfoBoxSpec {
+  id: string;
+  icon: InfoBoxIcon;
+  /** Short text drawn at the bottom of the box (e.g. "5:32" or "99/99"). */
+  text(): string;
+  /** CSS colour of the text (default white). */
+  color?(): string;
+  /** Pointer-over text (colour tags `<col=rrggbb>` allowed). */
+  tooltip?(): string;
+  /** Lower sorts first. */
+  priority?: number;
+}
+export interface InfoBoxHandle { remove(): void }
+export interface SidebarPanelSpec {
+  /** Unique within the plugin. */
+  id: string;
+  /** Toolbar icon: a short text/emoji, or a function returning an image (e.g. an original sprite via ctx.ui.sprite). */
+  icon: string | (() => CanvasImageSource | undefined);
+  tooltip: string;
+  /** Lower sorts first (the plugin configuration button is always first). */
+  priority?: number;
+  /** Called when the panel is first shown; build DOM into `el`. Return a function to call on removal. */
+  mount(el: HTMLElement): void | (() => void);
+  /** Called while the panel is visible, about every 600 ms (refresh numbers here). */
+  refresh?(el: HTMLElement): void;
+}
+export interface SidebarPanelHandle { remove(): void; open(): void }
+/** The client's mouse-over text (top-left uptext in the original) and its top entry. */
+export interface HoverInfo {
+  /** Full original text with colour tags, e.g. `Attack<col=ffff00> Goblin<col=c0ff00> (level: 2)<col=ffffff> / 2 more options`. */
+  text: string;
+  option: string; target: string;
+  /** Number of menu entries under the pointer, including Cancel. */
+  count: number;
+  /** A right-click menu is open (no mouse-over text then). */
+  menuOpen: boolean;
+  /** Pointer in stage CSS pixels. */
+  x: number; y: number;
+}
+export interface UiApi {
+  addOverlay(spec: ScreenOverlaySpec): ScreenOverlayHandle;
+  addInfoBox(spec: InfoBoxSpec): InfoBoxHandle;
+  /** Shows a tooltip next to the pointer for the current frame (call each frame, e.g. from onRender/onTick). */
+  tooltip(text: string): void;
+  addPanel(spec: SidebarPanelSpec): SidebarPanelHandle;
+  hover(): HoverInfo | undefined;
+  /** Original cache sprite frame (undefined while it loads; the first call starts the load). */
+  sprite(id: number, frame?: number): CanvasImageSource | undefined;
+  /** Inventory-style item icon. */
+  itemIcon(id: number, amount?: number): CanvasImageSource | undefined;
+  /** The walk destination (red minimap flag) or undefined. World tile coordinates. */
+  destination(): { x: number; y: number; plane: number } | undefined;
+}
+
 // ---- context (what start() receives) ----
 export interface WorldApi {
   player(): LocalPlayerState;
@@ -235,6 +304,8 @@ export interface PluginContext {
   mouse(): { x: number; y: number; tile?: { x: number; y: number } };
   /** Present only when PluginPolicy.unsafePackets is on AND the plugin declared the 'unsafe-packets' capability. */
   readonly unsafe?: UnsafeApi;
+  /** Screen overlays, info boxes, tooltips and sidebar panels; everything added is removed when the plugin stops. */
+  readonly ui: UiApi;
   log(message: string): void;
 }
 

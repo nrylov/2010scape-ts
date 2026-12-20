@@ -150,7 +150,7 @@ export class GameView {
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
-    this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer });
+    this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer, destination: () => this.flag });
     // overhead stack wiring (rg.a): bar slot/timer heights feed the head-icon stack, whose top positions the hint icons; Yc picks the player bar frame
     { const w = session.world, keyIndex = (key: string) => Number(key.slice(1)); this.headIcons.barLayout = (key, npc) => this.hitsplats.barLayout(key, npc); this.hints.stackTop = key => this.headIcons.stackTop(key);
       this.hitsplats.altBar = key => key === 'self' ? !!w.priority : !!w.players.get(keyIndex(key))?.priority;

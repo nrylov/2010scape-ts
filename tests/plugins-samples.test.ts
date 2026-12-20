@@ -51,6 +51,7 @@ test('xp tracker accumulates gains from skill events, prunes idle skills and ren
   w.xp[14] = 45; obs.packet(ServerOp.Skill, Uint8Array.of(14));
   expect([...xp.rows.values()].map(r => [r.name, r.gained, r.level])).toEqual([['Attack', 40, 2], ['Mining', 35, 1]]);
   expect(xp.visible(performance.now() + 121_000)).toHaveLength(0);
+  m.setConfigValue('xp-tracker', 'overlay', true); // the game-view summary is opt-in (the sidebar panel is the default view)
   const draws: string[] = [];
   const ctx = { fillRect: () => draws.push('box'), fillText: (t: string) => draws.push(t), save() {}, restore() {} } as never;
   xp.onRender(makeGraphics(ctx, 512, 334, { tileToScreen: () => undefined, actors: { headOf: () => false } }, 1));
@@ -73,9 +74,9 @@ test('npc info overlay labels nearby NPCs from their definitions and tracks dama
   expect(texts).toContain('Damage dealt: 10');
   expect(fakeDefs.npc(1)!.name).toBe('Man');
 });
-test('the shipped set is wasd (on) plus three opt-in samples', () => {
+test('the shipped set: wasd, xp tracker, tooltips and status indicators on; the rest opt-in', () => {
   const m = new PluginManager(); for (const p of builtinPlugins()) m.register(p);
-  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false], ['view-distance', false], ['shift-drop', false]]);
+  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', true], ['npc-info', false], ['fps-meter', false], ['view-distance', false], ['shift-drop', false], ['tooltips', true], ['status-indicators', true], ['tile-indicators', false], ['ground-markers', false]]);
   for (const p of m.list()) { expect(p.version).toBeTruthy(); expect(p.tags?.length).toBeGreaterThan(0); expect(p.description).toBeTruthy(); }
 });
 

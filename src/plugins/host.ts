@@ -8,18 +8,22 @@ import { menuEntryId, menuKind, targetName } from './menu-api.ts';
 import type { PluginManager } from './manager.ts';
 import { WorldObserver } from './observer.ts';
 import { OverlayLayer } from './overlay.ts';
+import { ScreenOverlayRenderer } from './screen-overlay.ts';
 import type { DefsLike, HostServices, WidgetLike } from './world-api.ts';
 
 export interface PluginHostOptions {
   plugins: PluginManager; session: Session; ui: Rs623Ui; stage: HTMLElement; sceneCanvas: HTMLCanvasElement;
   scene: () => SceneRenderer | undefined; defs: () => MenuDefs | undefined;
   tileAtPointer: () => { x: number; y: number } | undefined; pointer: () => { x: number; y: number };
+  /** The walk destination (minimap flag), world tiles. */
+  destination?: () => { x: number; y: number; plane: number } | undefined;
 }
 
 /** Glue between the running game view and the plugin layer (events, overlay, mouse, packet and interaction taps). One per GameView. */
 export class PluginHost {
   readonly overlay: OverlayLayer;
   readonly observer: WorldObserver;
+  readonly screen: ScreenOverlayRenderer;
   private readonly offs: (() => void)[] = [];
   private readonly rawSend: Session['send'];
 
@@ -37,6 +41,14 @@ export class PluginHost {
     services.sendRaw = (op, body) => this.rawSend(op, body);
     this.observer = new WorldObserver(plugins, () => plugins.services);
     this.overlay = new OverlayLayer(o.stage, plugins, () => o.scene());
+    this.screen = new ScreenOverlayRenderer(o.stage, plugins);
+    plugins.ui.services = {
+      hover: () => { const h = ui.hoverState(); if (!h) return undefined; const p = o.pointer(), r = o.stage.getBoundingClientRect(); return { ...h, x: p.x - r.left, y: p.y - r.top }; },
+      sprite: (id, frame) => ui.painter.sprites.get(id)?.frames[frame],
+      itemIcon: (id, amount) => ui.itemIcon(id, amount),
+      destination: () => { const d = o.destination?.(); return d && { x: d.x, y: d.y, plane: d.plane }; },
+    };
+    this.offs.push(() => { plugins.ui.services = {}; });
 
     this.offs.push(session.onPacket((op, body) => { this.observer.packet(op, body); plugins.serverPacket(op, body); }));
     // Outgoing packets: plugins see them read-only; only unsafe plugins (policy off by default) can drop one.
@@ -93,7 +105,7 @@ export class PluginHost {
     w.onVar = (kind, id) => { onVar?.(kind, id); this.observer.varChanged(kind, id); };
     this.offs.push(() => { w.onHit = onHit; w.onObject = onObject; w.onVar = onVar; });
   }
-  layout(left: number, top: number, cssWidth: number, cssHeight: number, nativeWidth: number, nativeHeight: number) { this.overlay.layout(left, top, cssWidth, cssHeight, nativeWidth, nativeHeight); }
-  frame(now: number) { this.overlay.frame(now); }
-  dispose() { for (const f of this.offs.reverse()) f(); this.offs.length = 0; this.overlay.dispose(); }
+  layout(left: number, top: number, cssWidth: number, cssHeight: number, nativeWidth: number, nativeHeight: number) { this.overlay.layout(left, top, cssWidth, cssHeight, nativeWidth, nativeHeight); this.screen.layout(left, top, cssWidth, cssHeight); }
+  frame(now: number) { this.overlay.frame(now); this.screen.frame(); }
+  dispose() { for (const f of this.offs.reverse()) f(); this.offs.length = 0; this.overlay.dispose(); this.screen.dispose(); }
 }

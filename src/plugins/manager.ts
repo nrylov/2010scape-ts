@@ -2,6 +2,7 @@ import { CAMERA_BOUNDS, CAMERA_EXTENDED, RENDER_DEFAULTS, RENDER_LIMITS, type Ca
 import { coerceField, loadValues, validateSchema } from './config.ts';
 import { menuApi } from './menu-api.ts';
 import { makeWidgetApi, makeWorldApi, type HostServices } from './world-api.ts';
+import { PluginUiHub } from './ui-hub.ts';
 
 const PREFIX = 'rs623-plugin:';
 const store = (): { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem?(k: string): void } | undefined => { try { return (globalThis as unknown as { localStorage?: ReturnType<typeof store> }).localStorage; } catch { return undefined; } };
@@ -16,6 +17,8 @@ type Sub = { event: PluginEventName; fn: (e: never) => void };
 interface Entry {
   plugin: Plugin; source: 'builtin' | 'dynamic'; running: boolean; wanted: boolean; errors: number; recent: number[]; lastError?: string; disabledReason?: string;
   values: Record<string, ConfigValue>; subs: Sub[]; ctx?: PluginContext;
+  /** Removers of the overlays, info boxes and panels the plugin added (run on stop). */
+  cleanups: (() => void)[];
 }
 
 export class PluginManager {
@@ -26,6 +29,8 @@ export class PluginManager {
   readonly policy: PluginPolicy = { unsafePackets: false };
   errorPolicy: ErrorPolicy = { limit: 5, windowMs: 10_000 };
   services: HostServices = {};
+  /** Screen overlays, info boxes, tooltips and sidebar panels of all plugins (rendered by screen-overlay.ts and sidebar.ts). */
+  readonly ui = new PluginUiHub();
   private typingProbe: () => boolean = () => false;
   private lastTick = performance.now();
   /** Set when a plugin changed the camera this frame; the renderer applies it and clears it. */
@@ -60,7 +65,7 @@ export class PluginManager {
     let stored: unknown; try { stored = JSON.parse(store()?.getItem(PREFIX + plugin.id + ':config') ?? '{}'); } catch { /* corrupt config: use defaults */ }
     let wanted = plugin.enabledByDefault ?? false;
     try { const s = store()?.getItem(PREFIX + plugin.id + ':enabled'); if (s !== null && s !== undefined) wanted = s === '1'; } catch { /* default */ }
-    this.entries.push({ plugin, source, running: false, wanted, errors: 0, recent: [], values: loadValues(plugin.config, stored), subs: [] });
+    this.entries.push({ plugin, source, running: false, wanted, errors: 0, recent: [], values: loadValues(plugin.config, stored), subs: [], cleanups: [] });
     this.reconcile();
     this.changed();
   }
@@ -126,12 +131,14 @@ export class PluginManager {
     for (const o of this.entries) if (o !== e && o.running && (o.plugin.dependencies ?? []).includes(e.plugin.id)) { this.stopWithDependents(o, `dependency ${e.plugin.id} stopped`); }
     this.stopEntry(e); if (reason && reason !== 'unregistered') e.disabledReason = reason;
   }
-  private clearSubs(e: Entry) { e.subs.length = 0; }
+  private clearSubs(e: Entry) { e.subs.length = 0; for (const f of e.cleanups.splice(0).reverse()) try { f(); } catch { /* ignore */ } }
 
   // ---- errors ----
   private safe<T>(e: Entry, hook: string, fn: () => T): T | undefined {
     try { return fn(); } catch (err) { this.recordError(e, hook, err); return undefined; }
   }
+  /** Runs `fn` as a hook of a running plugin (errors are counted and isolated like any hook); used by the screen UI renderers. */
+  guard<T>(id: string, hook: string, fn: () => T): T | undefined { const e = this.find(id); return e?.running ? this.safe(e, hook, fn) : undefined; }
   private errorSeq = 0;
   private recordError(e: Entry, hook: string, err: unknown) {
     this.errorSeq++;
@@ -184,6 +191,7 @@ export class PluginManager {
           self.services.sendRaw?.(op, body);
         } };
       },
+      ui: this.ui.api(id, f => e.cleanups.push(f)),
       log: m => console.log(`[plugin ${id}]`, m),
     };
   }

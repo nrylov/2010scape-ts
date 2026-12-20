@@ -40,6 +40,11 @@ const CSS = `
 .pp-msg{font-size:11px;min-height:14px;margin-top:3px;word-break:break-word}.pp-ok{color:#6fe04a}.pp-no{color:#ff7b6b}
 .pp-empty{color:#a89a78;text-align:center;padding:16px}.pp-foot{padding:3px 8px;font-size:10px;color:#a89a78;border-top:1px solid #1c150c;background:#2f281e}
 @media (max-width:520px){.pp-panel{top:4px;right:4px;left:4px;bottom:4px;width:auto}}
+.pp-gear{background:none;border:0;padding:0 2px;cursor:pointer;color:#c8b88a;line-height:0}.pp-gear:hover{color:#ff981f}.pp-gear-dim{opacity:.45}
+.pp-btn.pp-dock{position:static;transform:none;writing-mode:initial;opacity:1;border:0;border-radius:0;background:none;padding:0;width:30px;height:30px;display:flex;align-items:center;justify-content:center;color:#c8b88a}
+.pp-btn.pp-dock:hover,.pp-btn.pp-dock.pp-on{color:#ff981f;background:#4a4033}.pp-btn.pp-dock.pp-bad{color:#ff4a3a}
+.rsb .pp-panel{position:static;inset:auto;width:100%;height:100%;border:0;box-shadow:none}
+@media (max-width:520px){.rsb .pp-panel{width:100%}}
 `;
 type Attrs<K extends keyof HTMLElementTagNameMap> = Partial<HTMLElementTagNameMap[K]> & { cls?: string; aria?: Record<string, string> };
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Attrs<K> = {}, ...kids: (Node | string)[]) => {
@@ -83,9 +88,11 @@ export class PluginPanel {
     if (inside) e.stopImmediatePropagation(); // stops the game's listeners only: the default action (typing into a field) still happens
   };
 
-  constructor(private readonly plugins: PluginManager, parent: HTMLElement = document.body) {
+  /** `dock`: the sidebar hosting this panel (the button then lives in its toolbar and the panel in its content area). */
+  constructor(private readonly plugins: PluginManager, parent: HTMLElement = document.body, private readonly dock?: { panelParent: HTMLElement; onToggle(open: boolean): void }) {
     this.button.setAttribute('data-plugin-ui', '');
     this.button.onclick = () => this.toggle();
+    if (dock) { this.button.classList.add('pp-dock'); this.button.textContent = ''; this.button.append(gearIcon()); }
     parent.append(el('style', { textContent: CSS }), this.button);
     for (const t of ['keydown', 'keyup', 'keypress'] as const) window.addEventListener(t, this.onKey, true);
     this.off = plugins.onChange(() => this.schedule());
@@ -99,6 +106,7 @@ export class PluginPanel {
     if (open && !this.isOpen) this.returnFocus = document.activeElement;
     this.panel.classList.toggle('open', open); this.button.classList.toggle('pp-on', open);
     this.capture = undefined; this.ui.open = open; this.save();
+    this.dock?.onToggle(open);
     if (open) { this.render(); if (focus) (this.body.querySelector('.pp-search') as HTMLElement | null ?? this.panel.querySelector('button'))?.focus(); }
     else if (focus && this.panel.contains(document.activeElement)) { (this.returnFocus as HTMLElement | null)?.focus?.(); (document.activeElement as HTMLElement | null)?.blur?.(); }
   }
@@ -116,7 +124,7 @@ export class PluginPanel {
     this.panel.append(this.head, this.tabs, this.body, el('div', { cls: 'pp-foot', id: 'pp-policy' }));
     this.panel.addEventListener('pointerdown', () => { this.dragging = true; });
     window.addEventListener('pointerup', () => { if (this.dragging) { this.dragging = false; this.schedule(); } }, true);
-    this.button.parentElement!.append(this.panel);
+    (this.dock?.panelParent ?? this.button.parentElement!).append(this.panel);
     this.built = true;
   }
   private schedule() { this.badge(); if (this.isOpen && !this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); }); }
@@ -190,7 +198,9 @@ export class PluginPanel {
   private row(p: PluginInfo, conflicts: ReturnType<typeof findConflicts>): HTMLElement {
     const name = el('button', { cls: 'pp-name', type: 'button', title: p.config?.length ? 'Open settings' : 'Details' }, p.name, el('small', { textContent: p.version ? ` ${p.version}` : '' }));
     name.setAttribute('data-focus', 'open-' + p.id); name.onclick = () => this.show(p.id);
-    const row = el('div', { cls: 'pp-row' }, el('div', { cls: 'pp-top' }, name, this.sw(p)));
+    const gear = el('button', { cls: 'pp-gear', type: 'button', title: p.config?.length ? `Configure ${p.name}` : `${p.name} details`, aria: { label: `Configure ${p.name}` } }, gearIcon(14)); gear.setAttribute('data-focus', 'gear-' + p.id); gear.onclick = () => this.show(p.id);
+    if (!p.config?.length) gear.classList.add('pp-gear-dim');
+    const row = el('div', { cls: 'pp-row' }, el('div', { cls: 'pp-top' }, name, gear, this.sw(p)));
     row.dataset.plugin = p.id;
     if (p.description) row.append(el('div', { cls: 'pp-desc', textContent: p.description }));
     const meta = el('div', { cls: 'pp-meta' }, ...this.status(p, conflicts)); for (const t of p.tags ?? []) meta.append(el('span', { cls: 'pp-tag', textContent: t }));
@@ -222,6 +232,7 @@ export class PluginPanel {
       const reset = btn('Reset all settings to defaults', () => { this.plugins.resetConfig(p.id); }); reset.setAttribute('data-focus', 'reset-' + p.id);
       out.push(el('div', { cls: 'pp-btns' }, reset));
     } else out.push(el('div', { cls: 'pp-meta', textContent: 'This plugin has no settings.' }));
+    if ([...this.plugins.ui.overlays.values(), ...this.plugins.ui.infoBoxes.values()].some(o => o.plugin === p.id)) out.push(el('div', { cls: 'pp-btns' }, btn('Reset overlay positions', () => { this.plugins.ui.resetPositions(p.id); if (this.plugins.ui.infoBoxes.size) this.plugins.ui.setPosition('infoboxes', undefined); }, 'Alt+drag moves overlays; this puts them back in their default place')));
     if (p.source === 'dynamic') out.push(el('div', { cls: 'pp-btns' }, btn('Remove plugin', () => { removeDynamicPlugin(this.plugins, p.id); this.show('list'); })));
     return out;
   }
@@ -319,5 +330,13 @@ export class PluginPanel {
         el('label', {}, auto, ' load at startup (remembered in this browser)')),
     ];
   }
+}
+/** RuneLite-like wrench/gear glyph (inline SVG, inherits the text colour). */
+function gearIcon(size = 18): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size)); svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute('d', 'M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z');
+  svg.append(path); return svg;
 }
 const CSS_escape = (s: string) => (globalThis as { CSS?: { escape(s: string): string } }).CSS?.escape(s) ?? s.replace(/["\\]/g, '\\$&');

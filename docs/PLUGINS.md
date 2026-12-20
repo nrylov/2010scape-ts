@@ -53,6 +53,20 @@ export default {
 - **overlay graphics** `g`: `ctx`, `width`, `height`, `tileToScreen(x, y, heightAboveGround)`, `tileCenterToScreen`, `tilePolygon`, `actorToScreen(ref, 'head'|'center'|'feet')`,
   `text(str, x, y, style)`, `tile(x, y, stroke, fill)`. Coordinates are tiles (fractional allowed), results are overlay pixels or `undefined` behind the camera.
 - **render** `ctx.render.get/set/reset`: `{drawDistance, fogScale, fogEnabled}` of the 3D view, applied the next frame. `drawDistance` is the far plane / cull distance in tiles from the eye: `0` = the original (29 tiles, 22 in low detail), else 16..104 (clamped; 104 is the loaded scene width, nothing exists further and streaming more regions is not implemented). `fogScale` 0.25..4 multiplies fog start/end (end = draw distance x scale; 1 = original GL values exactly); `fogEnabled` true/false forces fog, `undefined` = the preset. Shared by all plugins (last write wins); defaults leave the renderer untouched.
+- **ui** (`ctx.ui`, `ui-hub.ts`; everything added is removed automatically when the plugin stops):
+  - `addOverlay({id, position, draggable, render(ctx2d) => {width, height}})`: a RuneLite screen overlay. `render` draws from (0,0) on a scratch 2D
+    context in CSS pixels (max 600x600) each frame and returns the size; the host (`screen-overlay.ts`) shows it in a DOM canvas anchored to the 3D
+    viewport (`top-left` below the original mouse-over text, `top-right`, `top-center`, `bottom-left`, `bottom-right`; same-anchor overlays stack).
+    **Alt + drag** moves it (dashed outline while Alt is held); positions are saved per overlay in `rs623-plugins:overlays` (`resetPosition()`).
+  - `addInfoBox({id, icon: {item, amount} | {sprite, frame} | {text, color}, text(), color?(), tooltip?(), priority?})`: a 35x35 RuneLite info box
+    (icon from the cache: item icon or original sprite, short text bottom-right). All boxes share one row at the top-left of the viewport
+    (movable as one group, key `infoboxes`); pointing at a box shows its tooltip.
+  - `tooltip(text)`: shows `text` (`<col=rrggbb>` tags honoured) next to the pointer for the current frame; call it every frame (onRender).
+  - `addPanel({id, icon, tooltip, priority, mount(el), refresh?(el)})`: a sidebar panel; `icon` is text/emoji or a function returning an image
+    (e.g. `() => ctx.ui.sprite(197)`); `mount` builds DOM once, `refresh` runs every 600 ms while visible. `open()` shows it.
+  - `hover()`: the client's mouse-over state `{text, option, target, count, menuOpen, x, y}` (the original top-left text, its top entry, menu size).
+  - `sprite(id, frame)`, `itemIcon(id, amount)`: original cache images (undefined while loading), `destination()`: the walk flag tile.
+  Hooks of these callbacks are isolated like any other hook (`PluginManager.guard`).
 - **mouse()**, **isTyping()**, **log()**, **config** (below), **unsafe** (below).
 
 ## Lifecycle and registry
@@ -64,9 +78,18 @@ export default {
   auto-disable it (not persisted; re-enabling resets the counter). A failing `start` leaves it disabled. A throwing `onMenu` restores the menu as it was.
 - **Config**: schema of typed fields (`boolean`, `number` with min/max/step/integer, `string` with maxLength/multiline, `select`, `color`). Values live in `ctx.config`
   (a live object; writes validate, clamp and persist to `rs623-plugin:<id>:config`); invalid stored values fall back to the default.
-- **Settings panel** (`panel.ts`, helpers in `settings.ts`): a small "PLUGINS" handle on the left screen edge (login screen and game; turns red when a plugin has errors) or **Alt+P**; Escape closes it. Overlay only (fixed position, never resizes the canvas); its DOM is built on first open, so a closed panel costs the handle, one window key listener (Alt+P/Escape) and a badge refresh. Open/closed state, page, search and tag filter persist in `rs623-plugins:ui`.
-  - **List**: search (name, description, tags, author), tag chips plus `enabled`, switches, status badges (ON, WAITING, N ERRORS/FAILED, KEY CONFLICT, RESTART NEEDED, LOADED).
-  - **Settings page** per plugin: version/author/dependencies, switch, controls from the config schema (number with min and max = slider + numeric box applying live, toggle, select, colour picker + hex, text, key capture), per-field and whole-plugin reset, error text with **Disable plugin** / **Clear error**, key-conflict warnings, "Restart plugin" hint.
+- **Sidebar** (`sidebar.ts`, RuneLite/Scorpia layout): always on the right edge of the page (login screen and game). A 30 px icon **toolbar** holds
+  the plugin configuration (gear, also **Alt+P**) first, then one button per panel plugins add with `ctx.ui.addPanel` (XP Tracker with the original
+  Attack sprite, Ground markers ⌖), and `»` at the bottom to hide it (**Alt+Shift+P**; a small `‹` tab on the edge brings it back). Clicking a button
+  opens its 250 px **panel** beside the toolbar (one at a time; the same button or × closes it). The sidebar never covers the game: it sets the
+  `#stage` element's `right` to its width (30, or 280 with a panel open, 0 when hidden) and fires `resize`, so the game view and the login screen lay
+  out from the narrower stage with the original display-mode rules (`src/layout/display.ts`): fixed mode keeps the 765x503 frame centred in what
+  is left, resizable/fullscreen interface space = the stage size (the server is told the new size as usual). Input stays aligned because every
+  hit test uses the canvases' own rectangles. Below 640 px window width an open panel overlays the game instead (phones; the toolbar still
+  reserves its 30 px). Hidden/active state persists in `rs623-sidebar`.
+- **Configuration panel** (`panel.ts`, helpers in `settings.ts`, now docked in the sidebar): its DOM is built on first open; while closed the only costs are the toolbar button, one window key listener (Alt+P/Escape) and a badge refresh (the gear turns red when a plugin has errors). Open/closed state, page, search and tag filter persist in `rs623-plugins:ui`.
+  - **List**: search (name, description, tags, author), tag chips plus `enabled`, switches, a gear per row opening its settings, status badges (ON, WAITING, N ERRORS/FAILED, KEY CONFLICT, RESTART NEEDED, LOADED).
+  - **Settings page** per plugin: version/author/dependencies, switch, "Reset overlay positions" for plugins with screen overlays/info boxes, controls from the config schema (number with min and max = slider + numeric box applying live, toggle, select, colour picker + hex, text, key capture), per-field and whole-plugin reset, error text with **Disable plugin** / **Clear error**, key-conflict warnings, "Restart plugin" hint.
   - **Backup & install** tab: Export (JSON in a box, Download), Import (paste or file; unknown plugins skipped, values clamped), Reset all (config and enabled state; loaded plugins stay), and the loader below.
   - Additive schema/metadata for the UI: `ConfigField.ui: 'key'` (value is a `KeyboardEvent.code`, `'None'` = unbound; select fields keep their allowed options), `ConfigField.restart: true` (read only in `start`: the panel offers to restart the plugin when it changes while running), `PluginMeta.keys` (fixed bindings). Two **enabled** plugins claiming the same key (fixed or configured) are flagged on both. `PluginManager.clearErrors(id)` is new.
   - Plain DOM on `document.body` in a brown stone palette (not original sprite art). Keys typed into the panel never reach the game; with the panel closed nothing but Alt+P is intercepted.
@@ -96,16 +119,21 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 | --- | --- | --- |
 | `wasd-camera` | on | keys, camera, camera limits, config schema |
 | `menu-swapper` | off | `onMenu`, entry ids, `setLeftClick` (Attack on NPCs, Bank on bankers, custom `Option@Target` rules) |
-| `xp-tracker` | off | `skill` event, `onRender` text/boxes, per-hour rate, config |
 | `npc-info` | off | `world.npcs` + defs, `actorToScreen`, `tile`, `hitsplat` event hit tracker |
 | `view-distance` | off | zoom beyond the original range (0.25..4, configurable limits, mouse wheel over the 3D view only, hotkeys `=`/`-`/`0` configurable, smoothed, remembered) and draw distance / fog multiplier / fog on-off. Enable it in the plugin panel (Alt+P); disabling restores the original limits and renderer |
 | `shift-drop` | off | `onMenuReorder` with modifiers: hold Shift (or Ctrl/Alt) and left-click an inventory item to run its own **Drop** option (hover text reads `Drop <item>`). Config: modifier key, mode (`hold-to-drop`, `drop-unless-held` = reverse, `always`), never-drop name list (comma separated, trailing `*` prefix), also bank-side inventory (763) / deposit box (11). Items without a Drop option (Destroy, Release, Use-only) and `Use X ->` target mode are untouched; dragging is unchanged (a drag never runs the default entry). The original 623 client has no shift-drop (shift only matters for the debug `shiftclick` console command and key bindings); Ctrl-click means run in the original, so Shift is the default. Bank views normally offer no Drop, so the bank setting only matters where one exists |
+| `tooltips` | on | RuneLite mouse tooltips: the left-click action and target next to the pointer, from the client's own mouse-over text (`Attack Goblin (level: 2)` with the original level colour; over interfaces too, e.g. `Drink Antifire (4)`). Config: position cursor/fixed box, level colours, "/ N more options", Examine-only targets, Walk here, over interfaces |
+| `status-indicators` | on | RuneLite timers/boosts as info boxes: potion effects with the 4-dose potion's icon and time left (red below a configurable number of seconds), boosted (green) / drained (red) levels as `level/base` with the original skill sprite. Durations are the scratch server's (read-only `~/Repositories/2010scape/packages/gameplay/src`: `items/potions.ts` antifire 600 ticks, super antifire 600, overload 500, recover special lockout 50; `combat/toxins.ts` antipoison 150, super antipoison / anti-p supermix 600, antipoison+ / antidote+ mix 900, antipoison++ 1200, Sanfew serum 600 poison + 1500 disease). Drinking is recognised from the server message `You drink some of your <name>.`, ends with the `... worn off` messages and death; counted down per game tick (600 ms). Config: potion timers, warning seconds/colour, boosts off/combat/all |
+| `xp-tracker` | on | Sidebar **XP Tracker** panel: per skill this session (original skill icon sprites 197-222/3028 from the stats tab, interface 320) gained XP, XP/h, XP left, actions left (average XP per gain), time to level, progress bar, per-skill and total reset; optional game-view summary (config `overlay`) |
+| `tile-indicators` | off | RuneLite tile indicators on the 3D overlay (terrain-following tile polygons): destination tile (walk flag), current true tile, hovered tile, optionally NPC/player true tiles, each toggle with its colour; border width and fill opacity |
+| `ground-markers` | off | RuneLite ground markers: **Shift + right-click** a tile in the 3D view > `Mark tile` / `Unmark tile` (menu entry mode shift/always/off) or a bindable key; markers are saved per 64x64 region in `rs623-plugin:ground-markers:points`; the sidebar panel lists the current region's markers and clears them |
 | `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
 
 ## Host wiring (what was added outside `src/plugins/`)
 
 - `src/game-view.ts`: creates `PluginHost` (overlay layer, packet/mouse/interaction taps), calls `host.layout/frame/hookWorld/dispose`, emits public chat, `plugins.login()` on show.
-- `src/main.ts`: registers the shipped plugins, creates the panel and restores remembered dynamic plugins.
+- `src/main.ts`: registers the shipped plugins, creates the sidebar (`PluginSidebar`, which owns the configuration panel; `window.__sidebar`, `__pluginPanel`) and restores remembered dynamic plugins.
+- `src/game-view.ts`: passes `destination: () => this.flag` to the host (walk flag for tile plugins). `src/ui/Rs623Ui.ts`: `hoverState()` and `itemIcon()` for `ctx.ui.hover/itemIcon`. `host.ts` creates the `ScreenOverlayRenderer` (screen overlays, info boxes, tooltip; z-index 3/4 over the interfaces) next to the 3D overlay layer.
 - `src/ui/input.ts` (`Input.reorder`), `src/ui/Rs623Ui.ts` (`refreshMenuHover`, scene-entry reorder) and `src/plugins/menu-reorder.ts`: the `onMenuReorder` chain; `host.ts` sets `input.reorder` and tracks modifiers.
 - `src/menu/index.ts`: plugin entry views carry ids (`entryView`), and the de-prioritisation lift above.
 - `PluginHost` wraps `session.send`, `ui.input.perform`, `runtime.script` and the world's `onHit/onObject/onVar` callbacks (restored on dispose).
@@ -113,9 +141,13 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 ## Tests
 
 `tests/plugins.test.ts`, `plugins-settings.test.ts` (export/import/conflicts), `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-shift-drop.test.ts` (menu hook ordering, modifiers, items without Drop), `tests/plugins-shift-drop-flow.ts` (WebKit: panel entry, Shift+click drops, plain click wields; `local/shift-drop-*.png`), `tests/plugins-flow.ts`
-(WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`) and `tests/plugins-ui-flow.ts` (panel UI on the login screen and in game, screenshots `local/plugins-ui-*.png`).
+(WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`), `tests/plugins-ui.test.ts` (UI hub, tooltips, status timers/boosts, XP stats, ground markers, tile indicators) and `tests/plugins-sidebar-flow.ts` (WebKit: sidebar geometry in fixed/resizable mode, toggles/config, tooltip over a Man and an inventory potion, real antifire + super attack drinks on the scratch server, XP panel, Shift+right-click Mark tile, destination tile, Alt+drag; `local/plugins-sidebar-*.png`) and `tests/plugins-ui-flow.ts` (panel UI on the login screen and in game, screenshots `local/plugins-ui-*.png`).
 
 ## Known limits
+
+- Tile overlays are drawn on the 2D layer above the 3D scene without depth: a marked tile behind a wall or under a roof still shows (RuneLite behaves the same for ground markers). Plane changes are respected (only the current plane is drawn).
+- Potion timers start from the server's drink message, so a timer started before the page loaded (or before the plugin was enabled) is unknown until the next dose; the server sends no potion varp in 623. Prayer renewal / later potions are not in the October 2010 game.
+- The skill-icon sprite ids are read from the live stats interface (320) and checked visually; Constitution uses sprite 203.
 
 - `inScene` for pointer events is the viewport rectangle; an interface or open menu drawn over it still counts as "in scene".
 - `widgetChanged` is polled per game tick (max 200 events per tick) and reports interface revisions, not individual field diffs.

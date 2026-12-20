@@ -390,6 +390,14 @@ export class Rs623Ui {
     refreshMenuHover() { if (!this.menu.open) { this.refreshHover(); this.dirty = true; } }
     private hoverText: string | undefined;
     private hoverMenu = new Rs623Menu();
+    /** Plugins (tooltips): the current mouse-over text and its top entry; undefined when there is none. */
+    hoverState(): { text: string; option: string; target: string; count: number; menuOpen: boolean } | undefined {
+        if (this.menu.open) return { text: '', option: '', target: '', count: this.menu.count, menuOpen: true };
+        const top = this.hoverMenu.top; if (!this.hoverText) return undefined;
+        return { text: this.hoverText, option: top?.option ?? '', target: top?.target ?? '', count: this.hoverMenu.count, menuOpen: false };
+    }
+    /** Plugins (info boxes): an inventory-style item icon. */
+    itemIcon(itemId: number, count = 1) { return this.icons.icon(itemId, count, 0); }
     /** Recomputes the mouse-over text (top menu entry + "N more options") for the pointer position. */
     private refreshHover() {
         const { x, y } = this.input.pointer;

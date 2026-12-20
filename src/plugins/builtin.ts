@@ -6,7 +6,11 @@ import { ShiftDropPlugin } from './samples/shift-drop.ts';
 import { WasdCameraPlugin } from './samples/wasd-camera.ts';
 import { ViewDistancePlugin } from './samples/view-distance.ts';
 import { XpTrackerPlugin } from './samples/xp-tracker.ts';
+import { TooltipsPlugin } from './samples/tooltips.ts';
+import { StatusIndicatorsPlugin } from './samples/status-indicators.ts';
+import { TileIndicatorsPlugin } from './samples/tile-indicators.ts';
+import { GroundMarkersPlugin } from './samples/ground-markers.ts';
 
-/** The plugins that ship with the client, in load order. Only the WASD camera is on by default. */
-export const builtinPlugins = (): Plugin[] => [new WasdCameraPlugin(), new MenuSwapperPlugin(), new XpTrackerPlugin(), new NpcInfoPlugin(), new FpsMeterPlugin(), new ViewDistancePlugin(), new ShiftDropPlugin()];
-export { ShiftDropPlugin, ViewDistancePlugin, FpsMeterPlugin, MenuSwapperPlugin, NpcInfoPlugin, WasdCameraPlugin, XpTrackerPlugin };
+/** The plugins that ship with the client, in load order. On by default: WASD camera, XP tracker (sidebar panel), mouse tooltips, status indicators. */
+export const builtinPlugins = (): Plugin[] => [new WasdCameraPlugin(), new MenuSwapperPlugin(), new XpTrackerPlugin(), new NpcInfoPlugin(), new FpsMeterPlugin(), new ViewDistancePlugin(), new ShiftDropPlugin(), new TooltipsPlugin(), new StatusIndicatorsPlugin(), new TileIndicatorsPlugin(), new GroundMarkersPlugin()];
+export { TooltipsPlugin, StatusIndicatorsPlugin, TileIndicatorsPlugin, GroundMarkersPlugin, ShiftDropPlugin, ViewDistancePlugin, FpsMeterPlugin, MenuSwapperPlugin, NpcInfoPlugin, WasdCameraPlugin, XpTrackerPlugin };

@@ -48,10 +48,10 @@ await p.fill('.pp-search', '');
 await p.click('.pp-chip:has-text("camera")'); await p.waitForTimeout(150);
 check('tag chip filters', await p.evaluate(() => [...document.querySelectorAll('.pp-row')].filter(r => !(r as HTMLElement).hidden).length) >= 1);
 await p.click('.pp-chip:text-is("All")');
-await p.click('[data-plugin="xp-tracker"] .pp-sw'); await p.waitForTimeout(200);
-check('switch enables a plugin', await p.evaluate(() => (window as any).__plugins.isEnabled('xp-tracker')));
-await p.click('[data-plugin="xp-tracker"] .pp-sw'); await p.waitForTimeout(150);
-check('switch disables again', !(await p.evaluate(() => (window as any).__plugins.isEnabled('xp-tracker'))));
+await p.click('[data-plugin="npc-info"] .pp-sw'); await p.waitForTimeout(200);
+check('switch enables a plugin', await p.evaluate(() => (window as any).__plugins.isEnabled('npc-info')));
+await p.click('[data-plugin="npc-info"] .pp-sw'); await p.waitForTimeout(150);
+check('switch disables again', !(await p.evaluate(() => (window as any).__plugins.isEnabled('npc-info'))));
 
 // ---- settings page: slider, toggle, key capture, reset
 await p.click('[data-plugin="view-distance"] .pp-name'); await p.waitForTimeout(200);
@@ -92,16 +92,16 @@ check('Disable button stops the plugin', !(await p.evaluate(() => (window as any
 await p.click('button:has-text("Remove plugin")'); await p.waitForTimeout(150);
 
 // ---- export / import / reset all
-await p.evaluate(() => { const m = (window as any).__plugins; m.setEnabled('wclash', false); m.unregister('wclash'); m.setEnabled('wasd-camera', true); m.setConfigValue('wasd-camera', 'yawSpeed', 2); m.setEnabled('xp-tracker', true); });
+await p.evaluate(() => { const m = (window as any).__plugins; m.setEnabled('wclash', false); m.unregister('wclash'); m.setEnabled('wasd-camera', true); m.setConfigValue('wasd-camera', 'yawSpeed', 2); m.setEnabled('npc-info', true); });
 await p.click('.pp-tabs button:has-text("Backup")'); await p.waitForTimeout(200);
 await p.click('button:text-is("Export")'); await p.waitForTimeout(150);
 const json = await p.inputValue('.pp-backup');
 check('export produces the settings JSON', JSON.parse(json).format === 'rs623-plugin-settings' && JSON.parse(json).plugins['wasd-camera'].config.yawSpeed === 2);
 await shot('game-backup');
 await p.click('button:text-is("Reset all")'); await p.waitForTimeout(200);
-check('reset all restores defaults', (await cfg('wasd-camera', 'yawSpeed')) === 0.5 && !(await p.evaluate(() => (window as any).__plugins.isEnabled('xp-tracker'))));
+check('reset all restores defaults', (await cfg('wasd-camera', 'yawSpeed')) === 0.5 && !(await p.evaluate(() => (window as any).__plugins.isEnabled('npc-info'))));
 await p.fill('.pp-backup', json); await p.click('button:text-is("Import")'); await p.waitForTimeout(200);
-check('import restores values and enabled state', (await cfg('wasd-camera', 'yawSpeed')) === 2 && await p.evaluate(() => (window as any).__plugins.isEnabled('xp-tracker')), await p.textContent('.pp-msg'));
+check('import restores values and enabled state', (await cfg('wasd-camera', 'yawSpeed')) === 2 && await p.evaluate(() => (window as any).__plugins.isEnabled('npc-info')), await p.textContent('.pp-msg'));
 await p.fill('.pp-backup', '{"nope":1}'); await p.click('button:text-is("Import")'); await p.waitForTimeout(150);
 check('bad import is rejected with a message', /not a plugin settings/i.test(await p.textContent('.pp-msg') ?? ''));
 await p.click('button:text-is("Reset all")'); await p.waitForTimeout(150);
