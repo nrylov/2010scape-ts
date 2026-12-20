@@ -76,7 +76,9 @@ await p.addInitScript(() => {
     const loading = !overlay || getComputedStyle(overlay).display !== 'none';
     const w = (window as any).__session?.world; if (w && w.lastRebuild !== lastRb) { lastRb = w.lastRebuild; if (lastRb) H.rebuilds++; }
     const st = (window as any).__stream;
-    H.frames.push({ t, dt, loading, holes: H.count(), q: st ? st.stats.queue + (st.running ? 1 : 0) : -1, x: w?.x ?? 0, y: w?.y ?? 0, rb: H.rebuilds });
+    const rect = (e?: Element | null) => { if (!e || getComputedStyle(e).display === 'none') return ''; const q = e.getBoundingClientRect(); return q.width ? `${Math.round(q.left)},${Math.round(q.top)},${Math.round(q.width)}x${Math.round(q.height)}` : ''; };
+    const sc: HTMLCanvasElement | undefined = (window as any).__view?.sceneCanvas;
+    H.frames.push({ t, dt, loading, holes: H.count(), scene: rect(sc), overlay: rect(overlay), buf: sc ? `${sc.width}x${sc.height}` : '', q: st ? st.stats.queue + (st.running ? 1 : 0) : -1, x: w?.x ?? 0, y: w?.y ?? 0, rb: H.rebuilds });
   };
   requestAnimationFrame(loop);
 });
@@ -130,6 +132,15 @@ const summarise = async (from: number, to: number) => p.evaluate(({ from, to }) 
     firstVisible: firstVisible?.t, complete: complete?.t, lastHole, p50: q(0.5), p99: q(0.99), max: dts[dts.length - 1] ?? 0, rebuilds: f.length ? f[f.length - 1].rb : 0 };
 }, { from, to });
 const now0 = await p.evaluate(() => performance.now());
+// layout sequence: from the Log In click the 3D canvas must only ever be visible at its final rect, and the loading screen must cover exactly
+// that rect (no default-sized canvas at the stage corner, no layout jump when the world appears)
+{
+  const fr = await p.evaluate(t0 => (window as any).__holes.frames.filter((x: any) => x.t >= t0).map((x: any) => ({ t: Math.round(x.t - t0), scene: x.scene, overlay: x.overlay, loading: x.loading, buf: x.buf })), t0);
+  const last = fr[fr.length - 1], finalRect = last?.scene, bad = fr.filter((x: any) => (x.scene && x.scene !== finalRect) || (x.overlay && x.overlay !== finalRect));
+  const firstScene = fr.find((x: any) => x.scene), firstOverlay = fr.find((x: any) => x.overlay);
+  console.log(`LAYOUT final3D=${finalRect} buffer=${last?.buf} first3DVisible=${firstScene?.t}ms firstOverlay=${firstOverlay?.t}ms@${firstOverlay?.overlay} wrongRectFrames=${bad.length}/${fr.length}${bad.length ? ' e.g. ' + JSON.stringify(bad.slice(0, 3)) : ''} ${bad.length || !finalRect ? 'FAIL' : 'PASS'}`);
+  if (bad.length || !finalRect) process.exitCode = 1;
+}
 const s1 = await summarise(t0, now0);
 const lastHoleRel = s1.lastHole >= 0 ? Math.round(s1.lastHole - t0) : -1;
 completeAt = s1.lastHole >= 0 ? lastHoleRel : (s1.firstVisible ? Math.round(s1.firstVisible - t0) : -1);

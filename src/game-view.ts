@@ -176,7 +176,7 @@ export class GameView {
     document.addEventListener('fullscreenchange', this.onFullscreen);
   }
   show() {
-    this.ui.canvas.style.display = ''; this.hud.style.display = ''; this.layout(); this.update(); this.plugins.login();
+    this.ui.canvas.style.display = ''; if (new URLSearchParams(location.search).has('debug')) this.hud.style.display = ''; this.layout(); this.update(); this.plugins.login();
     void this.session.ready.then(() => this.startScene()).catch(e => console.error('scene start failed', e));
   }
 
@@ -331,7 +331,8 @@ export class GameView {
     (window as any).__scene = scene;
     scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     scene.roofRemoval = roofRemovalFromPref(this.ui.commands.client.preference(6103)); // options 'Remove roofs' (6103)
-    this.sceneCanvas.style.display = '';
+    // the 3D canvas stays hidden until the world interface defines the viewport (layout() shows it at its final rect): no frame of a
+    // default-sized 300x150 canvas at the stage corner; until then the loading screen covers the expected viewport of the display mode
     this.showLoading();
     this.layout();
     scene.setFollow(() => { const p = scene.actors.positionOf('self'); return p ? { x: p.x + 0.5, y: p.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }; });
@@ -378,8 +379,10 @@ export class GameView {
     }
     this.loadingEl.style.display = 'flex'; this.placeLoading(); setSliceBudget(LOADING_SLICE_MS);
   }
+  /** The viewport before the world interface reports it: fixed mode's 3D component (512x334 at 4,4 of the 765x503 frame), else the frame. */
+  private expectedViewport() { const f = this.frameLayout; return !f ? null : this.mode === 1 ? { x: 4, y: 4, width: 512, height: 334 } : { x: 0, y: 0, width: f.logicalWidth, height: f.logicalHeight }; }
   private placeLoading() {
-    const d = this.loadingEl, v = this.viewport, f = this.frameLayout; if (!d || !v || !f) return;
+    const d = this.loadingEl, v = this.viewport ?? this.expectedViewport(), f = this.frameLayout; if (!d || !v || !f) return;
     Object.assign(d.style, { left: `${f.left + v.x * f.scale}px`, top: `${f.top + v.y * f.scale}px`, width: `${v.width * f.scale}px`, height: `${v.height * f.scale}px` });
   }
   /**
@@ -520,7 +523,7 @@ export class GameView {
     const s = f.scale, ox = f.left, oy = f.top, v = this.viewport;
     if (v && this.scene) {
       const sc = this.sceneCanvas.style;
-      sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
+      sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`; sc.display = '';
       this.placeLoading();
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
@@ -533,6 +536,7 @@ export class GameView {
     const c = this.ui.canvas.style;
     c.position = 'absolute'; c.width = `${f.logicalWidth * s}px`; c.height = `${f.logicalHeight * s}px`; c.left = `${ox}px`; c.top = `${oy}px`;
     c.imageRendering = f.crisp ? 'pixelated' : 'auto';
+    if (!v) this.placeLoading();
     this.reportSize();
   }
   private update() {
