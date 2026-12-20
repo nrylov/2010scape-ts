@@ -75,9 +75,8 @@ export class Login623 {
         // varc 1240 = 3: graphics options already configured, so the title skips the "options changed" prompt.
         this.ui.runtime.varcs.set(1240, 3);
         this.session.onEvent = (e) => this.onSessionEvent(e);
-        // 744:4 (sprite 1407) is the static 2D backdrop; the cache scripts show it only when the "Animated background"
-        // option is off (varc 986 = 1) and hide it (transparent) otherwise, so it is never forced. The UI is visible and
-        // interactive from the first paint over the black stage; the 3D scene fades in behind it once its first square is built.
+        // 744:4 (sprite 1407) is the static 2D backdrop: drawn first with the login box; the 3D scene (animated background on)
+        // replaces it with a cross-fade once loaded (see backdropAlpha).
         this.restoreBackgroundMode();
         this.stage.appendChild(this.ui.canvas);
         this.ui.attachInput(this.stage);
@@ -120,24 +119,70 @@ export class Login623 {
         if (v === this.bgSaved) return;
         this.bgSaved = v;
         try { localStorage.setItem(Login623.BG_KEY, String(v)); } catch { /* storage unavailable */ }
+        try { this.onBackgroundModeChange?.(v !== 1); } catch (e) { console.warn('[login] background mode change failed', e); }
     }
     async start() {
         this.session.setState(GameStateId.Login);
         this.session.lobbyResponse = this.session.worldResponse = ResponseCode.Pending;
-        await this.ui.runtime.openTopInline(LOGIN_INTERFACE);
-        this.hideStaticBackdrop();
+        this.installBackdropPolicy();
+        await this.openLoginInterface();
     }
 
-    /** The cache scripts start with the static 2D picture (sprite 1407, 744:4) opaque and fade it out some time after the interface
-     *  opened; with the animated background on, that boxed picture would cover the 3D scene during the first second, so it is kept fully transparent
-     *  (not hidden: the cache script's own show/fade/hide sequence must still run, it gates the camera scenes). In static mode (varc 986 = 1) it stays as the script wants it. */
-    private backdrop?: WidgetInstance;
-    private hideStaticBackdrop() {
-        if (this.ui.runtime.varcs.get(986) === 1) return;
-        if (this.backdrop?.alive) { if (this.backdrop.transparency !== 255) { this.backdrop.transparency = 255; this.ui.repaint(); } return; }
-        const walk = (w: WidgetInstance): WidgetInstance | undefined => { if (w.sprite === 1407) return w; for (const c of w.children) { const f = c && walk(c); if (f) return f; } };
-        for (const root of this.ui.runtime.state.all()) { const bg = walk(root); if (bg) { this.backdrop = bg; bg.transparency = 255; this.ui.repaint(); return; } }
+    /** Opens 744. A failing onLoad/clientscript must never leave the title without its login box: the error is logged and
+     *  whatever the interface built stays up (the runtime keeps the widgets it created). */
+    private async openLoginInterface() {
+        try { await this.ui.runtime.openTopInline(LOGIN_INTERFACE); }
+        catch (e) { console.warn('[login] interface 744 onLoad failed; keeping the login screen', e); }
+        this.ui.repaint();
     }
+
+    /** "Animated background" option (varc 986 != 1). */
+    get animatedBackground() { return this.ui.runtime.varcs.get(986) !== 1; }
+    /** The host reports whether the 3D title scene is loaded and visible behind the interface. */
+    setSceneReady(ready: boolean) {
+        if (ready === this.sceneReadyAt > 0) return;
+        this.sceneReadyAt = ready ? performance.now() : 0;
+        this.ui.repaint();
+    }
+    /** Called whenever the "Animated background" option changes (and once at start): the host loads or drops the 3D scene. */
+    onBackgroundModeChange?: (animated: boolean) => void;
+    private sceneReadyAt = 0;
+    private static readonly CROSS_FADE_MS = 600;
+
+    /** Boot order of the regular client: the static 2D picture (sprite 1407, 744:4) and the login box first; the 3D title scene
+     *  replaces the picture only once it is loaded and only with "Animated background" on (cross-fade). Applied around each paint
+     *  only, so the cache scripts keep reading and writing their own transparency/hidden values (their sequence gates the camera
+     *  scenes); without a ready scene the picture is always drawn opaque, so a failed or slow scene never leaves an empty title. */
+    private backdropAlpha(): number {
+        if (!this.animatedBackground || !this.sceneReadyAt || this.session.state !== GameStateId.Login) return 0;
+        const p = (performance.now() - this.sceneReadyAt) / Login623.CROSS_FADE_MS;
+        if (p < 1) this.ui.repaint();
+        return Math.min(255, Math.max(0, Math.round(p * 255)));
+    }
+    private backdrop?: WidgetInstance;
+    private findBackdrop() {
+        if (this.backdrop?.alive) return this.backdrop;
+        this.backdrop = undefined;
+        const walk = (w: WidgetInstance): WidgetInstance | undefined => { if (w.sprite === 1407) return w; for (const c of w.children) { const f = c && walk(c); if (f) return f; } };
+        for (const root of this.ui.runtime.state.all()) { const bg = walk(root); if (bg) return (this.backdrop = bg); }
+        return undefined;
+    }
+    private installBackdropPolicy() {
+        const painter = this.ui.painter as any;
+        if (painter.__loginBackdrop) return;
+        const paint = painter.paint.bind(painter);
+        painter.__loginBackdrop = true;
+        painter.paint = (...args: unknown[]) => {
+            let bg: WidgetInstance | undefined;
+            try { bg = this.findBackdrop(); } catch { bg = undefined; }
+            if (!bg) return paint(...args);
+            const t = bg.transparency, h = bg.hidden, a = this.backdropAlpha();
+            bg.transparency = a; bg.hidden = a >= 255 ? h : false;
+            try { return paint(...args); } finally { bg.transparency = t; bg.hidden = h; }
+        };
+    }
+    /** For tests: what the painter currently draws for the static picture. */
+    backdropInfo() { const bg = this.findBackdrop(); return { found: !!bg, transparency: bg ? this.backdropAlpha() : -1, animated: this.animatedBackground, sceneReady: this.sceneReadyAt > 0 }; }
 
     private onSessionEvent(e: LoginHostEvent) {
         switch (e.kind) {
@@ -167,13 +212,11 @@ export class Login623 {
         s.setState(GameStateId.Login);
         this.camera.reset();
         this.setVisible(true);
-        await this.ui.runtime.openTopInline(LOGIN_INTERFACE);
-        this.hideStaticBackdrop();
+        await this.openLoginInterface();
     }
 
     private update() {
         this.saveBackgroundMode();
-        if (this.session.state === GameStateId.Login) this.hideStaticBackdrop(); // the script un-hides it right after opening and fades it out only once the scene is up
         this.applyLayout();
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;

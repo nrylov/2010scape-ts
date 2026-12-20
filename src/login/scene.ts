@@ -80,6 +80,7 @@ export class LoginScene {
   }
 
   async start() {
+    this.enabled = true; this.canvas.style.display = '';
     this.renderer.start();
     // The scene stays transparent over the black stage until the first (centre) square is on the GPU, then fades in while
     // the remaining squares stream in behind the already interactive login panel.
@@ -94,6 +95,10 @@ export class LoginScene {
     this.canvas.style.transition = 'opacity 250ms linear'; this.canvas.style.opacity = '1';
   }
 
+  /** False while "Animated background" is off or the scene failed: resume() then keeps it stopped and hidden. */
+  enabled = false;
   stop() { this.renderer.stop(); this.canvas.style.display = 'none'; }
-  resume() { this.canvas.style.display = ''; this.renderer.start(); }
+  resume() { if (!this.enabled) return; this.canvas.style.display = ''; this.renderer.start(); }
+  /** Drop the scene (option off, load failure or timeout): the static 2D picture stays in front. */
+  disable() { this.enabled = false; this.stop(); }
 }

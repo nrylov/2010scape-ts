@@ -36,7 +36,10 @@ async function boot() {
   login.syncMode(); // stored (or ?mode=) screen-size mode drives the title, lobby and world alike
   installAudio(cache, login.session);
   { const audioHook = login.session.onPreferenceChange; login.session.onPreferenceChange = (g, v) => { audioHook?.(g, v); clientPrefs.set(g, v); }; }
-  const titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]])));
+  // The 3D title scene is optional decoration behind the login box: if it cannot even be created (no WebGL...), a stopped stand-in keeps the flow working.
+  let titleScene: LoginScene;
+  try { titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]]))); }
+  catch (e) { console.warn('title scene unavailable, static login background kept', e); titleScene = { enabled: false, ready: false, start: async () => { throw e; }, stop() {}, resume() {}, disable() {}, setRect() {} } as unknown as LoginScene; }
   (window as any).__titleScene = titleScene;
   login.onLayout = f => titleScene.setRect(f.left, f.top, f.logicalWidth * f.scale, f.logicalHeight * f.scale);
   if (login.frame) login.onLayout(login.frame);
@@ -52,13 +55,36 @@ async function boot() {
   const flow = installSessionFlow({ stage, login, titleScene, cache, plugins, url: `${proto}://${location.host}/socket`, key: config.login, status });
   (window as any).__flow = flow;
   await login.start();
-  // The login panel's sprites/fonts go through the same JS5 connection as the title landscape: ask for them first (the scene
-  // fetches then follow immediately), so the panel paints and takes keystrokes before the 3D scene streams in behind it.
-  void (async () => {
+  // Boot order of the regular client: the static 2D picture and the login box come first (they are up now). Only with
+  // "Animated background" on is the 3D title scene loaded behind them; the picture cross-fades away once the scene is ready.
+  // Any failure (missing keys, renderer error, timeout) leaves the static picture and the working login box in place.
+  // The panel's sprites/fonts share the JS5 connection with the landscape, so the scene waits until the interface settled.
+  let sceneRun = 0;
+  const startTitleScene = async () => {
+    const run = ++sceneRun;
     const t0 = performance.now();
     while (!login.ui.runtime.settled && performance.now() - t0 < 4000) await new Promise(r => setTimeout(r, 8));
-    await titleScene.start().catch(e => console.error('title scene failed', e));
-  })();
+    if (run !== sceneRun || !login.animatedBackground) return;
+    try {
+      if (params.has('titlefault')) throw new Error('titlefault: injected title scene failure');
+      let timer = 0;
+      await Promise.race([titleScene.start(), new Promise((_, rej) => { timer = window.setTimeout(() => rej(new Error('title scene load timed out')), 45000); })]).finally(() => clearTimeout(timer));
+      if (run !== sceneRun || !login.animatedBackground) return;
+      if (titleScene.canvas) titleScene.canvas.style.visibility = '';
+      login.setSceneReady(true);
+    } catch (e) {
+      if (run !== sceneRun) return;
+      console.warn('title scene unavailable, static login background kept:', (e as Error)?.message ?? e);
+      titleScene.disable(); login.setSceneReady(false); if (titleScene.canvas) titleScene.canvas.style.visibility = 'hidden';
+    }
+  };
+  login.onBackgroundModeChange = animated => {
+    if (animated) { if (!titleScene.ready || !titleScene.enabled) void startTitleScene(); }
+    else { sceneRun++; titleScene.disable(); login.setSceneReady(false); if (titleScene.canvas) titleScene.canvas.style.visibility = 'hidden'; }
+  };
+  // Until it is ready the scene renders unseen (in resizable mode the picture does not cover the whole window).
+  if (titleScene.canvas) titleScene.canvas.style.visibility = 'hidden';
+  if (login.animatedBackground) void startTitleScene(); else titleScene.disable();
   status.textContent = 'ready';
   if (!params.has('debug')) setTimeout(() => (status.style.display = 'none'), 1500);
 }
