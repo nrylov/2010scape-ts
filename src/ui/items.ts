@@ -13,6 +13,15 @@ export interface ItemDefinition {
   resizeX: number; resizeY: number; resizeZ: number; ambient: number; contrast: number;
   recolorFrom: number[]; recolorTo: number[]; retextureFrom: number[]; retextureTo: number[];
   noteId: number; noteTemplate: number; lendId: number; lendTemplate: number;
+  /** op 11 (client oba.xb): stack counts are drawn on the icon in the "stackable only" quantity mode */
+  stackable: boolean;
+  /** ops 100-109: count thresholds and the item drawn from that count on (client oba.lb / oba.A), 10 slots */
+  countAt: number[]; countItem: number[];
+  /** op 42 (client oba.zb): recolour targets are entries of the fixed 256-colour table, not literal HSL values */
+  recolorPalette: number[] | null;
+  /** ops 90-93: chat-head models worn by male / female players (head, head2) */
+  maleHead: number[]; femaleHead: number[];
+  /** ops 23-26,78,79 are not needed for icons; kept out. */
 }
 /** Gameplay-facing item fields used by script queries. */
 export interface ItemType {
@@ -30,6 +39,7 @@ export function decodeItemDefinition(id: number, data: Uint8Array): ItemDefiniti
     id, name: 'null', modelId: -1, zoom: 2000, rotationX: 0, rotationY: 0, rotationZ: 0, offsetX: 0, offsetY: 0,
     resizeX: 128, resizeY: 128, resizeZ: 128, ambient: 0, contrast: 0,
     recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [], noteId: -1, noteTemplate: -1, lendId: -1, lendTemplate: -1,
+    stackable: false, countAt: [], countItem: [], recolorPalette: null, maleHead: [], femaleHead: [],
   };
   for (;;) {
     const op = r.u8();
@@ -42,23 +52,26 @@ export function decodeItemDefinition(id: number, data: Uint8Array): ItemDefiniti
     else if (op === 7) { const v = r.u16(); d.offsetX = v > 32767 ? v - 65536 : v; }
     else if (op === 8) { const v = r.u16(); d.offsetY = v > 32767 ? v - 65536 : v; }
     else if (op === 95) d.rotationZ = r.u16();
-    else if (op === 11 || op === 16 || op === 65) { /* flags */ }
+    else if (op === 11) d.stackable = true;
+    else if (op === 16 || op === 65) { /* flags */ }
     else if (op === 12) r.take(4);
-    else if ([23, 25, 24, 26, 78, 79, 90, 91, 92, 93].includes(op)) r.u16();
+    else if (op === 90 || op === 92) { const v = none(r.u16()); if (v !== -1) d.maleHead.push(v); }
+    else if (op === 91 || op === 93) { const v = none(r.u16()); if (v !== -1) d.femaleHead.push(v); }
+    else if ([23, 25, 24, 26, 78, 79].includes(op)) r.u16();
     else if (op >= 30 && op <= 39) r.text();
     else if (op === 40 || op === 41) {
       const count = r.u8();
       const from = op === 40 ? d.recolorFrom : d.retextureFrom, to = op === 40 ? d.recolorTo : d.retextureTo;
       for (let i = 0; i < count; i++) { from.push(r.u16()); to.push(r.u16()); }
     }
-    else if (op === 42) r.take(r.u8());
-    else if (op >= 100 && op <= 109) r.take(4);
+    else if (op === 42) { const n = r.u8(); d.recolorPalette = Array.from(r.take(n), v => v); }
+    else if (op >= 100 && op <= 109) { d.countItem[op - 100] = none(r.u16()); d.countAt[op - 100] = r.u16(); }
     else if (op === 110) d.resizeX = r.u16();
     else if (op === 111) d.resizeY = r.u16();
     else if (op === 112) d.resizeZ = r.u16();
     else if (op === 113) d.ambient = i8(r);
     else if (op === 114) d.contrast = i8(r) * 5;
-    else if (op === 115) r.u8();
+    else if (op === 96 || op === 115) r.u8();
     else if (op === 97) d.noteId = none(r.u16());
     else if (op === 98) d.noteTemplate = none(r.u16());
     else if (op === 121) d.lendId = none(r.u16());

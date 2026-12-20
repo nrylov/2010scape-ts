@@ -14,5 +14,7 @@ export interface WidgetModelRenderer {
     render(w: WidgetInstance, width: number, height: number, frame: number): ModelDraw | undefined;
     /** Sequence frame lengths in client cycles (20 ms), for ticking animated widgets. */
     frameLengths(animation: number): number[] | undefined;
+    /** Changes when model data finishes loading or a player appearance used by a widget changes (part of the painter's cache key). */
+    revision?(): number;
 }
 

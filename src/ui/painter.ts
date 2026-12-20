@@ -206,7 +206,7 @@ export class Painter {
     private paintLeaf(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
         const alpha = w.type === 5 || w.type === 3 || w.type === 4 || w.type === 9 ? (255 - (this.forceVisible.has(w.id) ? 0 : w.transparency & 255)) / 255 : 1;
         if (w.itemId >= 0 && w.type === 5 && this.s.items) {
-            const icon = this.s.items.icon(w.itemId, w.itemCount, w.itemCountMode);
+            const icon = this.s.items.icon(w.itemId, w.itemCount, w.itemCountMode, w.outline, w.shadow);
             if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, x + Math.trunc((ww - icon.width) / 2), y + Math.trunc((hh - icon.height) / 2)); }
             return;
         }
@@ -295,7 +295,7 @@ export class Painter {
             }
         } else e.lastNow = now;
         const frame = animated ? w.animationFrame | 0 : 0;
-        const key = [w.modelType, w.model, w.itemId, w.itemCount, w.modelAngleX, w.modelAngleY, w.modelAngleZ, w.modelZoom, w.modelOffsetX, w.modelOffsetY, w.projectionOffsetX, w.projectionOffsetY, w.modelFlags, w.animation, frame, ww, hh].join(":");
+        const key = [w.modelType, w.model, w.itemId, w.itemCount, w.modelAngleX, w.modelAngleY, w.modelAngleZ, w.modelZoom, w.modelOffsetX, w.modelOffsetY, w.projectionOffsetX, w.projectionOffsetY, w.modelFlags, w.animation, frame, ww, hh, host.revision?.() ?? 0].join(":");
         if (key !== e.key || (!e.draw && now >= e.retryAt)) {
             const draw = host.render(w, ww, hh, frame);
             e.key = key; e.draw = draw;
