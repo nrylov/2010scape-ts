@@ -44,7 +44,7 @@ Q/E zoom), `?quality=safe` selects the reduced graphics mode. **Ctrl+Shift+F** (
 Working in the demo: original login screen (cache widgets + CS2), real RSA/ISAAC login, native game frame and all side
 tabs, chat (type/send/echo), 3D Lumbridge region (terrain, locs, textures), players/NPCs with animations, minimap,
 click-to-walk, WASD/arrow camera plugin, high/safe quality (`?quality=safe`).
-Animated 3D title scene (cache camera splines) renders behind the login screen; entity right-click menus (NPC/object/ground item) work.
+Boot shows the original loading sequence (AWT bar, then the cache loading screens with "Checking for updates" / "Fetching Updates" stages driven by real load progress) and reveals the login screen only once its animated 3D title scene (cache camera splines) is fully loaded (`bun tests/loading-flow.ts`; docs/PARITY-PLAN.md "Boot loading screen"); entity right-click menus (NPC/object/ground item) work.
 Known gaps: lobby screen (login goes straight to the world); WebGL painter for the 2D UI
 (Canvas2D today); audio; item icons and model widgets in interfaces; entity menu options (attack/talk/take) and
 object picking; dynamic/instanced regions and upper planes; HD lighting/water/sky/shadows not verified against the

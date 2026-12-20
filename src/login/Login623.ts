@@ -139,9 +139,10 @@ export class Login623 {
     /** "Animated background" option (varc 986 != 1). */
     get animatedBackground() { return this.ui.runtime.varcs.get(986) !== 1; }
     /** The host reports whether the 3D title scene is loaded and visible behind the interface. */
-    setSceneReady(ready: boolean) {
+    setSceneReady(ready: boolean, immediate = false) {
         if (ready === this.sceneReadyAt > 0) return;
-        this.sceneReadyAt = ready ? performance.now() : 0;
+        // immediate: the scene was loaded under the boot loading screen, so the picture is already fully replaced (no cross-fade)
+        this.sceneReadyAt = ready ? performance.now() - (immediate ? Login623.CROSS_FADE_MS : 0) : 0;
         this.ui.repaint();
     }
     /** Called whenever the "Animated background" option changes (and once at start): the host loads or drops the 3D scene. */
@@ -154,7 +155,9 @@ export class Login623 {
      *  only, so the cache scripts keep reading and writing their own transparency/hidden values (their sequence gates the camera
      *  scenes); without a ready scene the picture is always drawn opaque, so a failed or slow scene never leaves an empty title. */
     private backdropAlpha(): number {
-        if (this.session.state !== GameStateId.Login) return -1; // not policed (lobby/world)
+        // Not policed outside the title: the lobby scripts (906) show the picture over their fade-through-black camera cut and fade it
+        // out themselves ~65 cycles after the lobby opens; that is the cache's own transition, not a load artefact.
+        if (this.session.state !== GameStateId.Login) return -1;
         if (!this.animatedBackground || !this.sceneReadyAt) return 0;
         const p = (performance.now() - this.sceneReadyAt) / Login623.CROSS_FADE_MS;
         if (p < 1) this.ui.repaint();
@@ -176,9 +179,10 @@ export class Login623 {
         painter.paint = (...args: unknown[]) => {
             let bg: WidgetInstance | undefined;
             try { bg = this.findBackdrop(); } catch { bg = undefined; }
-            // Only the title (state Login) is policed; the lobby/world keep the cache scripts' own values for the widget.
-            if (!bg || this.session.state !== GameStateId.Login) return paint(...args);
-            const t = bg.transparency, h = bg.hidden, a = this.backdropAlpha();
+            // Only the title (state Login) is policed (backdropAlpha); the lobby/world keep the cache scripts' own values for the widget.
+            const a = bg ? this.backdropAlpha() : -1;
+            if (!bg || a < 0) return paint(...args);
+            const t = bg.transparency, h = bg.hidden;
             bg.transparency = a; bg.hidden = a >= 255 ? h : false;
             try { return paint(...args); } finally { bg.transparency = t; bg.hidden = h; }
         };

@@ -316,3 +316,17 @@ ear; no animation/ambient sounds), W13 social, W14 layout/settings, W16 plugin A
 Open: W03 GPU 2D painter (deferred: Canvas2D UI measured at ~0.45 ms/frame), W15 packet remainder, W17 mobile, W18 world map/GE slots,
 head icons (prayer/skull), entry cursors, minimap icons/dots polish, particles for non-Lumbridge verified only by eye, spec fixture F37
 correction, quick chat packets, server-side fixes (combat tick timing, inventory drag slot>=28).
+
+### Boot loading screen (2026-12-20)
+`src/loading/`: the original boot sequence. `progress.ts` is the `fc` stage table run by `cr.a` with `fp.g`'s label rule
+("Checking for updates - N%" stages 0-10, "Fetching Updates - N%" 11-21); `overlay.ts` draws the applet's AWT bar (`hp.a`) until the
+cache loading screens (`screens.ts`, archive 33 definitions + archive 32 4-component JPEG images + archive 13/32 fonts, slideshow and
+cross-fades per `fp.g`/`raa.run`; the news element is skipped: no news server) are ready. Real work per stage (`src/main.ts`): master
+index, loading screens, every reference table (stage 8), then the login interface, audio and the whole first title view (9 squares x 4
+planes, map NPC models, atlas layers, 4 warm frames) under "Fetching Updates" 0-92%. The login screen fades in only when that is done
+(20 s budget, then the static picture and the old cross-fade; 45 s scene timeout kept). Deviation: the original drops to a black
+"Loading - please wait." box and then the 2D picture while its title map loads; ours loads the map under the loading screen so the
+title is complete when shown. Measured (`bun tests/loading-flow.ts`, cold WebKit profile, scratch stack): reveal 4.2-4.5 s (was 0.6 s
+with ~45 load changes over the next 5 s: squares, atlas layers, NPC models, picture/scene cross-fade), 0 changes after the reveal;
+static/fault modes 1.6 s. Lobby entry: the picture shown for ~1.3 s and the black layer fading out are the 906 scripts' own camera-cut
+transition (kept); world entry keeps the existing loading gate (`login-world-frames`: 0 hole frames).

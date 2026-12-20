@@ -79,20 +79,44 @@ export class LoginScene {
     this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT, roll: p.roll * TWO_PI_PER_UNIT };
   }
 
-  async start() {
+  /**
+   * Loads the whole first view: all 3x3 squares (every plane), the map NPCs' models and their atlas layers, then a few rendered frames
+   * so the GPU uploads and shader variants are warm. `onProgress` gets 0..1. With `preload` (boot: the loading screen covers the stage)
+   * the canvas only becomes visible once everything is in place, so nothing streams into view; without it (option switched on later on
+   * the title screen) the first square fades in as soon as it is drawn, as before.
+   */
+  async start(opts: { preload?: boolean; onProgress?: (f: number) => void } = {}) {
     this.enabled = true; this.canvas.style.display = '';
+    this.preloading = !!opts.preload;
     this.renderer.start();
-    // The scene stays transparent over the black stage until the first (centre) square is on the GPU, then fades in while
-    // the remaining squares stream in behind the already interactive login panel.
-    await this.renderer.loadRegion(TITLE_SQUARE[0], TITLE_SQUARE[1], { radius: 1, plane: 0, allPlanes: true, onProgress: () => this.reveal() });
-    this.reveal();
+    const phase = { materials: 0.1, prefetch: 0.25, terrain: 0.3 } as const;
+    await this.renderer.loadRegion(TITLE_SQUARE[0], TITLE_SQUARE[1], { radius: 1, plane: 0, allPlanes: true, centreFirst: !this.preloading,
+      onPhase: p => opts.onProgress?.(phase[p]), onLevel: (d, t) => opts.onProgress?.(0.3 + 0.55 * d / t), onProgress: () => { if (!this.preloading) this.reveal(); } });
+    await this.settle(f => opts.onProgress?.(0.85 + 0.15 * f));
+    this.preloading = false;
+    this.reveal(0);
     this.ready = true;
   }
+  /** Waits (bounded) until the map NPC models are on the GPU and the renderer drew a few frames with the final scene. */
+  private async settle(onProgress: (f: number) => void) {
+    const actors = (this.renderer.actors as unknown as { entries?: Map<unknown, { ready: boolean; failed: boolean }> }).entries;
+    const pending = () => actors ? [...actors.values()].filter(e => !e.ready && !e.failed).length : 0;
+    const total = Math.max(1, actors?.size ?? 1), t0 = performance.now();
+    while (pending() && performance.now() - t0 < 5000) { onProgress(0.8 * (1 - pending() / total)); await new Promise(r => setTimeout(r, 16)); }
+    let frames = 0;
+    await new Promise<void>(resolve => {
+      const t1 = performance.now();
+      const tick = () => { if (++frames >= 4 || performance.now() - t1 > 1000) resolve(); else requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    onProgress(1);
+  }
+  private preloading = false;
 
   private revealed = false;
-  private reveal() {
-    if (this.revealed) return; this.revealed = true;
-    this.canvas.style.transition = 'opacity 250ms linear'; this.canvas.style.opacity = '1';
+  private reveal(ms = 250) {
+    if (this.revealed || this.preloading) return; this.revealed = true;
+    this.canvas.style.transition = ms ? `opacity ${ms}ms linear` : ''; this.canvas.style.opacity = '1';
   }
 
   /** False while "Animated background" is off or the scene failed: resume() then keeps it stopped and hidden. */

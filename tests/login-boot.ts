@@ -47,5 +47,5 @@ if (!staticBg && !flags.has('--fault') && !(Number(last?.scene) > 0.9)) { consol
 const unexpected = errors.filter(e => !(flags.has('--fault') && /titlefault/.test(e)));
 if (unexpected.length) { console.log('console errors:', unexpected); fail = true; }
 await b.close();
-console.log(fail ? 'FAIL login-boot' : `PASS login-boot${staticBg ? ' (static background)' : flags.has('--fault') ? ' (title scene fault -> static picture + panel)' : ' (static picture + panel first, animated scene later)'}`);
+console.log(fail ? 'FAIL login-boot' : `PASS login-boot${staticBg ? ' (static background)' : flags.has('--fault') ? ' (title scene fault -> static picture + panel)' : ' (animated scene loaded behind the boot loading screen)'}`);
 process.exit(fail ? 1 : 0);

@@ -49,7 +49,7 @@ export const QUALITY: Record<Quality, QualitySettings> = {
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
-export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh all four planes (streamed world); default: just `plane` */ allPlanes?: boolean; onProgress?: (done: number, total: number) => void; /** spawn the map's client-side NPCs (`n` files, og.b) when no actor provider is set; default true */ mapNpcs?: boolean; }
+export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh all four planes (streamed world); default: just `plane` */ allPlanes?: boolean; onProgress?: (done: number, total: number) => void; /** called after each preparation step before the squares build (materials, prefetch, terrain) */ onPhase?: (phase: 'materials' | 'prefetch' | 'terrain') => void; /** called after each square level is built (done, total levels) */ onLevel?: (done: number, total: number) => void; /** build the centre square's ground level alone before the rest (default true: the camera starts there; off when nothing is shown until all are done) */ centreFirst?: boolean; /** spawn the map's client-side NPCs (`n` files, og.b) when no actor provider is set; default true */ mapNpcs?: boolean; }
 export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; hiddenRoofTiles?: number; }
 
 /** One built (map square, render level) mesh. `triTags` (tile per triangle) + `ebo` implement roof removal: cells with hidden tiles draw from a filtered index list. */
@@ -140,9 +140,12 @@ export class SceneRenderer {
     const radius = options.radius ?? 1, plane = options.plane ?? 0;
     this.setPlane(plane);
     await this.ensureMaterials();
+    options.onPhase?.('materials');
     const sx0 = regionX - radius, sy0 = regionY - radius, sx1 = regionX + radius, sy1 = regionY + radius;
     await this.data.prefetch(sx0, sy0, sx1, sy1);
+    options.onPhase?.('prefetch');
     await this.data.syncTerrain(sx0, sy0, sx1, sy1);
+    options.onPhase?.('terrain');
     this.env = this.data.environment(regionX, regionY); this.envTarget = undefined; this.envGoal = this.env;
     this.data.shadowLight = [...this.env.direction] as [number, number, number];
     const squares: [number, number][] = [];
@@ -152,9 +155,11 @@ export class SceneRenderer {
     let done = 0;
     // Squares build concurrently (centre first in the queue): the JS5 model/texture fetches of all nine overlap, and the CPU-bound
     // meshing is time-sliced, so the centre square shows as soon as its own data arrived instead of after serial round trips.
-    await this.buildLevel(squares[0][0], squares[0][1], plane); // the centre square's ground level alone first: that is what the camera starts on
+    const levels = options.allPlanes ? [0, 1, 2, 3] : [plane];
+    let levelsDone = 0;
+    if (options.centreFirst !== false) await this.buildLevel(squares[0][0], squares[0][1], plane); // the centre square's ground level alone first: that is what the camera starts on
     await Promise.all(squares.map(async ([sx, sy]) => {
-      for (const level of options.allPlanes ? [0, 1, 2, 3] : [plane]) await this.buildLevel(sx, sy, level);
+      for (const level of levels) { await this.buildLevel(sx, sy, level); options.onLevel?.(++levelsDone, squares.length * levels.length); }
       options.onProgress?.(++done, squares.length);
     }));
     if (!this.follow) this.setCamera({ x: regionX * 64 + 32, y: regionY * 64 + 32 });
