@@ -80,5 +80,6 @@ export class Rs623Outgoing {
         this.send(ClientOp.PublicChat, new Writer().u8(colour).u8(effect).smart(length).raw(compressed).finish());
     }
     chatType(type: number) { this.send(ClientOp.ChatType, Uint8Array.of(type)); }
-    command(text: string) { this.send(ClientOp.Command, new Writer().u8(0).u8(0).text(text).finish()); }
+    /** Client packet 56 (ag.a): u8 flag, u8 flag (Tab in the developer console), string. */
+    command(text: string, flag1 = 0, flag2 = 0) { this.send(ClientOp.Command, new Writer().u8(flag1).u8(flag2).text(text).finish()); }
 }

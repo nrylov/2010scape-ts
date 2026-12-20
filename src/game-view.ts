@@ -30,6 +30,9 @@ import { EffectSystem } from './effects/index.ts';
 import { HintArrows } from './effects/hintarrow.ts';
 import { SocialClient } from './social/client.ts';
 import { ChatGate } from './console/chatGate.ts';
+import { DevConsole } from './console/devConsole.ts';
+import { ConsoleView } from './console/consoleView.ts';
+import { fpsMeter } from './ui/fpsMeter.ts';
 import { socialOps, socialHost, socialExtension } from './social/commands.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
@@ -46,8 +49,11 @@ export class GameView {
   private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0; }
   /** Chat line gating while a key-claiming plugin runs (src/console/chatGate.ts). */
   private chatGate!: ChatGate;
+  /** Developer console (backquote key; src/console). */
+  private devConsole!: DevConsole;
+  private consoleView!: ConsoleView;
   private gateSync() { this.chatGate.sync(); this.ui.input.textBlocked = this.chatGate.placeholder; }
-  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting });
+  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting || this.devConsole.open });
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (this.ui.canvas.style.display === 'none') return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
@@ -95,9 +101,18 @@ export class GameView {
   private readonly onFullscreen = () => { if (!document.fullscreenElement && this.mode === 3) this.setDisplayMode(this.screenPref()); };
   constructor(private readonly stage: HTMLElement, private readonly session: Session, private readonly cache: ScriptCache & SceneCache, readonly plugins: PluginManager) {
     // Registered before the interface input so plugins see keys first.
+    // The developer console registers first: its key capture must precede plugins, chat and the interface input.
+    this.devConsole = new DevConsole({
+      command: (text, f1, tab) => this.ui.out.command(text, f1, tab), rights: () => this.session.world.rights, inGame: () => true, world: () => 1,
+      fps: { get: () => fpsMeter.on, set: on => fpsMeter.set(on, false), stats: () => String(Math.round(1000 / Math.max(1, this.frameDt))) },
+      renderer: () => { const gl = document.createElement('canvas').getContext('webgl2'); const x = gl?.getExtension('WEBGL_debug_renderer_info'); return gl ? [`Vendor: ${x ? gl.getParameter(x.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)}`, `Name: ${x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}`, `Version: ${gl.getParameter(gl.VERSION)}`] : ['Renderer: WebGL2 unavailable']; },
+      heap: () => { const m = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory; return m ? `${Math.round(m.usedJSHeapSize / 1048576)}MB` : 'not exposed by this browser'; },
+      varp: id => this.ui.runtime.varps.get(id) ?? 0,
+    });
+    this.consoleView = new ConsoleView({ stage, ui: () => this.ui, layout: () => this.frameLayout, console: this.devConsole, active: () => this.ui.canvas.style.display !== 'none', onToggle: () => this.arrows.clear() });
     window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp, true);
-    plugins.setTypingProbe(() => this.typing || this.prompting);
+    plugins.setTypingProbe(() => this.typing || this.prompting || this.devConsole.open);
     // Interface media (item icons, model widgets) needs the interface assets created by the Rs623Ui constructor; the delegates below are late-bound.
     let media: ReturnType<typeof createMedia> | undefined;
     this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, models: { render: (w, ww, hh, f) => media?.models.render(w, ww, hh, f), frameLengths: a => media?.models.frameLengths(a), revision: () => media?.models.revision() ?? 0 } }, {});
@@ -106,6 +121,7 @@ export class GameView {
     this.ui.membersWorld = () => session.world.members;
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
+    this.ui.onConsoleMessage = text => this.devConsole.print(text);
     this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
     this.social = new SocialClient({
@@ -459,5 +475,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
+  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

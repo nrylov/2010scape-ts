@@ -221,6 +221,7 @@ export class Rs623Ui {
                 if (flags & 1) { name = r.text(); display = flags & 2 ? r.text() : name; }
                 const text = r.text();
                 if (type !== 99) { this.commands.chat.add(type, text, name, display, name, uid); this.runtime.markChat(); }
+                else this.onConsoleMessage?.(text); // chat type 99 is the developer console (ii.java: dba.a)
                 this.dirty = true; return;
             }
             if (opcode === ServerOp.UpdateInvFull) {
@@ -305,6 +306,8 @@ export class Rs623Ui {
             this.onViewportChange?.(rect);
         }
     }
+    /** Receives type-99 server messages (developer console lines). */
+    onConsoleMessage?: (text: string) => void;
     /** Requests a repaint (host-driven widget changes). */
     repaint() { this.dirty = true; }
     get viewportRect() { return this.viewport; }
