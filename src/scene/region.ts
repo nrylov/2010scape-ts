@@ -17,7 +17,7 @@ import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type Contou
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
-import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, FLAG_WATER_TEX, VertexWriter, type SquareMesh } from './mesh.ts';
+import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, FLAG_WATER_TEX, VertexWriter, takeVertexBuffer, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -477,7 +477,7 @@ export class SceneData {
     await this.warmModels(sx, sy, plane, placements);
     // neighbouring squares' loc placements also spill into this square only for large objects; ignored (objects are
     // drawn by the square that owns their origin tile).
-    const opaque = into?.opaque ?? new VertexWriter(), alpha = into?.alpha ?? new VertexWriter();
+    const opaque = into?.opaque ?? new VertexWriter(true), alpha = into?.alpha ?? new VertexWriter(true); // pooled stores (mesh.ts), released below
     const mesh = into?.mesh ?? { minY: 1e9, maxY: -1e9 };
     // the underwater scene of this square goes first into the same buffers (opaque, drawn before the transparent water surface)
     let bedAnimated: import('../effects/types.ts').AnimLoc[] = [];
@@ -619,13 +619,13 @@ export class SceneData {
     time('mesh.groundLayers', () => this.emitGround(ground, ox, oy, emit));
 
     // --- locs
-    const particleEmitters: { type: number; tri: number[] }[] = [];
+    const particleEmitters: { type: number; tri: number[]; tile?: number }[] = [];
     const animated: import('../effects/types.ts').AnimLoc[] = [...bedAnimated];
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
       if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
-      if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
+      if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tile: (d.q.p.x << 14) | d.q.p.y, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
       opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit, d.type === 22 ? FLAG_DECAL : 0));
     }
@@ -646,9 +646,11 @@ export class SceneData {
       }
     }
     const o = opaque.finish(), a = alpha.finish();
-    const data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);
+    const data = new Uint8Array(takeVertexBuffer(o.length + a.length), 0, o.length + a.length); data.set(o); data.set(a, o.length); // recycled by the renderer's upload
     const tags = new Uint16Array(opaque.count + alpha.count); tags.set(opaque.tags(), 0); tags.set(alpha.tags(), opaque.count);
-    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
+    const opaqueCount = opaque.count, alphaCount = alpha.count;
+    opaque.release(); alpha.release();
+    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
   }
 
   private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }

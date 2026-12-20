@@ -27,7 +27,35 @@ export const FLAG_UNDERWATER = 1 << 13;
 /** water surface of a material-shader-2 overlay (nn: opaque, textured), with FLAG_WATER */
 export const FLAG_WATER_TEX = 1 << 14;
 
+/**
+ * Reusable large backing stores for map-square builds. One square level is up to ~1.5M vertices (54 MB) and passed through three buffers
+ * (writer, opaque+alpha concatenation, cell-ordered copy) plus the writers' doubling; allocating ~200 MB of fresh zero-filled ArrayBuffers per
+ * square drove the GC (the first squares after login meshed several times slower than the same squares rebuilt later). Every user writes
+ * each byte it later reads (vertex() fills all 9 words), so recycled stores need no clearing. Bounded; small stores are not kept.
+ */
+const pool: ArrayBuffer[] = [];
+let pooledBytes = 0;
+const POOL_MAX_BYTES = 256 << 20, POOL_MIN_BYTES = 1 << 20;
+/** A store of at least `minBytes`: the smallest pooled one that fits (`largest`: the biggest pooled one), else a new one. */
+export function takeVertexBuffer(minBytes: number, largest = false): ArrayBuffer {
+  let best = -1;
+  for (let i = 0; i < pool.length; i++) if (pool[i].byteLength >= minBytes && (best < 0 || (largest ? pool[i].byteLength > pool[best].byteLength : pool[i].byteLength < pool[best].byteLength))) best = i;
+  if (best < 0) return new ArrayBuffer(minBytes);
+  const b = pool.splice(best, 1)[0]; pooledBytes -= b.byteLength; return b;
+}
+/** Returns a store for reuse; the caller must not touch any view of it afterwards. */
+export function recycleVertexBuffer(b: ArrayBufferLike | undefined) {
+  if (!(b instanceof ArrayBuffer) || b.byteLength < POOL_MIN_BYTES || b.byteLength > POOL_MAX_BYTES || pool.includes(b)) return;
+  while (pooledBytes + b.byteLength > POOL_MAX_BYTES && pool.length) pooledBytes -= pool.shift()!.byteLength;
+  pool.push(b); pooledBytes += b.byteLength;
+}
+export function vertexPoolStats() { return { buffers: pool.length, bytes: pooledBytes }; }
+
 export class VertexWriter {
+  /** `pooled`: backing store from / back to the square-build pool (call release() once finish() data is no longer needed) */
+  constructor(private readonly pooled = false) {
+    if (pooled) this.setBuffer(takeVertexBuffer(VERTEX_STRIDE * 4096, true));
+  }
   private buffer = new ArrayBuffer(VERTEX_STRIDE * 4096);
   private f32 = new Float32Array(this.buffer);
   private i8 = new Int8Array(this.buffer);
@@ -35,11 +63,22 @@ export class VertexWriter {
   private u32 = new Uint32Array(this.buffer);
   private u16 = new Uint16Array(this.buffer);
   private tagArr = new Uint16Array(4096);
+  private setBuffer(b: ArrayBuffer) {
+    this.buffer = b; this.f32 = new Float32Array(b); this.i8 = new Int8Array(b); this.u8 = new Uint8Array(b); this.u32 = new Uint32Array(b); this.u16 = new Uint16Array(b);
+    const cap = Math.floor(b.byteLength / VERTEX_STRIDE); if (this.tagArr.length < cap) { const t = new Uint16Array(cap); t.set(this.tagArr.subarray(0, this.count)); this.tagArr = t; }
+  }
+  /** pooled writers: hands the backing store back (finish()/tags() views become invalid) */
+  release() { if (!this.pooled) return; recycleVertexBuffer(this.buffer); this.setBuffer(new ArrayBuffer(0)); this.count = 0; }
   /** tile tag (x & 63 | (y & 63) << 6) recorded for every vertex written next, used for roof removal */
   tag = 0;
   count = 0;
 
   private grow() {
+    if (this.pooled) {
+      const old = this.buffer, next = takeVertexBuffer(Math.max(VERTEX_STRIDE * 4096, old.byteLength * 2));
+      new Uint8Array(next).set(new Uint8Array(old, 0, this.count * VERTEX_STRIDE));
+      this.setBuffer(next); recycleVertexBuffer(old); return;
+    }
     const next = new ArrayBuffer(this.buffer.byteLength * 2);
     new Uint8Array(next).set(this.u8);
     this.buffer = next; this.f32 = new Float32Array(next); this.i8 = new Int8Array(next); this.u8 = new Uint8Array(next);
@@ -85,7 +124,7 @@ export interface SquareMesh {
   /** scenery-shadow coverage of this square's shadow-casting locs (SHADOW_SIZE^2, 1 = covered), including a margin around the square */
   shadow?: Uint8Array;
   /** particle emitters of the locs in this mesh: type (archive 27 group 0) + the spawn triangle in absolute scene coordinates (x east, y down, z north; 128 per tile) */
-  emitters?: { type: number; tri: number[] }[];
+  emitters?: { type: number; tri: number[]; /** absolute host tile (roofs.ts tileKey) */ tile?: number }[];
 }
 
 import { slice } from './sched.ts';
@@ -101,7 +140,7 @@ const CELL_UNITS = CELL_TILES * 128, CELLS_PER_SIDE = 64 / CELL_TILES;
  * (2.3M vertices) whenever any part of them was visible, whatever the draw distance. Cell bounds are exact vertex extents.
  */
 export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, totalVertices: number, vertexTags?: Uint16Array): Promise<{ data: Uint8Array; cells: MeshCell[]; triTags?: Uint16Array }> {
-  const out = new Uint8Array(data.byteLength);
+  const out = new Uint8Array(takeVertexBuffer(data.byteLength), 0, data.byteLength); // pooled: the renderer recycles it after the GPU upload
   const src32 = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dst32 = new Uint32Array(out.buffer);
   const srcF = new Float32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dstF = new Float32Array(out.buffer);
   const cells: MeshCell[] = [];

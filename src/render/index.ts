@@ -12,7 +12,7 @@
 import { SceneData, type RegionOptions, type SceneCache } from '../scene/region.ts';
 import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
-import { VERTEX_STRIDE, bucketIntoCells, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
+import { VERTEX_STRIDE, bucketIntoCells, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, rollView, type CameraState } from './camera.ts';
@@ -154,7 +154,7 @@ export class SceneRenderer {
     const key = batchKey(level, sx, sy);
     if (!replace && this.batches.has(key)) return true;
     const mesh = await this.data.buildSquare(sx, sy, level);
-    if (mesh.totalVertices === 0) { this.dropBatch(key); return false; }
+    if (mesh.totalVertices === 0) { recycleVertexBuffer(mesh.data.buffer); this.dropBatch(key); return false; }
     await this.textures.prepare(mesh.data, key);
     await this.upload(mesh);
     return true;
@@ -308,7 +308,8 @@ export class SceneRenderer {
   private async upload(mesh: SquareMesh) {
     const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
     this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
-    const { data, cells, triTags } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices, mesh.tags);
+    const built = mesh.data, { data, cells, triTags } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices, mesh.tags);
+    recycleVertexBuffer(built.buffer); // the builder's concatenation (pooled, scene/mesh.ts): consumed by the cell reorder
     mesh.data = data; mesh.tags = undefined;
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
     // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
@@ -327,6 +328,7 @@ export class SceneRenderer {
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
     if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters);
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
+    recycleVertexBuffer(data.buffer); // bufferSubData copied it
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
     this.roofDirty = true;
     if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow); mesh.shadow = undefined; }

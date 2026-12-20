@@ -39,6 +39,8 @@ const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-
 const p = await b.newPage({ viewport: { width: vw, height: vh } });
 p.on('pageerror', e => console.log('pageerror', String(e).slice(0, 200)));
 if (process.env.NOGATE) await p.addInitScript(() => { new MutationObserver(() => document.querySelectorAll('div').forEach(d => { if (d.children.length === 2 && (d.textContent ?? '').startsWith('Loading - please wait.')) d.style.setProperty('display', 'none', 'important'); })).observe(document, { childList: true, subtree: true, attributes: true }); });
+// EXP=noprefetch: A/B switch for the stream's next-square prefetch
+if (process.env.EXP === 'noprefetch') await p.addInitScript(() => { const iv = setInterval(() => { const st = (window as any).__stream; if (st && !st.__x) { st.__x = 1; st.prefetchNext = () => {}; } }, 1); void iv; });
 await p.addInitScript(() => {
   const H: any = (window as any).__holes = { frames: [] as any[], on: false, rebuilds: 0 };
   let last = performance.now(), overlay: HTMLElement | undefined, lastRb: unknown;
@@ -78,7 +80,16 @@ await p.addInitScript(() => {
   };
   requestAnimationFrame(loop);
 });
-await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1' + (process.argv[3] ?? ''));
+const url = (process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1' + (process.argv[3] ?? '');
+if (process.env.WARM) {
+  // prime the persistent JS5 store (IndexedDB survives a reload within this browser context) with one login, then measure a fresh page
+  await p.goto(url); await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
+  await (await fillLogin(p, 'warm' + Math.floor(Math.random() * 1e5)))();
+  await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
+  await p.waitForTimeout(Number(process.env.WARM_MS ?? 15000));
+  console.log('primed', JSON.stringify(await p.evaluate(() => ({ js5: (window as any).__js5?.stats, store: (window as any).__js5?.storeStats }))));
+}
+await p.goto(url);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(1000);
 const clickLogin = await fillLogin(p, 'hole' + Math.floor(Math.random() * 1e5));
@@ -123,6 +134,7 @@ const s1 = await summarise(t0, now0);
 const lastHoleRel = s1.lastHole >= 0 ? Math.round(s1.lastHole - t0) : -1;
 completeAt = s1.lastHole >= 0 ? lastHoleRel : (s1.firstVisible ? Math.round(s1.firstVisible - t0) : -1);
 const beige = shots.filter(s => s.beige).length;
+console.log('  js5', JSON.stringify(await p.evaluate(() => ({ js5: (window as any).__js5?.stats, store: (window as any).__js5?.storeStats }))));
 console.log(`LOGIN  worldVisible=${s1.firstVisible ? Math.round(s1.firstVisible - t0) : -1}ms allVisibleCellsBuilt=${completeAt}ms holeFrames=${s1.holeFrames}/${s1.visible} holeCellFrames=${s1.holeCellFrames} maxHoleCells=${s1.maxHoles} beigeShots=${beige}/${shots.length} clearPxShots>2%=${shots.filter(s => s.clearPx > 0).length} frame p50=${s1.p50.toFixed(1)} p99=${s1.p99.toFixed(1)} max=${s1.max.toFixed(1)}`);
 if (process.env.SCENARIO === '0') { await b.close(); process.exit(0); }
 
