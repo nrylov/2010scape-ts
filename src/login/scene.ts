@@ -12,14 +12,21 @@ export class LoginScene {
   readonly renderer: SceneRenderer;
   ready = false;
   private resizeObserver?: ResizeObserver;
+  private readonly keys: Map<number, readonly number[]>;
+  /** Centre square of the scene currently on the GPU; the cache scripts move the camera to other map regions for later scenes. */
+  private centre: readonly [number, number] = TITLE_SQUARE;
+  private switching = false;
+  private addZeroKeys(cx: number, cy: number) {
+    for (let sx = cx - 1; sx <= cx + 1; sx++) for (let sy = cy - 1; sy <= cy + 1; sy++) if (!this.keys.has((sx << 8) | sy)) this.keys.set((sx << 8) | sy, [0, 0, 0, 0]);
+  }
 
   constructor(private readonly stage: HTMLElement, cache: SceneCache, private readonly camera: CutsceneCamera, keys: ReadonlyMap<number, readonly number[]>, quality: Quality = 'high') {
-    Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', zIndex: '0' });
+    Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', zIndex: '0', opacity: '0' });
     stage.insertBefore(this.canvas, stage.firstChild);
     // No server packet carries map keys before login, so the relay config supplies the title squares' keys.
     // The key file has no entry for some title squares (incl. the centre 37_69): those landscapes are unencrypted, i.e. zero key.
-    const allKeys = new Map(keys);
-    for (let sx = TITLE_SQUARE[0] - 1; sx <= TITLE_SQUARE[0] + 1; sx++) for (let sy = TITLE_SQUARE[1] - 1; sy <= TITLE_SQUARE[1] + 1; sy++) if (!allKeys.has((sx << 8) | sy)) allKeys.set((sx << 8) | sy, [0, 0, 0, 0]);
+    const allKeys = this.keys = new Map(keys);
+    this.addZeroKeys(TITLE_SQUARE[0], TITLE_SQUARE[1]);
     this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys: allKeys });
     // Camera units: 512 per tile and heights up-negative (client units); renderer: 128 per tile, y up.
     camera.groundHeight = (x, z) => -this.renderer.heightAt(x / 512, z / 512) * 4;
@@ -39,16 +46,50 @@ export class LoginScene {
   }
   private resize() { const r = this.rect; this.renderer.resize(r ? r.width : this.stage.clientWidth, r ? r.height : this.stage.clientHeight, Math.min(window.devicePixelRatio || 1, 2)); }
 
+  /** The camera cut to another map region (next title scene): fade to black, load that region's 3x3 squares (zero key where the relay has none),
+   *  drop the previous ones and fade back in with the new region's own sky/fog/lighting. The sequence loops forever, so squares are re-fetched on wrap. */
+  private async switchTo(sx: number, sy: number) {
+    this.switching = true;
+    const c = this.canvas.style;
+    try {
+      c.transition = 'opacity 150ms linear'; c.opacity = '0';
+      this.addZeroKeys(sx, sy);
+      const old = this.renderer.loadedSquares();
+      this.waitingFor = [sx, sy];
+      await this.renderer.loadRegion(sx, sy, { radius: 1, plane: 0, allPlanes: true });
+      this.centre = [sx, sy];
+      for (const k of old) { const ox = k >> 8, oy = k & 255; if (Math.abs(ox - sx) > 1 || Math.abs(oy - sy) > 1) this.renderer.removeSquare(ox, oy); }
+    } catch (e) { console.error('title scene switch failed', e); this.centre = [sx, sy]; }
+    finally { this.waitingFor = undefined; this.switching = false; c.transition = 'opacity 250ms linear'; c.opacity = '1'; }
+  }
+  /** Square whose ground level must be on the GPU before the canvas fades in (the rest of the 3x3 streams in while visible). */
+  private waitingFor?: [number, number];
+
   private applyCamera() {
     const p = this.camera.pose;
+    if (this.waitingFor && this.renderer.hasSquare(this.waitingFor[0], this.waitingFor[1], 0)) { this.waitingFor = undefined; this.canvas.style.transition = 'opacity 250ms linear'; this.canvas.style.opacity = '1'; }
+    if (!this.revealed && this.renderer.hasSquare(TITLE_SQUARE[0], TITLE_SQUARE[1], 0)) this.reveal();
+    if (!this.switching && this.revealed && this.camera.mode !== 0) {
+      const sx = Math.floor(p.x / 512 / 64), sy = Math.floor(p.z / 512 / 64);
+      if (!this.renderer.hasSquare(sx, sy, 0)) void this.switchTo(sx, sy);
+    }
     if (this.camera.mode === 0) { this.renderer.freeCamera = undefined; return; }
     this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT };
   }
 
   async start() {
     this.renderer.start();
-    await this.renderer.loadRegion(TITLE_SQUARE[0], TITLE_SQUARE[1], { radius: 1, plane: 0 });
+    // The scene stays transparent over the black stage until the first (centre) square is on the GPU, then fades in while
+    // the remaining squares stream in behind the already interactive login panel.
+    await this.renderer.loadRegion(TITLE_SQUARE[0], TITLE_SQUARE[1], { radius: 1, plane: 0, allPlanes: true, onProgress: () => this.reveal() });
+    this.reveal();
     this.ready = true;
+  }
+
+  private revealed = false;
+  private reveal() {
+    if (this.revealed) return; this.revealed = true;
+    this.canvas.style.transition = 'opacity 250ms linear'; this.canvas.style.opacity = '1';
   }
 
   stop() { this.renderer.stop(); this.canvas.style.display = 'none'; }

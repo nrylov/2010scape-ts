@@ -131,10 +131,13 @@ export class SceneRenderer {
     // centre first so the view the camera starts on is complete as early as possible
     squares.sort((a, b) => Math.hypot(a[0] - regionX, a[1] - regionY) - Math.hypot(b[0] - regionX, b[1] - regionY));
     let done = 0;
-    for (const [sx, sy] of squares) {
+    // Squares build concurrently (centre first in the queue): the JS5 model/texture fetches of all nine overlap, and the CPU-bound
+    // meshing is time-sliced, so the centre square shows as soon as its own data arrived instead of after serial round trips.
+    await this.buildLevel(squares[0][0], squares[0][1], plane); // the centre square's ground level alone first: that is what the camera starts on
+    await Promise.all(squares.map(async ([sx, sy]) => {
       for (const level of options.allPlanes ? [0, 1, 2, 3] : [plane]) await this.buildLevel(sx, sy, level);
       options.onProgress?.(++done, squares.length);
-    }
+    }));
     if (!this.follow) this.setCamera({ x: regionX * 64 + 32, y: regionY * 64 + 32 });
   }
   /** Meshes and uploads one render level of a square unless already present (`replace`: build the new mesh first, then swap it in). Returns false when nothing was drawn. */

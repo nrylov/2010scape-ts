@@ -3,12 +3,12 @@
 const [host, port] = (process.env.TARGET ?? '').split(':');
 if (!host || !port) throw new Error('Set TARGET=host:port');
 const rsa = process.env.RSA_JSON ? JSON.parse(await Bun.file(process.env.RSA_JSON).text()) : undefined;
-// Map XTEA keys for the login title scene only (the squares around tile 2398,4447): the client has no server packet to carry them before login.
+// Map XTEA keys for the login title scenes only (around tile 2398,4447 and the later scenes near 3423,3689 / 3423,3753): the client has no server packet to carry them before login.
 const titleKeys: Record<number, number[]> = {};
 if (process.env.XTEA_PATH) {
   for (const e of JSON.parse(await Bun.file(process.env.XTEA_PATH).text()) as { mapsquare: number; key: number[] }[]) {
     const sx = e.mapsquare >> 8, sy = e.mapsquare & 255;
-    if (sx >= 36 && sx <= 38 && sy >= 68 && sy <= 70) titleKeys[e.mapsquare] = e.key;
+    if ((sx >= 36 && sx <= 38 && sy >= 68 && sy <= 70) || (sx >= 51 && sx <= 56 && sy >= 55 && sy <= 60)) titleKeys[e.mapsquare] = e.key;
   }
 }
 const MAX_MESSAGE = 65536;

@@ -39,7 +39,6 @@ async function boot() {
   login.onLayout = f => titleScene.setRect(f.left, f.top, f.logicalWidth * f.scale, f.logicalHeight * f.scale);
   if (login.frame) login.onLayout(login.frame);
   login.ui.canvas.style.zIndex = '1';
-  void titleScene.start().catch(e => console.error('title scene failed', e)).finally(() => login.revealUi());
   const plugins = new PluginManager();
   fpsMeter.install(params.get('fps') === '1'); // before the plugins so the stored/forced state is authoritative
   for (const p of builtinPlugins()) plugins.register(p);
@@ -51,6 +50,13 @@ async function boot() {
   const flow = installSessionFlow({ stage, login, titleScene, cache, plugins, url: `${proto}://${location.host}/socket`, key: config.login, status });
   (window as any).__flow = flow;
   await login.start();
+  // The login panel's sprites/fonts go through the same JS5 connection as the title landscape: ask for them first (the scene
+  // fetches then follow immediately), so the panel paints and takes keystrokes before the 3D scene streams in behind it.
+  void (async () => {
+    const t0 = performance.now();
+    while (!login.ui.runtime.settled && performance.now() - t0 < 4000) await new Promise(r => setTimeout(r, 8));
+    await titleScene.start().catch(e => console.error('title scene failed', e));
+  })();
   status.textContent = 'ready';
   if (!params.has('debug')) setTimeout(() => (status.style.display = 'none'), 1500);
 }

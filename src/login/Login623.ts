@@ -76,10 +76,9 @@ export class Login623 {
         this.ui.runtime.varcs.set(1240, 3);
         this.session.onEvent = (e) => this.onSessionEvent(e);
         // 744:4 (sprite 1407) is the static 2D backdrop; the cache scripts show it only when the "Animated background"
-        // option is off (varc 986 = 1) and hide it (transparent) otherwise, so it is never forced. Until the 3D title scene is
-        // ready the UI stays invisible (the stage colour shows) and fades in, like the original's loading-to-title hand-over.
+        // option is off (varc 986 = 1) and hide it (transparent) otherwise, so it is never forced. The UI is visible and
+        // interactive from the first paint over the black stage; the 3D scene fades in behind it once its first square is built.
         this.restoreBackgroundMode();
-        this.ui.canvas.style.opacity = "0";
         this.stage.appendChild(this.ui.canvas);
         this.ui.attachInput(this.stage);
         window.addEventListener("keydown", this.onKeyDown, true);
@@ -122,16 +121,22 @@ export class Login623 {
         this.bgSaved = v;
         try { localStorage.setItem(Login623.BG_KEY, String(v)); } catch { /* storage unavailable */ }
     }
-    /** The 3D title scene is up (or failed): reveal the login UI with a short fade. */
-    revealUi() {
-        const st = this.ui.canvas.style;
-        st.transition = "opacity 250ms linear"; st.opacity = "1";
-    }
-
     async start() {
         this.session.setState(GameStateId.Login);
         this.session.lobbyResponse = this.session.worldResponse = ResponseCode.Pending;
         await this.ui.runtime.openTopInline(LOGIN_INTERFACE);
+        this.hideStaticBackdrop();
+    }
+
+    /** The cache scripts start with the static 2D picture (sprite 1407, 744:4) opaque and fade it out some time after the interface
+     *  opened; with the animated background on, that boxed picture would cover the 3D scene during the first second, so it is kept fully transparent
+     *  (not hidden: the cache script's own show/fade/hide sequence must still run, it gates the camera scenes). In static mode (varc 986 = 1) it stays as the script wants it. */
+    private backdrop?: WidgetInstance;
+    private hideStaticBackdrop() {
+        if (this.ui.runtime.varcs.get(986) === 1) return;
+        if (this.backdrop?.alive) { if (this.backdrop.transparency !== 255) { this.backdrop.transparency = 255; this.ui.repaint(); } return; }
+        const walk = (w: WidgetInstance): WidgetInstance | undefined => { if (w.sprite === 1407) return w; for (const c of w.children) { const f = c && walk(c); if (f) return f; } };
+        for (const root of this.ui.runtime.state.all()) { const bg = walk(root); if (bg) { this.backdrop = bg; bg.transparency = 255; this.ui.repaint(); return; } }
     }
 
     private onSessionEvent(e: LoginHostEvent) {
@@ -163,10 +168,12 @@ export class Login623 {
         this.camera.reset();
         this.setVisible(true);
         await this.ui.runtime.openTopInline(LOGIN_INTERFACE);
+        this.hideStaticBackdrop();
     }
 
     private update() {
         this.saveBackgroundMode();
+        if (this.session.state === GameStateId.Login) this.hideStaticBackdrop(); // the script un-hides it right after opening and fades it out only once the scene is up
         this.applyLayout();
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;
