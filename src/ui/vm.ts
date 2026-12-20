@@ -65,7 +65,10 @@ export class ClientScriptVm {
       pushString(value) { if (strings.length >= 1000 || value !== null && typeof value !== 'string') throw new Error('Invalid string stack push'); strings.push(value); },
     };
     const enter = (script: ClientScript, intArgs: readonly number[], stringArgs: readonly (string | null)[]): Frame => {
-      if (intArgs.length !== script.intArgs || stringArgs.length !== script.stringArgs) throw new Error(`Script ${script.id} requires ${script.intArgs} integer and ${script.stringArgs} string arguments`);
+      // The original client (ot.a(jh, int)) copies the supplied arguments into locals sized by the script and never checks the counts:
+      // missing ones stay 0 / null (a null option text clears the op), only an overflow of the locals fails (ArrayIndexOutOfBounds). Server scripts
+      // such as the shop-side grid (CS2 150, 5 of 9 strings) depend on this.
+      if (intArgs.length > script.intLocals || stringArgs.length > script.stringLocals) throw new Error(`Script ${script.id} requires ${script.intArgs} integer and ${script.stringArgs} string arguments (got ${intArgs.length}/${stringArgs.length}, locals ${script.intLocals}/${script.stringLocals})`);
       const frame = { script, pc: -1, ints: Array<number>(script.intLocals).fill(0), strings: Array<string | null>(script.stringLocals).fill(null) };
       intArgs.forEach((value, i) => { frame.ints[i] = value | 0; });
       stringArgs.forEach((value, i) => { frame.strings[i] = value; });

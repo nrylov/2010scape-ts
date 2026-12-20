@@ -67,7 +67,7 @@ export class WidgetCommands {
       }
       if (signature.length > 1000) throw new Error('Invalid widget listener signature');
       const values: (number | string)[] = Array(signature.length + 1);
-      for (let i = signature.length - 1; i >= 0; i--) values[i + 1] = signature[i] === 's' ? text() : pop();
+      for (let i = signature.length - 1; i >= 0; i--) values[i + 1] = signature[i] === 's' ? (stack.popString() ?? '') /* hook string arguments may be null in the original (missing server script args) */ : pop();
       values[0] = pop();
       const hook: WidgetHook | null = values[0] === -1 ? null : values;
       widget.listeners.set(opcode, hook);
@@ -135,7 +135,7 @@ export class WidgetCommands {
       case 1202: widget.modelType = 3; widget.model = -1; break;
       case 1203: widget.modelType = 6; widget.model = pop(); break;
       case 1204: widget.modelType = 5; widget.model = pop(); break;
-      case 1300: { const index = pop() - 1, value = text(); if (index >= 0 && index <= 9) widget.options[index] = value; break; }
+      case 1300: { const index = pop() - 1, value = stack.popString() ?? ""; /* ot.java 1300 stores a null option text as 'no option' (the shop-side grid script 150 passes 5 of its 9) */ if (index >= 0 && index <= 9) widget.options[index] = value; break; }
       case 1301: { const [id,child] = args(2); widget.dragParent = id === -1 && child === -1 ? null : await this.state.find(id,child); break; }
       case 1302: { const value = pop(); if (value >= 0 && value <= 2) widget.dragRenderBehavior = value; break; }
       case 1303: widget.dragDeadZone = pop(); break; case 1304: widget.dragDeadTime = pop(); break;

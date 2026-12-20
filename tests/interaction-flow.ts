@@ -53,6 +53,127 @@ const sections: Record<string, () => Promise<void>> = {
     check('option 1 chosen by key (player chat 64)', (d.group === 64 || d.group === 65) && d.texts.some(x => x.includes('in charge')), d);
     await p.keyboard.press('Space'); await p.waitForTimeout(2000); await p.keyboard.press('Space'); await p.waitForTimeout(2000);
   },
+
+  async makex() {
+    for (const c of ['empty', 'item 946 1', 'item 1511 10']) { await t.cmd(c); await p.waitForTimeout(400); }
+    await p.waitForTimeout(1200); await t.sent(true);
+    await p.evaluate(() => (window as any).__session.itemOnItem(0, 946, 1, 1511)); await p.waitForTimeout(2500);
+    let d = await t.dialogue();
+    check('knife on logs opens the fletching make-X (905)', d.group === 905 && d.texts.some(x => x.includes('Arrow shaft')), d); await t.shot('makex');
+    const pt = await t.widgetPoint('h.widget.id === (905 << 16 | 14)');
+    await p.mouse.move(pt!.x, pt!.y); await p.waitForTimeout(400);
+    const hover: string = await p.evaluate(() => (window as any).__view.ui.hoverText ?? '');
+    check('hover on the product reads Make ...', hover.startsWith('Make'), hover);
+    await t.sent(true);
+    await p.mouse.click(pt!.x, pt!.y); await p.waitForTimeout(3000);
+    const sent = await t.sent(true);
+    check('product click sent op 11 for 905:14', JSON.stringify(bytes(sent, 11)) === JSON.stringify([[0x7f, 0xff, 0x89, 0x03, 0x0e, 0x00]]), sent);
+    const chat = await t.chat(3);
+    check('server answered with the fletching message', chat.some((x: string) => x.includes('carefully cut')), chat);
+    d = await t.dialogue(); check('make-X closed after the choice', d.group === -1, d);
+    // keyboard: reopen, space makes the default product
+    await t.cmd('item 1511 10'); await p.waitForTimeout(800);
+    await p.evaluate(() => (window as any).__session.itemOnItem(0, 946, 1, 1511)); await p.waitForTimeout(2500);
+    await t.sent(true); await p.keyboard.press('Space'); await p.waitForTimeout(2500);
+    const sent2 = await t.sent(true);
+    check('space in make-X reports key 83 and closes the box', sent2.some(x => x.op === 19 && x.body[0] === 83) && (await t.dialogue()).group === -1, sent2);
+  },
+  async bank() {
+    for (const c of ['empty', 'item 1511 10', 'item 590 1', 'item 995 100']) { await t.cmd(c); await p.waitForTimeout(400); }
+    await t.cmd('tele 3185 3437'); await p.waitForTimeout(4000);
+    await t.sent(true);
+    check('Bank option on a banker opens 762/763', await t.npcOption(44, 'Bank', -1, 0) && (await t.groups()).includes(762) && (await t.groups()).includes(763), await t.groups());
+    await p.waitForTimeout(2000); await t.shot('bank-open');
+    const lg = (await t.widgetPoint('h.widget.itemId === 1511'))!;
+    await p.mouse.click(lg.x, lg.y, { button: 'right' }); await p.waitForTimeout(500);
+    const rows = await p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => e.option.replace(/<[^>]*>/g, '')).reverse());
+    check('bank-side backpack menu has Deposit-1/5/10/X/All', ['Deposit-1', 'Deposit-5', 'Deposit-10', 'Deposit-X', 'Deposit-All'].every(r => rows.includes(r)), rows);
+    await p.mouse.move(5, 5); await p.waitForTimeout(300);
+    await t.sent(true); await t.menuPick(lg.x, lg.y, 'Deposit-X');
+    await p.waitForTimeout(1500);
+    const prompt = await p.evaluate(() => (window as any).__view.ui.runtime.varcs.get(5));
+    check('Deposit-X raises the enter-amount prompt (varc 5 = 7)', prompt === 7, prompt); await t.shot('bank-amount');
+    await p.keyboard.type('4'); await p.waitForTimeout(500); await t.sent(true);
+    await p.keyboard.press('Enter'); await p.waitForTimeout(2500);
+    const sent = await t.sent(true);
+    check('Enter sent op 3 with i32 4', JSON.stringify(bytes(sent, 3)) === JSON.stringify([[0, 0, 0, 4]]), sent);
+    const inv = await p.evaluate(() => ({ b: (window as any).__view.ui.inventories.get(93).filter((x: any) => x).map((x: any) => [x.id, x.amount]), k: (window as any).__view.ui.inventories.get(95).filter((x: any) => x).map((x: any) => [x.id, x.amount]) }));
+    check('partial inventory updates applied: 4 logs banked', JSON.stringify(inv.k) === JSON.stringify([[1511, 4]]) && inv.b.filter((x: number[]) => x[0] === 1511).length === 6, inv); await t.shot('bank-deposited');
+    // withdraw: bank item -> Withdraw-All via menu
+    const bi = (await t.widgetPoint('h.widget.itemId === 1511 && h.widget.id >>> 16 === 762'))!;
+    await t.menuPick(bi.x, bi.y, 'Withdraw-All'); await p.waitForTimeout(1500);
+    const inv2 = await p.evaluate(() => (window as any).__view.ui.inventories.get(93).filter((x: any) => x && x.id === 1511).length);
+    check('Withdraw-All returned all logs', inv2 === 10, inv2);
+    // the X button runs CS2 1187 -> 3103: packet 42 and the modal closes client-side without waiting for the server
+    const close = await t.widgetPoint('h.widget.id >>> 16 === 762 && h.widget.options.some(o => o === "Close")');
+    check('bank has a Close button', !!close);
+    await t.sent(true); await p.mouse.click(close!.x, close!.y); await p.waitForTimeout(2000);
+    const sent3 = await t.sent(true);
+    check('Close sent CloseInterface (42) and the bank closed', sent3.some(x => x.op === 42) && !(await t.groups()).includes(762), { ops: ops(sent3), g: await t.groups() }); await t.shot('bank-closed');
+  },
+  async shop() {
+    for (const c of ['empty', 'item 995 500']) { await t.cmd(c); await p.waitForTimeout(400); }
+    await t.cmd('tele 3214 3243'); await p.waitForTimeout(4000);
+    const sk = await t.scan('Talk-to', 'Shop assistant');
+    check('found a shop assistant by hover scan', !!sk, sk);
+    await t.sent(true); await t.menuPick(sk!.x, sk!.y, 'Trade'); await p.waitForTimeout(3000);
+    check('Trade opens the shop (620/621)', (await t.groups()).includes(620) && (await t.groups()).includes(621), await t.groups()); await t.shot('shop-open');
+    const pot = (await t.widgetPoint('h.widget.itemId === 1931 && h.widget.id >>> 16 === 620 && (h.widget.id & 65535) === 25'))!;
+    await t.sent(true); await t.menuPick(pot.x, pot.y, 'Buy 1'); await p.waitForTimeout(2000);
+    const sent = await t.sent(true);
+    check('Buy 1 sent IfButton2 (22) on 620:25', sent.some(x => x.op === 22 && x.body.slice(0, 4).join() === '2,108,0,25'), sent);
+    const inv = await p.evaluate(() => (window as any).__view.ui.inventories.get(93).filter((x: any) => x).map((x: any) => [x.id, x.amount]));
+    check('pot bought, coins reduced', JSON.stringify(inv) === JSON.stringify([[995, 499], [1931, 1]]), inv); await t.shot('shop-bought');
+    // close with the X button of the main interface (CS2 -> 3103)
+    const close = await t.widgetPoint('h.widget.id >>> 16 === 620 && h.widget.options.some(o => o === "Close")');
+    await t.sent(true); await p.mouse.click(close!.x, close!.y); await p.waitForTimeout(2000);
+    const sent2 = await t.sent(true);
+    check('Close sent packet 42 and the shop closed', sent2.some(x => x.op === 42) && !(await t.groups()).includes(620), { ops: ops(sent2), g: await t.groups() });
+  },
+
+  async inventory() {
+    for (const c of ['empty', 'item 1277 1', 'item 1511 1', 'item 995 10']) { await t.cmd(c); await p.waitForTimeout(400); }
+    await t.cmd('tele 3222 3218'); await p.waitForTimeout(3500);
+    const itemsOf = (key: number) => p.evaluate(k => ((window as any).__view.ui.inventories.get(k) ?? []).map((x: any) => x ? x.id : 0), key);
+    check('backpack holds sword, logs, coins in slots 0-2', JSON.stringify((await itemsOf(93)).slice(0, 3)) === '[1277,1511,995]', await itemsOf(93));
+    const sw = (await t.widgetPoint('h.widget.itemId === 1277'))!, lg = (await t.widgetPoint('h.widget.itemId === 1511'))!;
+    await p.mouse.click(sw.x, sw.y, { button: 'right' }); await p.waitForTimeout(500);
+    const rows: string[] = await p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => e.option.replace(/<[^>]*>/g, '')).reverse());
+    check('sword menu: Wield first, then Use/Drop/Examine/Cancel (server IfSetEvents ops)', rows[0] === 'Wield' && ['Use', 'Drop', 'Examine', 'Cancel'].every(r => rows.includes(r)), rows); await t.shot('inventory-menu');
+    await p.mouse.move(5, 5); await p.waitForTimeout(300);
+    // drag the sword (slot 0) onto the logs (slot 1): packet 46. The inventory grid (CS2 1613) has 56 children; the drop target under the
+    // pointer is the empty overlay child 28 + slot (server IfSetEvents 28..55 = drop target), so the original sends target slot 29 / item -1.
+    // CS2 1616 swaps the two icons locally at once; this scratch server's swap handler (drag.ts) rejects toSlot >= 28 and refreshes, which
+    // reverts the swap about a second later: the original client does exactly the same (tests/interaction-ref-drag.ts, screenshots).
+    const slotsNow = () => p.evaluate(() => { const st = (window as any).__view.ui.runtime.state, w = st.all().find((w: any) => w.id === (149 << 16)); return [w.children[0]?.itemId, w.children[1]?.itemId]; });
+    await t.sent(true);
+    await p.mouse.move(sw.x, sw.y); await p.mouse.down();
+    for (let i = 1; i <= 8; i++) { await p.mouse.move(sw.x + (lg.x - sw.x) * i / 8, sw.y + (lg.y - sw.y) * i / 8); await p.waitForTimeout(40); }
+    await t.shot('inventory-dragging'); await p.mouse.up(); await p.waitForTimeout(300);
+    const local = await slotsNow(); await t.shot('inventory-dropped');
+    await p.waitForTimeout(1500);
+    const drag = bytes(await t.sent(true), 46);
+    check('drag sent packet 46 with the exact layout (149:0 slot0 item1277 -> target 149:0 slot29 item-1)', JSON.stringify(drag) === JSON.stringify([[0, 149, 0, 0, 255, 255, 0, 29, 128, 0, 253, 4, 0, 0, 149, 0]]), drag);
+    check('CS2 swapped the icons locally on release (as the original does)', JSON.stringify(local) === JSON.stringify([1511, 1277]), local);
+    check('server refresh restored the order (its swap handler rejects slot 29; same as the original client)', JSON.stringify(await slotsNow()) === JSON.stringify([1277, 1511]), await slotsNow());
+    // left click = default op (Wield = option 2): IfButton2 (22) for 149:0 slot 0 item 1277; equipment container 94 gets the sword
+    const sw2 = (await t.widgetPoint('h.widget.itemId === 1277'))!;
+    await t.sent(true); await p.mouse.click(sw2.x, sw2.y); await p.waitForTimeout(1500);
+    const wield = await t.sent(true);
+    check('left click on the sword sent IfButton2 (22) for 149:0 slot 0 item 1277', wield.some(x => x.op === 22 && x.body.join() === '0,149,0,0,0,128,125,4'), wield);
+    check('sword now in equipment (94)', (await itemsOf(94)).includes(1277), await itemsOf(94));
+    // Drop via menu, then Take the ground item
+    const lg2 = (await t.widgetPoint('h.widget.itemId === 1511'))!;
+    await t.sent(true); await t.menuPick(lg2.x, lg2.y, 'Drop'); await p.waitForTimeout(2000);
+    const dropped = await p.evaluate(() => (window as any).__session.world.groundItems.filter((g: any) => g.id === 1511).length);
+    check('Drop put the logs on the ground', dropped === 1 && !(await itemsOf(93)).includes(1511), { dropped, inv: await itemsOf(93) });
+    const g = await p.evaluate(() => { const v = (window as any).__view, g = v.session.world.groundItems.find((q: any) => q.id === 1511), r = v.sceneCanvas.getBoundingClientRect(), s = v.scene.tileToScreen(g.x + 0.5, g.y + 0.5, 10); return s && { x: r.left + s.x, y: r.top + s.y, tx: g.x, ty: g.y }; });
+    await t.shot('ground-item');
+    await t.sent(true); await t.menuPick(g!.x, g!.y, 'Take'); await p.waitForTimeout(3000);
+    const take = await t.sent(true);
+    check('Take sent GroundItemOp3 (55) and the logs came back', take.some(x => x.op === 55) && (await itemsOf(93)).includes(1511), { ops: ops(take), inv: await itemsOf(93) });
+    check('ground item removed', (await p.evaluate(() => (window as any).__session.world.groundItems.filter((q: any) => q.id === 1511).length)) === 0);
+  },
 };
 for (const [name, fn] of Object.entries(sections)) {
   if (only.length && !only.includes(name)) continue;

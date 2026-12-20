@@ -13,12 +13,18 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
   const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
   const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
   const errors: string[] = [];
+  const warns: string[] = []; p.on('console', m => { if (m.type() === 'warning' && m.text().includes('rs623 ui') && !m.text().includes('unhandled server opcode')) warns.push(m.text()); });
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   await p.goto(base + '?debug');
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
   await p.waitForTimeout(800);
   await p.mouse.click(512, 438); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
   await p.mouse.click(512, 533);
+  // The lobby (W11) sits between login and world: press "Click Here To Play" until the world is entered.
+  for (let i = 0; i < 12; i++) {
+    if (await p.evaluate(() => document.getElementById('status')!.textContent === 'in world')) break;
+    await p.waitForTimeout(2500); await p.mouse.click(450, 593);
+  }
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
   await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
   await p.waitForTimeout(3000);
@@ -27,7 +33,7 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
   await p.evaluate(() => { const w = window as any; w.__recv = []; w.__session.onPacket((op: number, body: Uint8Array) => { if (op !== 4 && op !== 5) w.__recv.push({ op, body: [...body].slice(0, 40) }); if (w.__recv.length > 400) w.__recv.shift(); }); });
   const api = {
     recv: (clear = false) => p.evaluate(c => { const w = window as any, r = [...w.__recv]; if (c) w.__recv.length = 0; return r as { op: number; body: number[] }[]; }, clear),
-    b, p, errors,
+    b, p, errors, warns,
     cmd: (c: string) => p.evaluate(c => (window as any).__session.command(c), c),
     sent: (clear = false) => p.evaluate(c => { const w = window as any, r = [...w.__sent]; if (c) w.__sent.length = 0; return r as { op: number; body: number[] }[]; }, clear),
     chat: (n = 6) => p.evaluate(n => (window as any).__view.ui.commands.chat.lines.slice(0, n).map((l: any) => l.text), n),
@@ -54,7 +60,7 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
     /** Right-click at (x,y) and click the menu row whose option starts with `option` (target must contain `target` if given). */
     async menuPick(x: number, y: number, option: string, target = '') {
       await p.mouse.click(x, y, { button: 'right' }); await p.waitForTimeout(500);
-      const pt = await p.evaluate(([o, tg]) => { const v = (window as any).__view, m = v.ui.menu, r = v.ui.canvas.getBoundingClientRect(), s = r.width / 765, i = m.entries.findIndex((e: any) => e.option.startsWith(o) && e.target.includes(tg)); return i < 0 ? null : { x: r.left + (m.x + 20) * s, y: r.top + (m.baseline(i) - 5) * s, rows: m.entries.map((e: any) => `${e.option} ${e.target}`) }; }, [option, target]);
+      const pt = await p.evaluate(([o, tg]) => { const v = (window as any).__view, m = v.ui.menu, r = v.ui.canvas.getBoundingClientRect(), s = r.width / 765, strip = (x: string) => x.replace(/<[^>]*>/g, ''), exact = m.entries.findIndex((e: any) => strip(e.option) === o && e.target.includes(tg)), i = exact >= 0 ? exact : m.entries.findIndex((e: any) => e.option.startsWith(o) && e.target.includes(tg)); return i < 0 ? null : { x: r.left + (m.x + 20) * s, y: r.top + (m.baseline(i) - 5) * s, rows: m.entries.map((e: any) => `${e.option} ${e.target}`) }; }, [option, target]);
       if (!pt) { const rows = await p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => `${e.option} ${e.target}`)); await p.mouse.move(5, 5); throw new Error(`menu has no "${option}": ${JSON.stringify(rows)}`); }
       await p.mouse.click(pt.x, pt.y); await p.waitForTimeout(1500); return true;
     },
@@ -69,6 +75,15 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
         try { return await api.menuPick(h.x, h.y, option); } catch (e) { if (i === 5) throw e; await p.mouse.move(5, 5); await p.waitForTimeout(300); }
       }
       return false;
+    },
+    /** Hover-scan the 3D view (step px) for a point whose hover text starts with `prefix` and contains `contains`. */
+    async scan(prefix: string, contains = '', step = 14) {
+      for (let y = 60; y < 495; y += step) for (let x = 8; x < 690; x += step) {
+        await p.mouse.move(x, y); await p.waitForTimeout(25);
+        const h: string = await p.evaluate(() => (window as any).__view.ui.hoverText ?? '');
+        if (h.startsWith(prefix) && h.includes(contains)) return { x, y, hover: h };
+      }
+      return null;
     },
     /** Group attached to the chatbox dialogue slot 752:13 (or null) and its visible texts. */
     async dialogue() { const o = await api.open(); const g = o.att.find((a: string) => a.startsWith('752:13=')); const id = g ? +g.split('=')[1] : -1; return { group: id, texts: id < 0 ? [] : await api.texts(id) }; },
