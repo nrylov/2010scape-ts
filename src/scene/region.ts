@@ -773,7 +773,7 @@ export class SceneData {
     let nv = 0, nf = 0; for (const m of parts) { nv += m.x.length; nf += m.a.length; }
     const x = new Int32Array(nv), y = new Int32Array(nv), z = new Int32Array(nv);
     const a = new Int32Array(nf), b = new Int32Array(nf), c = new Int32Array(nf);
-    const colors = new Uint16Array(nf), alphas = new Uint8Array(nf).fill(0), tex = new Int16Array(nf).fill(-1), texCoord = new Int8Array(nf).fill(-1), render = new Int8Array(nf);
+    const colors = new Uint16Array(nf), alphas = new Uint8Array(nf).fill(0), tex = new Int16Array(nf).fill(-1), texCoord = new Int8Array(nf).fill(-1), render = new Int8Array(nf), faceUv = new Float32Array(nf * 6).fill(NaN);
     // texture triangles merged with vertex offset
     const texP: number[] = [], texM: number[] = [], texN: number[] = [];
     let vo = 0, fo = 0;
@@ -790,6 +790,11 @@ export class SceneData {
         if (m.textures) tex[fo + i] = m.textures[i];
         if (m.texCoords && m.texCoords[i] >= 0) texCoord[fo + i] = to + m.texCoords[i];
         if (m.renderTypes) render[fo + i] = m.renderTypes[i];
+        if (m.faceUv) { // exact projected-mapping coordinates (corner k = vertex a/b/c); mirroring swaps corners a and c
+          const o = (fo + i) * 6, s = i * 6;
+          if (mirrored) { faceUv[o] = m.faceUv[s + 4]; faceUv[o + 1] = m.faceUv[s + 5]; faceUv[o + 2] = m.faceUv[s + 2]; faceUv[o + 3] = m.faceUv[s + 3]; faceUv[o + 4] = m.faceUv[s]; faceUv[o + 5] = m.faceUv[s + 1]; }
+          else for (let j = 0; j < 6; j++) faceUv[o + j] = m.faceUv[s + j];
+        }
       }
       if (m.texP) for (let i = 0; i < m.texP.length; i++) { texP.push(m.texP[i] + vo); texM.push(m.texM![i] + vo); texN.push(m.texN![i] + vo); }
       vo += m.x.length; fo += m.a.length;
@@ -815,7 +820,7 @@ export class SceneData {
       rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
     }
 
-    const lit = litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + GL_CONTRAST_BASE, [-50, -10, -50], this.options.materials);
+    const lit = litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN, faceUv }, lt.ambient + 64, lt.contrast + GL_CONTRAST_BASE, [-50, -10, -50], this.options.materials);
     if (emitterFaces.length) lit.emitters = emitterFaces.map(e => ({ type: e.type, tri: [a[e.face], b[e.face], c[e.face]].flatMap(v => [x[v], y[v], z[v]]) }));
     return lit;
   }
@@ -865,6 +870,8 @@ export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: num
 export interface LitInput {
   x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number>; a: Int32Array; b: Int32Array; c: Int32Array;
   colors: Uint16Array; alphas: Uint8Array; tex: Int16Array; texCoord: Int8Array; render: Int8Array; texP: ArrayLike<number>; texM: ArrayLike<number>; texN: ArrayLike<number>;
+  /** exact per-face texture coordinates (u0,v0,u1,v1,u2,v2); NaN entries fall back to the triangle mapping */
+  faceUv?: Float32Array;
 }
 /** Classic model lighting (normalised face normals summed per vertex, ambient + contrast, light vector L) and texture coordinates. */
 export function litMesh(m: LitInput, ambient: number, contrast: number, L: number[], materials?: MaterialTable): LocMesh {
@@ -928,7 +935,9 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
       mesh.unlit[w] = glFaceColour(hsl, ambient, mat, materials);
     }
     // texture coordinates
-    if (mat >= 0) {
+    if (mat >= 0 && m.faceUv && !Number.isNaN(m.faceUv[fi * 6])) {
+      for (let k = 0; k < 3; k++) { mesh.u[o * 3 + k] = m.faceUv[fi * 6 + k * 2]; mesh.v[o * 3 + k] = m.faceUv[fi * 6 + k * 2 + 1]; }
+    } else if (mat >= 0) {
       const tc = texCoord[fi];
       let P: number, M: number, N: number;
       if (tc >= 0) { P = texP[tc]; M = texM[tc]; N = texN[tc]; } else { P = a[fi]; M = b[fi]; N = c[fi]; }
