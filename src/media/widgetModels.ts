@@ -146,6 +146,8 @@ export class WidgetModels implements WidgetModelRenderer {
         if (!model || !model.a.length) return null;
         await slice();
         const textures = await s.defs.textureSet(model);
+        // Interface (type 6) models: the reference client draws their textured faces flat in the lit face colour, no texel detail (interface audit: report-abuse 80 -> 10, fairy ring 29 -> 19, glider map 61 -> 35 mean diff).
+        if (kind === 'm') textures.clear();
         return { lit: lightModel(model, ambient, contrast, light, textures), model, labels: skinLabels(model), textures };
     }
 }
