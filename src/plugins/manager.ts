@@ -1,4 +1,4 @@
-import { CAMERA_BOUNDS, type CameraLimits, type CameraState, type ConfigSchema, type ConfigValue, type KeyInfo, type MenuEntry, type MouseInfo, type OverlayGraphics, type Plugin, type PluginContext, type PluginEventName, type PluginEvents, type PluginMeta, type PluginPolicy } from './api.ts';
+import { CAMERA_BOUNDS, CAMERA_EXTENDED, RENDER_DEFAULTS, RENDER_LIMITS, type CameraLimits, type RenderSettings, type CameraState, type ConfigSchema, type ConfigValue, type KeyInfo, type MenuEntry, type MouseInfo, type OverlayGraphics, type Plugin, type PluginContext, type PluginEventName, type PluginEvents, type PluginMeta, type PluginPolicy } from './api.ts';
 import { coerceField, loadValues, validateSchema } from './config.ts';
 import { menuApi } from './menu-api.ts';
 import { makeWidgetApi, makeWorldApi, type HostServices } from './world-api.ts';
@@ -30,6 +30,17 @@ export class PluginManager {
   private lastTick = performance.now();
   /** Set when a plugin changed the camera this frame; the renderer applies it and clears it. */
   cameraDirty = false;
+  /** Renderer settings (draw distance, fog); the game view applies them to the scene when `renderDirty` is set. */
+  readonly renderSettings: RenderSettings = { ...RENDER_DEFAULTS };
+  renderDirty = false;
+  /** Validates and clamps a render-settings patch (0 = original draw distance; otherwise 16..104 tiles; fog scale 0.25..4). */
+  setRenderSettings(p: Partial<RenderSettings>) {
+    const r = this.renderSettings, c = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v)), L = RENDER_LIMITS;
+    if (p.drawDistance !== undefined && Number.isFinite(p.drawDistance)) r.drawDistance = p.drawDistance <= 0 ? 0 : Math.round(c(p.drawDistance, L.drawDistance.min, L.drawDistance.max));
+    if (p.fogScale !== undefined && Number.isFinite(p.fogScale)) r.fogScale = c(p.fogScale, L.fogScale.min, L.fogScale.max);
+    if ('fogEnabled' in p) r.fogEnabled = typeof p.fogEnabled === 'boolean' ? p.fogEnabled : undefined;
+    this.renderDirty = true;
+  }
   private loggedIn = false;
   private readonly changeListeners = new Set<() => void>();
   private readonly world = makeWorldApi(() => this.services);
@@ -148,13 +159,14 @@ export class PluginManager {
       setCamera: patch => { Object.assign(self.camera, patch); self.clampCamera(); self.cameraDirty = true; },
       get cameraLimits() { return self.cameraLimits; },
       setCameraLimits: p => {
-        const l = self.cameraLimits, b = CAMERA_BOUNDS, c = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+        const l = self.cameraLimits, b = e.plugin.capabilities?.includes('extended-camera') ? CAMERA_EXTENDED : CAMERA_BOUNDS, c = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
         if (p.pitchMin !== undefined) l.pitchMin = c(p.pitchMin, b.pitchMin, l.pitchMax);
         if (p.pitchMax !== undefined) l.pitchMax = c(p.pitchMax, l.pitchMin, b.pitchMax);
         if (p.zoomMin !== undefined) l.zoomMin = c(p.zoomMin, b.zoomMin, l.zoomMax);
         if (p.zoomMax !== undefined) l.zoomMax = c(p.zoomMax, l.zoomMin, b.zoomMax);
         self.clampCamera(); self.cameraDirty = true;
       },
+      render: { get: () => self.renderSettings, set: patch => self.setRenderSettings(patch), reset: () => self.setRenderSettings({ ...RENDER_DEFAULTS }) },
       isTyping: () => this.typingProbe(),
       config: schema ? config : {},
       on: (event, fn) => {

@@ -346,6 +346,8 @@ export class Rs623Ui {
         return !!(l.get(1400) || l.get(1401) || l.get(1403) || l.get(1404) || l.get(1412) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
     }
     /** True when the pointer is over any visible widget of the frame outside the 3D viewport. */
+    /** True when an interface or an open menu is under this browser mouse event (plugins use it to leave wheel/click events to the UI). */
+    eventOverUi(ev: MouseEvent): boolean { const p = this.toLogical(ev); return this.menu.open || this.pointerOverUi(p.x, p.y); }
     pointerOverUi(x: number, y: number): boolean {
         // No top-level interface (e.g. the game layer while the login screens own the display): hits may be stale.
         if (!this.isActive) return false;

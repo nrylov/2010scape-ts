@@ -3,8 +3,9 @@ import { FpsMeterPlugin } from './samples/fps-meter.ts';
 import { MenuSwapperPlugin } from './samples/menu-swapper.ts';
 import { NpcInfoPlugin } from './samples/npc-info.ts';
 import { WasdCameraPlugin } from './samples/wasd-camera.ts';
+import { ViewDistancePlugin } from './samples/view-distance.ts';
 import { XpTrackerPlugin } from './samples/xp-tracker.ts';
 
 /** The plugins that ship with the client, in load order. Only the WASD camera is on by default. */
-export const builtinPlugins = (): Plugin[] => [new WasdCameraPlugin(), new MenuSwapperPlugin(), new XpTrackerPlugin(), new NpcInfoPlugin(), new FpsMeterPlugin()];
-export { FpsMeterPlugin, MenuSwapperPlugin, NpcInfoPlugin, WasdCameraPlugin, XpTrackerPlugin };
+export const builtinPlugins = (): Plugin[] => [new WasdCameraPlugin(), new MenuSwapperPlugin(), new XpTrackerPlugin(), new NpcInfoPlugin(), new FpsMeterPlugin(), new ViewDistancePlugin()];
+export { ViewDistancePlugin, FpsMeterPlugin, MenuSwapperPlugin, NpcInfoPlugin, WasdCameraPlugin, XpTrackerPlugin };

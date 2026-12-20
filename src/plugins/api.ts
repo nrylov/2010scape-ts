@@ -8,12 +8,34 @@ export interface CameraState { yaw: number; pitch: number; zoom: number }
 /** Limits the camera clamps to. Plugins may only narrow them within CAMERA_BOUNDS (the original client's own limits). */
 export interface CameraLimits { pitchMin: number; pitchMax: number; zoomMin: number; zoomMax: number }
 export const CAMERA_BOUNDS: Readonly<CameraLimits> = Object.freeze({ pitchMin: 128, pitchMax: 384, zoomMin: 0.45, zoomMax: 1.6 });
+/** Wider zoom range, available only to plugins declaring the 'extended-camera' capability (pitch stays the original's). */
+export const CAMERA_EXTENDED: Readonly<CameraLimits> = Object.freeze({ pitchMin: 128, pitchMax: 384, zoomMin: 0.25, zoomMax: 4 });
+
+/** Renderer settings plugins may change live (ctx.render). Defaults reproduce the original 623 GL values exactly. */
+export interface RenderSettings {
+  /** Far plane / cull distance in tiles measured from the eye. 0 = the preset's original (29 tiles high detail, 22 low). Else RENDER_LIMITS.drawDistance (the loaded scene is 104 tiles wide, so that is the cap). */
+  drawDistance: number;
+  /** Multiplies the fog start and end distances (1 = original; end = drawDistance * fogScale). */
+  fogScale: number;
+  /** true/false forces fog on/off, undefined keeps the preset's choice (on in high detail, off in low). */
+  fogEnabled: boolean | undefined;
+}
+export const RENDER_LIMITS = Object.freeze({ drawDistance: { min: 16, max: 104 }, fogScale: { min: 0.25, max: 4 } });
+export const RENDER_DEFAULTS: Readonly<RenderSettings> = Object.freeze({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+export interface RenderApi {
+  get(): Readonly<RenderSettings>;
+  /** Validates and clamps, applies on the next frame. */
+  set(patch: Partial<RenderSettings>): void;
+  reset(): void;
+}
 
 export interface KeyInfo { code: string; key: string; shift: boolean; ctrl: boolean; alt: boolean; repeat: boolean; typing: boolean }
 /** Pointer input. x/y are CSS pixels inside the stage; `inScene` is true over the 3D viewport (not over an interface). */
 export interface MouseInfo {
   type: 'down' | 'up' | 'move' | 'wheel'; x: number; y: number; button: number; deltaY: number;
   shift: boolean; ctrl: boolean; alt: boolean; inScene: boolean; tile?: { x: number; y: number };
+  /** True when an interface (panel, chat, scroll area, minimap...) or an open menu is under the pointer, so the scene should not react. */
+  overUi?: boolean;
 }
 
 /** Kinds of scene/widget menu entries, derived from the client action code (src/menu/actions.ts). */
@@ -44,7 +66,7 @@ export type ConfigOf<S extends ConfigSchema> = { [F in S[number] as F['key']]: F
 
 // ---- metadata ----
 /** Capabilities a plugin may declare. `unsafe-packets` is honoured only while PluginPolicy.unsafePackets is true (default false). */
-export type Capability = 'unsafe-packets';
+export type Capability = 'unsafe-packets' | 'extended-camera';
 export interface PluginMeta {
   readonly id: string;
   readonly name: string;
@@ -175,8 +197,10 @@ export interface PluginContext {
   readonly camera: CameraState;
   setCamera(patch: Partial<CameraState>): void;
   readonly cameraLimits: Readonly<CameraLimits>;
-  /** Narrows (never widens beyond CAMERA_BOUNDS) the limits all camera writes are clamped to. */
+  /** Narrows (never widens beyond CAMERA_BOUNDS; CAMERA_EXTENDED with the 'extended-camera' capability) the limits all camera writes are clamped to. */
   setCameraLimits(patch: Partial<CameraLimits>): void;
+  /** Draw distance and fog of the 3D scene. */
+  readonly render: RenderApi;
   /** True while a text field (chat, login) owns the keyboard: plugins must not consume keys then. */
   isTyping(): boolean;
   /** Live, typed config object for this plugin (schema defaults + stored values); writes validate and persist. */

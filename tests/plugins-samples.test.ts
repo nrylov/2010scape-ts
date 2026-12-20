@@ -75,7 +75,7 @@ test('npc info overlay labels nearby NPCs from their definitions and tracks dama
 });
 test('the shipped set is wasd (on) plus three opt-in samples', () => {
   const m = new PluginManager(); for (const p of builtinPlugins()) m.register(p);
-  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false]]);
+  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false], ['view-distance', false]]);
   for (const p of m.list()) { expect(p.version).toBeTruthy(); expect(p.tags?.length).toBeGreaterThan(0); expect(p.description).toBeTruthy(); }
 });
 
@@ -93,4 +93,63 @@ test('fps meter: plugin and hotkey share one persisted state, off by default, ?f
   const forced = new FpsMeter(undefined, new ClientPrefs(storage)); forced.install(true); expect(forced.on).toBe(true); expect(new ClientPrefs(storage).fps).toBe(false);
   const s = summarise([{ t: 0, dt: 16 }, { t: 5500, dt: 17 }, { t: 5600, dt: 40 }, { t: 5700, dt: 16 }], 5800);
   expect(s.frames).toBe(3); expect(s.dropped).toBe(1); expect(s.worstMs).toBe(40);
+});
+
+// ---- view-distance: zoom beyond the original range and draw/fog distance ----
+import { wheelZoomGoal } from '../src/plugins/samples/view-distance.ts';
+import { key as keyInfo } from './plugins-helpers.ts';
+const wheel = (deltaY: number, p: Record<string, unknown> = {}) => ({ type: 'wheel' as const, x: 10, y: 10, button: 0, deltaY, shift: false, ctrl: false, alt: false, inScene: true, overUi: false, ...p });
+function viewPlugins() { const m = new PluginManager(); builtinPlugins().forEach(p => m.register(p)); m.setEnabled('view-distance', true); return m; }
+
+test('view-distance is off by default and leaves the original limits and renderer settings untouched', () => {
+  const m = new PluginManager(); builtinPlugins().forEach(p => m.register(p));
+  expect(m.list().find(p => p.id === 'view-distance')?.enabled).toBe(false);
+  expect(m.cameraLimits).toMatchObject({ zoomMin: 0.45, zoomMax: 1.6 });
+  expect(m.renderSettings).toEqual({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+});
+test('enabling widens the zoom limits and applies draw/fog config live, disabling restores everything', () => {
+  const m = viewPlugins();
+  expect(m.cameraLimits).toMatchObject({ zoomMin: 0.3, zoomMax: 3 });
+  m.setConfigValue('view-distance', 'drawDistance', 70); m.setConfigValue('view-distance', 'fogScale', 2); m.setConfigValue('view-distance', 'fog', 'off');
+  expect(m.renderSettings).toEqual({ drawDistance: 70, fogScale: 2, fogEnabled: false });
+  m.setConfigValue('view-distance', 'fog', 'on'); expect(m.renderSettings.fogEnabled).toBe(true);
+  m.setConfigValue('view-distance', 'fog', 'default'); expect(m.renderSettings.fogEnabled).toBeUndefined();
+  m.setConfigValue('view-distance', 'zoomMax', 4); m.camera.zoom = 1; m.setConfigValue('view-distance', 'zoom', 3.7);
+  m.cameraUpdate(1000); expect(m.camera.zoom).toBeGreaterThan(3.5);
+  m.setEnabled('view-distance', false);
+  expect(m.cameraLimits).toMatchObject({ zoomMin: 0.45, zoomMax: 1.6 }); expect(m.camera.zoom).toBeLessThanOrEqual(1.6);
+  expect(m.renderSettings).toEqual({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+});
+test('config values are clamped: draw distance 16..104 tiles (0 = original), zoom range, fog multiplier', () => {
+  const m = viewPlugins(), set = (k: string, v: unknown) => m.setConfigValue('view-distance', k, v);
+  expect(set('drawDistance', 500)).toBe(104); expect(set('drawDistance', -5)).toBe(0); expect(set('zoomMin', 0)).toBe(0.25); expect(set('zoomMax', 99)).toBe(4);
+  expect(set('fogScale', 100)).toBe(4); expect(set('fogScale', 0)).toBe(0.25);
+  m.setRenderSettings({ drawDistance: 3 }); expect(m.renderSettings.drawDistance).toBe(16);
+  m.setRenderSettings({ drawDistance: 999, fogScale: 9 }); expect(m.renderSettings).toMatchObject({ drawDistance: 104, fogScale: 4 });
+  m.setRenderSettings({ drawDistance: NaN, fogScale: Infinity }); expect(m.renderSettings).toMatchObject({ drawDistance: 104, fogScale: 4 });
+  m.setRenderSettings({ drawDistance: 0 }); expect(m.renderSettings.drawDistance).toBe(0);
+});
+test('only plugins with the extended-camera capability can widen the zoom limits', () => {
+  const m = new PluginManager(); let ctx: any;
+  m.register({ id: 'plain', name: 'Plain', start(c: any) { ctx = c; } }); m.setEnabled('plain', true);
+  ctx.setCameraLimits({ zoomMax: 4, zoomMin: 0.1 }); expect(m.cameraLimits).toMatchObject({ zoomMin: 0.45, zoomMax: 1.6 });
+  ctx.render.set({ drawDistance: 50 }); expect(m.renderSettings.drawDistance).toBe(50); expect(m.renderDirty).toBe(true);
+});
+test('wheel zoom is multiplicative, clamped, and ignored over interfaces, outside the scene or with modifiers', () => {
+  expect(wheelZoomGoal(1, -100, 0.12, 0.3, 3)).toBeGreaterThan(1); expect(wheelZoomGoal(1, 100, 0.12, 0.3, 3)).toBeLessThan(1);
+  expect(wheelZoomGoal(1, 100, 0.12, 0.3, 3) * wheelZoomGoal(1, -100, 0.12, 0.3, 3)).toBeCloseTo(1, 10);
+  expect(wheelZoomGoal(2.9, -5000, 0.5, 0.3, 3)).toBe(3); expect(wheelZoomGoal(0.31, 5000, 0.5, 0.3, 3)).toBe(0.3);
+  const m = viewPlugins();
+  expect(m.mouse(wheel(100, { overUi: true }))).toBe(false); expect(m.mouse(wheel(100, { inScene: false }))).toBe(false); expect(m.mouse(wheel(100, { ctrl: true }))).toBe(false);
+  expect(m.mouse(wheel(100))).toBe(true); m.cameraUpdate(2000); expect(m.camera.zoom).toBeCloseTo(Math.exp(-0.12), 2);
+  expect(JSON.parse((globalThis as any).localStorage.getItem('rs623-plugin:view-distance:config')).zoom).toBeCloseTo(Math.exp(-0.12), 2);
+  m.setConfigValue('view-distance', 'wheelZoom', false); expect(m.mouse(wheel(100))).toBe(false);
+});
+test('zoom hotkeys follow the config, never fire while typing, and the reset key returns to 1', () => {
+  const m = viewPlugins();
+  expect(m.keyDown(keyInfo('Minus'))).toBe(true); m.cameraUpdate(2000); expect(m.camera.zoom).toBeLessThan(1);
+  expect(m.keyDown(keyInfo('Minus', true))).toBe(false);
+  expect(m.keyDown(keyInfo('Digit0'))).toBe(true); m.cameraUpdate(2000); expect(m.camera.zoom).toBeCloseTo(1, 2);
+  m.setConfigValue('view-distance', 'zoomOutKey', 'PageDown'); expect(m.keyDown(keyInfo('Minus'))).toBe(false); expect(m.keyDown(keyInfo('PageDown'))).toBe(true);
+  m.setConfigValue('view-distance', 'hotkeys', false); expect(m.keyDown(keyInfo('PageDown'))).toBe(false);
 });

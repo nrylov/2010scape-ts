@@ -58,7 +58,7 @@ export class PluginHost {
       if (sceneCanvas.style.display === 'none' || (e.target as Element | null)?.closest?.('[data-plugin-ui]')) return;
       const me = e as MouseEvent & WheelEvent, r = sceneCanvas.getBoundingClientRect();
       const inScene = me.clientX >= r.left && me.clientY >= r.top && me.clientX < r.right && me.clientY < r.bottom;
-      const m: MouseInfo = { type, x: me.clientX, y: me.clientY, button: me.button ?? 0, deltaY: me.deltaY ?? 0, shift: me.shiftKey, ctrl: me.ctrlKey || me.metaKey, alt: me.altKey, inScene, tile: inScene ? this.o.tileAtPointer() : undefined };
+      const m: MouseInfo = { type, x: me.clientX, y: me.clientY, button: me.button ?? 0, deltaY: me.deltaY ?? 0, shift: me.shiftKey, ctrl: me.ctrlKey || me.metaKey, alt: me.altKey, inScene, tile: inScene ? this.o.tileAtPointer() : undefined, overUi: this.o.ui.eventOverUi(me) };
       if (plugins.mouse(m)) { e.preventDefault(); e.stopImmediatePropagation(); }
     };
     for (const [name, type] of [['mousedown', 'down'], ['mouseup', 'up'], ['mousemove', 'move'], ['wheel', 'wheel']] as const) {

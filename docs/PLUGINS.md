@@ -21,7 +21,7 @@ export default {
 | --- | --- | --- |
 | `start(ctx)` / `stop()` | on enable / disable | subscriptions made with `ctx.on` end automatically at stop |
 | `onKeyDown/onKeyUp(key)` | window capture, before the game | return `true` to consume; `key.typing` is true while chat/prompt text entry owns the keyboard |
-| `onMouse(m)` | down/up/move/wheel, before the game | return `true` to consume (game and interfaces never see it). `inScene` = pointer inside the 3D viewport rectangle, `tile` = tile under it. Events on the plugin panel are never delivered |
+| `onMouse(m)` | down/up/move/wheel, before the game | return `true` to consume (game and interfaces never see it). `inScene` = pointer inside the 3D viewport rectangle, `overUi` = an interface or open menu is under it, `tile` = tile under it. Events on the plugin panel are never delivered |
 | `onTick(dt)` | every 20 ms | real elapsed time |
 | `onCameraUpdate(dt)` | every frame, before the built-in camera step | return `true` to claim; use `ctx.setCamera` |
 | `onRender(g, dt)` | every frame after the 3D scene | draw with `g.ctx` (2D context) over the viewport in native pixels (`g.width` x `g.height`); canvas state is saved/restored around each plugin |
@@ -34,7 +34,7 @@ export default {
 ## Context (`ctx`)
 
 - **camera**: `ctx.camera` `{yaw, pitch, zoom}` (yaw/pitch 0..2047 units), `setCamera(patch)`, `cameraLimits`, `setCameraLimits(patch)`. Writes are clamped
-  to the limits; plugins may only narrow them within `CAMERA_BOUNDS` (pitch 128..384, zoom 0.45..1.6, the original client's own).
+  to the limits; plugins may only narrow them within `CAMERA_BOUNDS` (pitch 128..384, zoom 0.45..1.6, the original client's own); a plugin declaring `capabilities: ['extended-camera']` may widen zoom to `CAMERA_EXTENDED` (0.25..4). Zoom divides the orbit distance (below 1 = further away, above 1 = closer), so projection, picking and the minimap follow the real eye pose.
 - **events** `ctx.on(name, fn)` (typed in `PluginEvents`): `gameTick` (every server cycle, 600 ms, from the PlayerInfo packet), `hitsplat`, `skill`
   (level/xp, `gained`; the login burst only sets the baseline), `inventory` (per slot before/after), `chat` (`type` = original chat type, `kind`),
   `npcSpawn/npcDespawn`, `playerSpawn/playerDespawn`, `locSpawn/locDespawn`, `groundItemSpawn/groundItemDespawn`, `interact` (a menu entry was chosen:
@@ -51,6 +51,7 @@ export default {
   the top, the penalty is lifted so the left click really performs it. Entries with codes >= 1000 (Examine, Cancel...) still sort below by the client's rule.
 - **overlay graphics** `g`: `ctx`, `width`, `height`, `tileToScreen(x, y, heightAboveGround)`, `tileCenterToScreen`, `tilePolygon`, `actorToScreen(ref, 'head'|'center'|'feet')`,
   `text(str, x, y, style)`, `tile(x, y, stroke, fill)`. Coordinates are tiles (fractional allowed), results are overlay pixels or `undefined` behind the camera.
+- **render** `ctx.render.get/set/reset`: `{drawDistance, fogScale, fogEnabled}` of the 3D view, applied the next frame. `drawDistance` is the far plane / cull distance in tiles from the eye: `0` = the original (29 tiles, 22 in low detail), else 16..104 (clamped; 104 is the loaded scene width, nothing exists further and streaming more regions is not implemented). `fogScale` 0.25..4 multiplies fog start/end (end = draw distance x scale; 1 = original GL values exactly); `fogEnabled` true/false forces fog, `undefined` = the preset. Shared by all plugins (last write wins); defaults leave the renderer untouched.
 - **mouse()**, **isTyping()**, **log()**, **config** (below), **unsafe** (below).
 
 ## Lifecycle and registry
@@ -92,6 +93,7 @@ The panel's "Load a plugin" box (or `addDynamicPlugin(manager, {kind, source, mo
 | `menu-swapper` | off | `onMenu`, entry ids, `setLeftClick` (Attack on NPCs, Bank on bankers, custom `Option@Target` rules) |
 | `xp-tracker` | off | `skill` event, `onRender` text/boxes, per-hour rate, config |
 | `npc-info` | off | `world.npcs` + defs, `actorToScreen`, `tile`, `hitsplat` event hit tracker |
+| `view-distance` | off | zoom beyond the original range (0.25..4, configurable limits, mouse wheel over the 3D view only, hotkeys `=`/`-`/`0` configurable, smoothed, remembered) and draw distance / fog multiplier / fog on-off. Enable it in the plugin panel (Alt+P); disabling restores the original limits and renderer |
 | `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
 
 ## Host wiring (what was added outside `src/plugins/`)
@@ -103,7 +105,7 @@ The panel's "Load a plugin" box (or `addDynamicPlugin(manager, {kind, source, mo
 
 ## Tests
 
-`tests/plugins.test.ts`, `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/plugins-flow.ts`
+`tests/plugins.test.ts`, `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-flow.ts`
 (WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`).
 
 ## Known limits
