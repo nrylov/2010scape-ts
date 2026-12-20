@@ -17,7 +17,7 @@ import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type Contou
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
-import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
+import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, FLAG_WATER_TEX, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -64,6 +64,17 @@ export function applyMaterialTint(c: number, light: number, m: Material, floor =
   if (bright) { const k = bright + 256, ch = (v: number) => Math.min(65535, v * k) >> 8; c = (ch((c >> 16) & 255) << 16) | (ch((c >> 8) & 255) << 8) | ch(c & 255); }
   return c;
 }
+
+/** One vertex of a ground triangle before the layer assignment (absolute scene units; `key` = its own (scale, texture) key, -1 untextured). */
+interface GroundVertex { X: number; Y: number; Z: number; nx: number; ny: number; nz: number; unlit: number; baked: number; a: number; hsl: number; key: number; id: number; }
+interface GroundTri { v: GroundVertex[]; w: VertexWriter; tag: number; tp: number; emit: boolean; water: boolean; flags: number; }
+const packF32 = new Float32Array(1), packU32 = new Uint32Array(packF32.buffer);
+/**
+ * Ground vertices carry no uv: the shader derives each layer's uv from the position (world x/z / scale, like ut's texture matrix
+ * glScalef(1 / q)), and the two uv floats hold two 10-bit fields each, read back with floatBitsToUint (bit 29 set: a normal float, never
+ * a NaN or denormal that the attribute path could alter): u = base scale | layer-2 scale << 10, v = layer-3 scale | layer-3 material + 1 << 10.
+ */
+export function packGroundWord(lo: number, hi: number): number { packU32[0] = (1 << 29) | (lo & 1023) | ((hi & 1023) << 10); return packF32[0]; }
 
 // Tile shape tables (tsps SceneTileModel): vertex lists and (isOverlay, a, b, c) faces per shape.
 const SHAPE_VERTICES = [
@@ -582,16 +593,21 @@ export class SceneData {
     // tiles of this level: its own plane, the bridge deck / ground-level (flag 8) tiles of the planes above for level 0
     const blends = new Map<number, Int32Array>();
     const blendOf = (p: number) => { let b = blends.get(p); if (!b) blends.set(p, b = blendFor(p)); return b; };
-    for (let x = ox; x < ox + 64; x++) for (let y = oy; y < oy + 64; y++) {
-      if (y === oy) await slice();
+    // sm.BA shares ground vertices between tiles, so the 1-tile ring around the square takes part in the layer assignment (not drawn here)
+    const ground: GroundTri[] = [];
+    for (let x = ox - 1; x <= ox + 64; x++) for (let y = oy - 1; y <= oy + 64; y++) {
+      if (y === oy - 1) await slice();
+      const inside = x >= ox && x < ox + 64 && y >= oy && y < oy + 64;
       opaque.tag = alpha.tag = (x & 63) | ((y & 63) << 6);
-      if (this.bedOf) { if (this.bedOf.nearSurfaceWater(x, y, overlays)) time('mesh.tile', () => this.emitTile(x, y, 0, blendOf(0), NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials)); continue; }
+      if (this.bedOf) { if (this.bedOf.nearSurfaceWater(x, y, overlays)) time('mesh.tile', () => this.emitTile(x, y, 0, blendOf(0), NB, bx0, by0, underlays, overlays, opaque, alpha, pal, palUnlit, getOcc, tileLight, ground, inside, materials)); continue; }
       for (let tp = plane; tp <= 3; tp++) {
         if (this.levelOf(tp, x, y) !== plane) continue;
         if (tp > 0 && !this.field('underlays', tp, x, y) && !this.field('overlays', tp, x, y)) continue;
-        time('mesh.tile', () => this.emitTile(x, y, tp, blendOf(tp), NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials));
+        time('mesh.tile', () => this.emitTile(x, y, tp, blendOf(tp), NB, bx0, by0, underlays, overlays, opaque, alpha, pal, palUnlit, getOcc, tileLight, ground, inside, materials));
       }
     }
+    await slice();
+    time('mesh.groundLayers', () => this.emitGround(ground, ox, oy, emit));
 
     // --- locs
     const particleEmitters: { type: number; tri: number[] }[] = [];
@@ -628,10 +644,52 @@ export class SceneData {
 
   private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }
 
-  /** ground triangles built and how many of them carry three distinct materials (the layout keeps two) */
+  /**
+   * sm.BA / ut (623-cfr): the GL ground's material layers. Every ground vertex at the same position with the same colour is ONE vertex
+   * of the whole scene (all 13 tile points lie on the 128-unit grid sm.R), and it belongs to the smallest (scale, texture) key among the
+   * tiles that emit it. Each key is one ut layer with its own per-vertex alpha byte, 255 where the vertex belongs to the layer or where the
+   * layer is the base (smallest key) of any triangle using the vertex, else 0. A triangle is drawn by the layers of its three vertices in key
+   * order (GL blending SRC_ALPHA), so it carries up to three materials: base opaque, then two blended ones.
+   */
+  private emitGround(tris: GroundTri[], ox: number, oy: number, emit: (...a: any[]) => void) {
+    const ids = new Map<number, number>(), vkey: number[] = [];
+    const idOf = (tp: number, g: GroundVertex) => {
+      const k = ((tp * 16384 + (g.X - ox * TILE + 256)) * 16384 + (g.Z - oy * TILE + 256)) * 131072 + ((g.hsl + 2) & 0x1ffff);
+      let id = ids.get(k);
+      if (id === undefined) { ids.set(k, id = vkey.length); vkey.push(g.key); }
+      else if (g.hsl !== -1 && g.key < vkey[id]) vkey[id] = g.key; // sm.BA: an existing vertex takes the smaller key (unless the colour is -1)
+      return id;
+    };
+    for (const t of tris) if (!t.water) for (const g of t.v) g.id = idOf(t.tp, g);
+    // per-vertex alpha marks of each layer: own layer + the base layer of every triangle using the vertex
+    const marks = new Map<number, number[]>();
+    const mark = (id: number, k: number) => { const m = marks.get(id); if (!m) marks.set(id, [k]); else if (!m.includes(k)) m.push(k); };
+    for (let id = 0; id < vkey.length; id++) mark(id, vkey[id]);
+    for (const t of tris) if (!t.water) { const b = Math.min(vkey[t.v[0].id], vkey[t.v[1].id], vkey[t.v[2].id]); for (const g of t.v) mark(g.id, b); }
+    const texOf = (k: number) => (k < 0 ? -1 : k % 4096), scaleOf = (k: number) => (k < 0 ? 128 : Math.min(1023, Math.max(1, Math.floor(k / 4096))));
+    for (const t of tris) {
+      if (!t.emit) continue;
+      this.tileStats.triangles++;
+      const keys = t.water ? [t.v[0].key] : [...new Set(t.v.map(g => vkey[g.id]))].sort((a, b) => a - b);
+      if (keys.length > 2) this.tileStats.threeMaterial++;
+      const [k1, k2, k3] = keys;
+      const m1 = texOf(k1) + 1, m2 = k2 === undefined ? 0 : texOf(k2) + 1, m3 = k3 === undefined ? 0 : texOf(k3) + 1;
+      let flags = t.flags | FLAG_GROUND | (m2 << FLAG_BLEND_SHIFT);
+      if (!m1 && !m2 && !m3) flags &= ~FLAG_FLOOR_NORM;
+      const u = packGroundWord(scaleOf(k1), k2 === undefined ? 128 : scaleOf(k2)), v = packGroundWord(k3 === undefined ? 128 : scaleOf(k3), m3);
+      t.w.tag = t.tag;
+      for (const g of t.v) {
+        const m = t.water ? undefined : marks.get(g.id)!;
+        const w2 = m && k2 !== undefined && m.includes(k2) ? 255 : 0, w3 = m && k3 !== undefined && m.includes(k3) ? 1 : 0;
+        emit(t.w, g.X, g.Y, g.Z, g.nx, g.ny, g.nz, g.unlit, g.baked, g.a, w2, u, v, m1, flags, w3);
+      }
+    }
+  }
+
+  /** ground triangles built and how many of them are drawn with three material layers */
   readonly tileStats = { triangles: 0, threeMaterial: 0 };
   private emitTile(x: number, y: number, tp: number, blended: Int32Array, NB: number, bx0: number, by0: number, underlays: Map<number, Underlay>, overlays: Map<number, Overlay>,
-    opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void, pal: Int32Array, palUnlit: Int32Array, getOcc: (x: number, y: number) => number, tileLight: (hp: number, x: number, y: number) => number, materials?: MaterialTable) {
+    opaque: VertexWriter, alpha: VertexWriter, pal: Int32Array, palUnlit: Int32Array, getOcc: (x: number, y: number) => number, tileLight: (hp: number, x: number, y: number) => number, sink: GroundTri[], emitIt: boolean, materials?: MaterialTable) {
     const underlayId = this.field('underlays', tp, x, y) - 1;
     const overlayId = this.field('overlays', tp, x, y) - 1;
     if (underlayId < 0 && overlayId < 0) return;
@@ -773,26 +831,11 @@ export class SceneData {
     }
     void ti;
     for (const t of triangles) {
-      this.tileStats.triangles++;
       const mats = t.p.map(p => vertexMat(p, t.isOverlay));
-      // sm.BA: the smallest (scale, texture) key is drawn opaque over the whole triangle; every other material is drawn over it with
-      // alpha 1 at the vertices that own it (here: one blend layer; a third distinct material falls back to the base)
-      const keys = mats.map(key);
-      const baseKey = Math.min(...keys);
-      const others = [...new Set(keys.filter(k => k !== baseKey))].sort((a, b) => a - b);
-      const blendKey = others.length ? others[0] : baseKey;
-      if (others.length > 1) this.tileStats.threeMaterial++;
-      const baseM = mats[keys.indexOf(baseKey)], blendM = blendKey !== baseKey ? mats[keys.indexOf(blendKey)] : undefined;
-      const baseMat = baseM.tex < 0 ? 0 : baseM.tex + 1, blendMat = blendM && blendM.tex >= 0 ? blendM.tex + 1 : 0;
       const w = t.isOverlay && own && water && own.waterOpacity >= 0 ? alpha : opaque;
-      // an untextured base with a textured blend layer is drawn as base = untextured colour, blend = texture over it
-      const sc = baseM.tex >= 0 ? baseM.scale : blendM && blendM.tex >= 0 ? blendM.scale : baseM.scale;
-      const flags = (t.isOverlay ? (water ? FLAG_WATER : 0) : baseMat || blendMat ? FLAG_FLOOR_NORM : 0) | FLAG_GROUND | (blendMat << FLAG_BLEND_SHIFT);
-      // world x/z / scale minus a whole number of repeats per square: the same texels, but small uvs (absolute ones, ~3000 repeats, lose
-      // ~0.03 texel of float32 precision in the varyings, which made floor textures and their mip selection shimmer while the camera moves)
-      const uo = Math.floor(Math.floor(tx / 8192) * 8192 / sc), vo = Math.floor(Math.floor(tz / 8192) * 8192 / sc);
-      for (let v = 0; v < 3; v++) {
-        const p = t.p[v], m = mats[v], [fx, fz] = posOf(p);
+      const v: GroundVertex[] = [];
+      for (let k = 0; k < 3; k++) {
+        const p = t.p[k], m = mats[k], [fx, fz] = posOf(p);
         const lightB = bil(light, fx, fz), lightG = bil(glLight, fx, fz);
         const nx = bil(cn.map(c => Math.round(c[0] * 10000)), fx, fz) / 10000, ny = bil(cn.map(c => Math.round(c[1] * 10000)), fx, fz) / 10000, nz = bil(cn.map(c => Math.round(c[2] * 10000)), fx, fz) / 10000;
         const nl = Math.hypot(nx, ny, nz) || 1;
@@ -800,10 +843,11 @@ export class SceneData {
         const baked = hb === INVALID_HSL || hb < 0 ? 0 : pal[hb & 0xffff];
         let unlit = 0;
         if (hu !== INVALID_HSL && hu >= 0) { const c = palUnlit[hu & 0xffff], mt = m.tex >= 0 ? materials?.get(m.tex) : undefined; unlit = mt ? applyMaterialTint(c, lightG, mt, true) : c; }
-        const weight = blendMat && m.tex + 1 === blendMat && blendKey === keys[v] ? 255 : 0;
         const X = tx + (fx >> 2), Z = tz + (fz >> 2);
-        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, t.isOverlay && water ? depthByte(fx, fz) : 255, weight, X / sc - uo, Z / sc - vo, baseMat, flags);
+        v.push({ X, Y: hAt(fx, fz), Z, nx: nx / nl, ny: ny / nl, nz: nz / nl, unlit, baked, a: t.isOverlay && water ? depthByte(fx, fz) : 255, hsl: m.hsl, key: key(m), id: -1 });
       }
+      // water surfaces keep their single material (drawn by the water pass); every other ground triangle joins sm.BA's layering (groundLayers)
+      sink.push({ v, w, tag: w.tag, tp, emit: emitIt, water: t.isOverlay && water, flags: t.isOverlay ? (water ? FLAG_WATER | (texWater ? FLAG_WATER_TEX : 0) : 0) : FLAG_FLOOR_NORM });
     }
   }
 
