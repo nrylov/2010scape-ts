@@ -185,7 +185,7 @@ export class SceneData {
   /** Whether a surface tile or one of its 8 neighbours (plane 0) is HD water (shader 2/4 overlay): only there the bed can be seen. */
   private nearSurfaceWater(x: number, y: number, overlays: Map<number, Overlay>): boolean {
     const m = this.options.materials; if (!m) return false;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = 0; dx <= 0; dx++) for (let dy = 0; dy <= 0; dy++) { // own tile only: the neighbours' bed (colour 0 / Ef 0 = black) showed through gaps of the bank
       const id = this.field('overlays', 0, x + dx, y + dy) - 1; if (id < 0) continue;
       const o = overlays.get(id); if (o && m.isWater(o.textureId)) return true;
     }
@@ -373,6 +373,9 @@ export class SceneData {
   }
   height(plane: number, x: number, y: number): number {
     const t = this.sq(x, y);
+    // underwater scene: um heights are depths below the surface ground (a raised pond's bed lies under the pond, not under sea level:
+    // Falador park pond surface 240 up, bed 0..80 below it)
+    if (this.bedOf) return this.bedOf.height(0, x, y) + (t ? t.heights[tileIndex(0, x & 63, y & 63)] : 0);
     if (t) { const i = tileIndex(plane, x & 63, y & 63); if (t.explicit[i]) return t.heights[i]; }
     return plane === 0 ? generatedHeight(x, y) : this.height(plane - 1, x, y) - 240;
   }
