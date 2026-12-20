@@ -1,0 +1,47 @@
+/** WebKit: chat placeholder gating with the WASD plugin enabled. usage: bun tests/chat-gating.ts [baseUrl] */
+import { webkit } from 'playwright-core';
+import { homedir } from 'node:os';
+const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
+const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
+const errors: string[] = []; let failed = 0;
+p.on('pageerror', e => errors.push(String(e)));
+const check = (name: string, ok: boolean, info = '') => { console.log(ok ? 'PASS' : 'FAIL', name, info); if (!ok) failed++; };
+await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
+await p.waitForTimeout(800);
+await p.mouse.click(512, 438); await p.keyboard.type('cg' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+await p.mouse.click(512, 533);
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
+await p.waitForTimeout(4000);
+const line = () => p.evaluate(() => { const rt = (window as any).__view.ui.runtime; const f = (c: number) => rt.state.all().find((w: any) => w.alive && w.id === ((137 << 16) | c)); return { text: f(55).text as string, caretHidden: f(56).hidden as boolean, typed: rt.varcStrings.get(1) ?? '' }; });
+const clip = { x: 0, y: 500, width: 700, height: 200 };
+await p.waitForTimeout(300);
+let l = await line();
+check('placeholder shown', l.text === 'Press Enter to Chat...' && l.caretHidden, JSON.stringify(l));
+await p.screenshot({ path: 'local/chat-gate-1-placeholder.png', clip });
+await p.keyboard.type('hello'); await p.waitForTimeout(300);
+l = await line(); check('letters ignored while idle', l.typed === '' && l.text === 'Press Enter to Chat...', JSON.stringify(l));
+await p.keyboard.press('Enter'); await p.waitForTimeout(300);
+l = await line(); check('Enter enters typing', l.text.startsWith('<img'), JSON.stringify(l));
+await p.keyboard.type('hello world'); await p.waitForTimeout(300);
+l = await line(); check('typing works', l.text.endsWith('hello world'), JSON.stringify(l));
+await p.screenshot({ path: 'local/chat-gate-2-typing.png', clip });
+await p.keyboard.press('Escape'); await p.waitForTimeout(400);
+l = await line(); check('Escape returns to placeholder and clears', l.text === 'Press Enter to Chat...' && l.typed === '', JSON.stringify(l));
+await p.keyboard.press('Enter'); await p.keyboard.type('sent msg'); await p.keyboard.press('Enter'); await p.waitForTimeout(1200);
+l = await line(); check('Enter sends and returns to placeholder', l.text === 'Press Enter to Chat...' && l.typed === '', JSON.stringify(l));
+const lines = await p.evaluate(() => (window as any).__view.ui.commands.chat.lines.map((x: any) => x.text));
+check('message delivered', lines.some((t: string) => t.includes('sent msg')), JSON.stringify(lines.slice(0, 3)));
+// camera key reaches the plugin while idle
+const yaw0 = await p.evaluate(() => (window as any).__view.plugins.camera.yaw);
+await p.keyboard.down('KeyA'); await p.waitForTimeout(400); await p.keyboard.up('KeyA');
+const yaw1 = await p.evaluate(() => (window as any).__view.plugins.camera.yaw);
+check('WASD still rotates camera', yaw0 !== yaw1, `${yaw0} -> ${yaw1}`);
+// plugin disabled: original behaviour
+await p.evaluate(() => (window as any).__view.plugins.setEnabled('wasd-camera', false, false));
+await p.waitForTimeout(300);
+l = await line(); check('no key plugin: original chat line', l.text.startsWith('<img'), JSON.stringify(l));
+await p.keyboard.type('abc'); await p.waitForTimeout(300);
+l = await line(); check('no key plugin: text typed without Enter', l.typed === 'abc', JSON.stringify(l));
+check('no page errors', errors.length === 0, errors.join('|'));
+await b.close(); process.exit(failed ? 1 : 0);
