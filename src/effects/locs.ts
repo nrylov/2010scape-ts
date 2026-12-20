@@ -22,6 +22,7 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
   const colors = new Uint16Array(nf), alphas = new Int8Array(nf), textures = new Int16Array(nf).fill(-1), texCoords = new Int8Array(nf).fill(-1), renderTypes = new Int8Array(nf);
   const vertexSkins = new Uint8Array(nv).fill(255);
   const texP: number[] = [], texM: number[] = [], texN: number[] = [];
+  let faceUv: Float32Array | undefined;
   let vo = 0, fo = 0;
   for (const m of parts) {
     const to = texP.length;
@@ -29,6 +30,12 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
     for (let i = 0; i < m.a.length; i++) {
       if (mirrored) { a[fo + i] = m.c[i] + vo; b[fo + i] = m.b[i] + vo; c[fo + i] = m.a[i] + vo; } else { a[fo + i] = m.a[i] + vo; b[fo + i] = m.b[i] + vo; c[fo + i] = m.c[i] + vo; }
       colors[fo + i] = m.colors[i];
+      if (m.faceUv) { // mirroring swaps corners a and c
+        faceUv ??= new Float32Array(nf * 6).fill(NaN);
+        const s = i * 6, o = (fo + i) * 6, f = m.faceUv;
+        if (mirrored) { faceUv[o] = f[s + 4]; faceUv[o + 1] = f[s + 5]; faceUv[o + 2] = f[s + 2]; faceUv[o + 3] = f[s + 3]; faceUv[o + 4] = f[s]; faceUv[o + 5] = f[s + 1]; }
+        else for (let j = 0; j < 6; j++) faceUv[o + j] = f[s + j];
+      }
       if (m.alphas) alphas[fo + i] = m.alphas[i];
       if (m.textures) textures[fo + i] = m.textures[i];
       if (m.texCoords && m.texCoords[i] >= 0) texCoords[fo + i] = to + m.texCoords[i];
@@ -37,7 +44,7 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
     if (m.texP) for (let i = 0; i < m.texP.length; i++) { texP.push(m.texP[i] + vo); texM.push(m.texM![i] + vo); texN.push(m.texN![i] + vo); }
     vo += m.x.length; fo += m.a.length;
   }
-  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 /** Rotation / scale / offset steps of `buildLocMesh` after merging, applied to `pre` (RS axes) into `out`. */

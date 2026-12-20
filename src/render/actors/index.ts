@@ -122,7 +122,7 @@ export class ActorSystem {
       // lighting from the rest pose (players: ambient 64, contrast 850, light (-30,-50,-30) as in the original)
       const nf = mesh.a.length;
       const alphas = new Uint8Array(nf); if (mesh.alphas) for (let i = 0; i < nf; i++) alphas[i] = mesh.alphas[i] & 255;
-      const lit = litMesh({ x: mesh.x, y: mesh.y, z: mesh.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [] }, 64, 850, [-30, -50, -30]);
+      const lit = litMesh({ x: mesh.x, y: mesh.y, z: mesh.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [], faceUv: mesh.faceUv }, 64, 850, [-30, -50, -30]);
       const w = new VertexWriter();
       const opaque: number[] = [], blended: number[] = [];
       for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);

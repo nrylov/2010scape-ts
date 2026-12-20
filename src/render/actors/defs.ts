@@ -330,6 +330,7 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
   const alphas = new Int8Array(faces), textures = new Int16Array(faces).fill(-1), texCoords = new Int8Array(faces).fill(-1), renderTypes = new Int8Array(faces);
   const vertexSkins = new Uint8Array(vertices).fill(255), faceSkins = new Uint8Array(faces).fill(255);
   const texP: number[] = [], texM: number[] = [], texN: number[] = [];
+  let faceUv: Float32Array | undefined;
   let vertexAt = 0, faceAt = 0;
   for (const part of parts) {
     const texAt = texP.length;
@@ -339,6 +340,7 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
       if (part.texCoords && part.texCoords[i] >= 0) texCoords[faceAt + i] = texAt + part.texCoords[i];
     }
     colors.set(part.colors, faceAt);
+    if (part.faceUv) { faceUv ??= new Float32Array(faces * 6).fill(NaN); faceUv.set(part.faceUv, faceAt * 6); }
     if (part.alphas) alphas.set(part.alphas, faceAt);
     if (part.textures) textures.set(part.textures, faceAt);
     if (part.renderTypes) renderTypes.set(part.renderTypes, faceAt);
@@ -347,7 +349,7 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
     if (part.texP) for (let i = 0; i < part.texP.length; i++) { texP.push(part.texP[i] + vertexAt); texM.push(part.texM![i] + vertexAt); texN.push(part.texN![i] + vertexAt); }
     vertexAt += part.x.length; faceAt += part.a.length;
   }
-  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 function parsePairs(r: DataReader): [number, number][] {

@@ -33,7 +33,7 @@ export class ModelTemplate {
     if (!nf) return undefined;
     const alphas = new Uint8Array(nf); if (mesh.alphas) for (let i = 0; i < nf; i++) alphas[i] = mesh.alphas[i] & 255;
     const p = src.pos ?? mesh;
-    const lit: LocMesh = litMesh({ x: p.x, y: p.y, z: p.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [] }, src.ambient, src.contrast, src.light ?? [-30, -50, -30], materials);
+    const lit: LocMesh = litMesh({ x: p.x, y: p.y, z: p.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [], faceUv: mesh.faceUv }, src.ambient, src.contrast, src.light ?? [-30, -50, -30], materials);
     const w = new VertexWriter(), opaque: number[] = [], blended: number[] = [];
     for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);
     const order = [...opaque, ...blended];
