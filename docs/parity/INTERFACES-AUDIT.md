@@ -10,10 +10,47 @@ Metric: mean absolute RGB difference (0-255) over the interface mask (pixels tha
 - CS2 op 3326 (local combat level) returned the constant 3; now the own appearance combat level (combat tab "Combat Lvl: 126" after `master`).
 - onMiscTransmit (hook 1422) now fires on RunEnergy/Weight packets (settings run-energy "%1%" showed instead of "100%").
 
+## Type-6 models: GL interface light rig (2026-12-20)
+Root cause of the parchment/wood/doll diffs: ours lit widget models with the software item-sprite lighting (daa), but in HD mode ei.java type 6
+calls `fga.b(-1)` before every model widget, which sets the GL toolkit's fixed interface rig: global ambient `(0.7 + 0.1 * brightness) * 1.1523438`,
+light 0 diffuse 0.69921875 along L, light 1 diffuse -1.2 along -L, L = (-200, -240, -200) positioned with the identity widget camera (view space).
+The model is a `ji` (ambient 64, contrast 768: n.a), i.e. the world's vertex colours/normals/uvs (litMesh), modulated by the GL material texture
+(64/128, mirrored, LINEAR_MIPMAP_LINEAR, alpha test > 0). `src/media/glModel.ts` emulates this per vertex/pixel; the empirical
+"bright materials draw flat" rule is removed. Checked numerically: letter-scroll parchment centre ours 183/156/111 (std 5.0/4.5/3.8) vs reference
+185/158/113 (std 5.0/4.5/3.8).
+The previous reference shots of many scroll cases were taken while the reference drew those models UNTEXTURED (transient state of the original
+client: the same case in a fresh session draws the paper texture; old ref letter-scroll 229/201/153 flat vs fresh 183/157/111 textured), which is
+why flattening had looked right. Those cases were recaptured (`local/audit/ref`, SUFFIX=7 run). Content type 328 (lt.a: equipment-stats doll
+667:14) now draws the local player, pitch 150, yaw `0x7FF & sin(cycle / 40) * 256`, BAS stand sequence.
+
+Before/after against the recaptured reference, mask from the reference only (`local/wm/ba.py`, crops REF | before | after in `local/wm/ba/`):
+
+| case | before | after | bad before | bad after |
+|---|---|---|---|---|
+| letter-scroll | 43.78 | 1.65 | 0.686 | 0.007 |
+| skill-details-741 | 40.64 | 1.07 | 0.633 | 0.004 |
+| spirit-tree | 39.49 | 1.14 | 0.614 | 0.005 |
+| message-scroll | 29.63 | 1.88 | 0.101 | 0.006 |
+| charter-map | 30.70 | 3.93 | 0.264 | 0.010 |
+| guide-00 | 40.68 | 2.11 | 0.633 | 0.010 |
+| guide-12 | 41.70 | 2.13 | 0.646 | 0.010 |
+| quest-complete | 15.32 | 3.11 | 0.036 | 0.018 |
+| quest-journal-scroll | 12.83 | 2.19 | 0.028 | 0.010 |
+| glider-map | 18.20 | 2.62 | 0.044 | 0.018 |
+| fairy-ring | 7.65 | 1.49 | 0.009 | 0.010 |
+| report-abuse-instr | 10.37 | 7.90 | 0.045 | 0.047 |
+| book | 17.70 | 2.16 | 0.013 | 0.008 |
+| tanner | 9.94 | 2.48 | 0.102 | 0.017 |
+| equipment-stats | 7.68 | 4.25 | 0.095 | 0.033 |
+| hairdresser / item-info / player-spy | 17.8 / 14.5 / 10.1 | 17.6 / 14.6 / 10.1 | | (layout/text, not models) |
+
+Still open: equipment-stats extra empty slot backgrounds and missing weight text (not model related); NPC chat heads use the same rig but were not
+compared with a reference chat head; orthographic (flag 2) widget models are still not drawn. The table below predates this change.
+
 ## Open defects (largest first)
-1. Parchment scroll models (letter/message/charter/spirit-tree/quest-complete/skill-details/guide): ours darker (about 0.65-0.8x brightness) with stronger texel contrast than the reference.
+1. FIXED (see above): parchment scroll models darker / bumpier than the reference.
 2. World map (755): content renderer; reference shows Loading... then the map.
-3. Equipment stats (667): doll model 6675 shows a pink armoured figure in ours (reference shows the bald default player) and extra empty slot backgrounds.
+3. Equipment stats (667): doll FIXED (content type 328); extra empty slot backgrounds remain.
 4. Chat setup (982): content overflows the window to the right in ours.
 5. Chat input idle text: ours shows "Press Enter to Chat..." (intentional, chatGate plugin), reference shows "<name>:".
 6. Not covered yet: hover/tooltips, scrolling interactions, drag-drop, settings sub-pages (clicks inside the panel), real NPC dialogues, trade/duel with a partner, make-X with real recipes, Magic spell hover. All `iface N` cases are the raw cache layout without the server's content (identical packets to both clients).

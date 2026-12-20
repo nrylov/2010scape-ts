@@ -16,5 +16,7 @@ export interface WidgetModelRenderer {
     frameLengths(animation: number): number[] | undefined;
     /** Changes when model data finishes loading or a player appearance used by a widget changes (part of the painter's cache key). */
     revision?(): number;
+    /** Stand sequence of the local player (content-type 328 widgets), undefined while unknown. */
+    localStand?(): number | undefined;
 }
 

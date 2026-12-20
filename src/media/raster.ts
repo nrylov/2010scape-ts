@@ -155,7 +155,7 @@ export interface Camera {
     cx: number; cy: number; sx: number; sy: number;
 }
 
-const SIN = new Float64Array(2048), COS = new Float64Array(2048);
+export const SIN = new Float64Array(2048), COS = new Float64Array(2048);
 for (let i = 0; i < 2048; i++) { SIN[i] = Math.trunc(Math.sin(i * Math.PI / 1024) * 65536); COS[i] = Math.trunc(Math.cos(i * Math.PI / 1024) * 65536); }
 
 /** texel * face colour tint scale */

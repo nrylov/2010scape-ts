@@ -7,7 +7,9 @@
 import type { WidgetInstance } from "../ui/state";
 import type { ModelDraw, WidgetModelRenderer } from "../ui/modelHost";
 import type { DecodedModel } from "../scene/model";
-import { ACTOR_LIGHT, ITEM_LIGHT, lightModel, Raster, type Camera, type LitModel, type LightVector } from "./raster";
+import type { Camera } from "./raster";
+import { GlRaster, glModel, type GlModel } from "./glModel";
+import type { GlTexture } from "./textures";
 import { adjustModel, mergeParts, type MediaDefs } from "./models";
 import { PlayerHeads } from "./playerHeads";
 import type { ActorModels } from "../render/actors/defs";
@@ -21,7 +23,7 @@ export interface WidgetMediaServices {
     localIndex(): number;
 }
 
-interface Prepared { lit: LitModel; model: DecodedModel; labels: number[][]; textures: Map<number, Int32Array> }
+interface Prepared { gl: GlModel; model: DecodedModel; labels: number[][]; textures: Map<number, GlTexture> }
 
 const MAX_PREPARED = 96;
 
@@ -40,6 +42,24 @@ export class WidgetModels implements WidgetModelRenderer {
         const seq = this.s.anims.seqIfLoaded(animation);
         if (!seq) { void this.s.anims.ensure(animation).then(() => { this.rev++; this.invalidate(); }); return undefined; }
         return seq.frameLengths;
+    }
+
+    private stand: number | undefined;
+    private standTag = "";
+    /** Stand sequence (BAS idle) of the local player, for content-type 328 widgets (lt.a: jda.v.Tb, the player's current sequence). */
+    localStand(): number | undefined {
+        const a = this.s.appearance(-1);
+        if (!a) return undefined;
+        const tag = this.appearanceTag(-1);
+        if (tag !== this.standTag) {
+            this.standTag = tag;
+            void (async () => {
+                const p = await this.s.actors.player(a);
+                this.stand = (await this.s.anims.basFor(p.renderAnim))?.idle ?? 808;
+                this.rev++; this.invalidate();
+            })().catch(() => {});
+        }
+        return this.stand;
     }
 
     private keyOf(w: WidgetInstance): string | undefined {
@@ -75,7 +95,7 @@ export class WidgetModels implements WidgetModelRenderer {
             return undefined;
         }
         if (p === null || p instanceof Promise) return undefined;
-        let lit = p.lit;
+        let lit = p.gl;
         if (w.animation >= 0) {
             const seq = this.s.anims.seqIfLoaded(w.animation);
             if (!seq) { void this.s.anims.ensure(w.animation).then(() => { this.rev++; this.invalidate(); }); return undefined; }
@@ -85,7 +105,7 @@ export class WidgetModels implements WidgetModelRenderer {
                 poseModel(p.model, f, p.labels, out);
                 let height = 0;
                 for (let i = 0; i < out.y.length; i++) if (-out.y[i] > height) height = -out.y[i];
-                lit = { ...p.lit, x: out.x, y: out.y, z: out.z, height };
+                lit = { ...p.gl, x: out.x, y: out.y, z: out.z, height };
             }
         }
         if (w.modelFlags & 2) return undefined; // orthographic widget models are not drawn yet
@@ -115,11 +135,12 @@ export class WidgetModels implements WidgetModelRenderer {
         ctx.putImageData(img, 0, 0);
         return { canvas, offsetX: -x0, offsetY: -y0 };
     }
-    private readonly raster = new Raster(64, 64);
+    private readonly raster = new GlRaster();
 
     private async prepare(key: string, w: WidgetInstance): Promise<Prepared | null> {
         const colon = key.indexOf(":"), kind = key.slice(0, colon), arg = key.slice(colon + 1);
-        let model: DecodedModel | null = null, ambient = 64, contrast = 768, light: LightVector = ITEM_LIGHT;
+        // n.a type 1: r.a(kk, flags, fu.c, 64, 768); items: their definition's ambient/contrast on top
+        let model: DecodedModel | null = null, ambient = 64, contrast = 768;
         const s = this.s;
         if (kind === "m") {
             model = await s.defs.model(Number(arg));
@@ -133,27 +154,20 @@ export class WidgetModels implements WidgetModelRenderer {
                 const parts: DecodedModel[] = [];
                 for (const id of def.headModels) { const m = id >= 0 ? await s.defs.model(id) : null; if (m) parts.push(adjustModel(m, def)); }
                 if (parts.length) model = mergeParts(parts);
-                ambient = 64; contrast = 850; light = ACTOR_LIGHT;
+                ambient = 64; contrast = 850;
             }
         } else if (kind === "nb") {
             model = (await s.actors.npc(Number(arg))).mesh;
-            ambient = 64; contrast = 850; light = ACTOR_LIGHT;
+            ambient = 64; contrast = 850;
         } else if (kind === "ph" || kind === "pb") {
             const a = s.appearance(kind === "ph" || w.model < 0 || w.model === s.localIndex() ? -1 : w.model);
             if (a) model = kind === "ph" ? await s.heads.head(a) : (await s.actors.player(a)).mesh;
-            ambient = 64; contrast = 850; light = ACTOR_LIGHT;
+            ambient = 64; contrast = 850;
         }
         if (!model || !model.a.length) return null;
         await slice();
-        const textures = await s.defs.textureSet(model);
-        // Interface (type 6) models: the reference draws most textured faces (wood, metal, mushrooms) flat in the lit face colour, but the
-        // parchment material keeps its texel detail. Empirical (interface audit, docs/parity/INTERFACES-AUDIT.md): models with a material whose
-        // average lightness is below 90/127 (paper 373: 87) stay textured; the exact reference rule is not derived yet.
-        if (kind === 'm' && !(globalThis as any).__before) {
-            const av = await s.defs.textureAverages(model);
-            // model level: any dark-average material (the parchment's paper) keeps all of the model's textures
-            if (av.size && [...av.values()].every(hsl => (hsl & 127) >= 90)) textures.clear();
-        }
-        return { lit: lightModel(model, ambient, contrast, light, textures), model, labels: skinLabels(model), textures };
+        // the GL toolkit draws every type-6 model with the interface light rig and its material textures (glModel.ts)
+        const [textures, materials] = await Promise.all([s.defs.glTextures(model), s.defs.glMaterials()]);
+        return { gl: glModel(model, ambient, contrast, materials ?? undefined), model, labels: skinLabels(model), textures };
     }
 }

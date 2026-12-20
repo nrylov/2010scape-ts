@@ -319,6 +319,14 @@ export class Painter {
         let e = this.modelEntries.get(w);
         if (!e) { e = { key: "", frame: 0, cycles: 0, lastNow: performance.now(), retryAt: 0 }; this.modelEntries.set(w, e); }
         const now = performance.now();
+        if (w.contentType === 328) {
+            // lt.a (ei.java draw pass, every widget with content type iw.d = 328): the local player's body, pitch 150, yaw swinging
+            // 0x7FF & sin(cycle / 40) * 256, posed with the player's current sequence (equipment stats doll 667:14)
+            w.modelType = 5; w.model = -1; w.modelAngleX = 150; w.modelAngleY = 0x7ff & Math.trunc(Math.sin(Math.floor(now / 20) / 40) * 256);
+            const stand = host.localStand?.();
+            if (stand !== undefined && w.animation !== stand) { w.animation = stand; w.animationFrame = 0; }
+            this.animating = true;
+        }
         // Animation: IfSetAnim / cc_setanim; the frame advances in 20 ms client cycles through the sequence's frame lengths.
         let animated = false;
         if (w.animation >= 0) {

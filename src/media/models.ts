@@ -5,7 +5,8 @@
 import { decodeModel, type DecodedModel } from "../scene/model";
 import { decodeItemDefinition, type ItemDefinition } from "../ui/items";
 import { Reader } from "../ui/binary";
-import { MediaTextures, type SoftMaterial } from "./textures";
+import { MediaTextures, type GlTexture, type SoftMaterial } from "./textures";
+import type { MaterialTable } from "../scene/materials";
 import { decodeNativeModel, type NativeModel } from "./item623";
 import type { SoftTexture } from "./soft623";
 
@@ -108,6 +109,14 @@ export class MediaDefs {
     }
 
     private readonly textures: MediaTextures;
+    /** GL-toolkit textures (src/media/textures.ts GlTexture) of every material the model uses. */
+    async glTextures(m: DecodedModel): Promise<Map<number, GlTexture>> {
+        const out = new Map<number, GlTexture>();
+        if (!m.textures) return out;
+        for (const id of new Set(m.textures)) { if (id < 0) continue; const t = await this.textures.glTexture(id); if (t) out.set(id, t); }
+        return out;
+    }
+    glMaterials(): Promise<MaterialTable | null> { return this.textures.glMaterials(); }
     /** Generated pixels of the opaque materials the model uses (others draw with the face colour). */
     async textureSet(m: DecodedModel): Promise<Map<number, Int32Array>> {
         const out = new Map<number, Int32Array>();

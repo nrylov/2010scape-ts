@@ -11,6 +11,15 @@ import type { IndexedSprite } from "../render/texgen/IndexedSprite";
 import { decodeSprite } from "../render/textures";
 import type { Files } from "./models";
 import { blurTexture623, type SoftTexture } from "./soft623";
+import { MaterialTable, type Material } from "../scene/materials";
+import { alphaMode, materialSampling } from "../render/textures";
+
+/**
+ * A material texture as the GL toolkit uploads it (id.a / ve.a, see src/render/textures.ts): ah.o (small) ? 64 : 128 square, always
+ * mirrored in x, transposed by the material flag, brightness 0.7, alpha per the material's mode; `levels` is the truncating box-filter mip
+ * chain (taa.a) as RGBA8. `flags` = materialSampling (bit 0 clamp S, bit 1 clamp T, bit 2 small, bit 3 no mipmaps).
+ */
+export interface GlTexture { size: number; flags: number; levels: Uint8Array[] }
 
 /** Material flags the software toolkit reads (tfa / ah, cache index 26): usable (!ah.m), opaque (ah.l), small (ah.o), blur (ah.p), transpose (ah.d), average colour (ah.t). */
 export interface SoftMaterial { usable: boolean; opaque: boolean; small: boolean; blur: boolean; transpose: boolean; averageHsl: number }
@@ -105,6 +114,46 @@ export class MediaTextures implements TextureLoader {
             })();
             if (this.softById.size > 96) this.softById.delete(this.softById.keys().next().value!);
             this.softById.set(id, p);
+        }
+        return p;
+    }
+
+    private glMats?: Promise<MaterialTable | null>;
+    /** The material table as the GL toolkit reads it (null when unavailable). */
+    glMaterials(): Promise<MaterialTable | null> {
+        return (this.glMats ??= this.cache.files(26, 0).then(g => MaterialTable.decode(g.get(0)!)).catch(() => null));
+    }
+    private readonly glById = new Map<number, Promise<GlTexture | null>>();
+    /** GL-toolkit texture of material `id` (null when it cannot be generated). */
+    glTexture(id: number): Promise<GlTexture | null> {
+        let p = this.glById.get(id);
+        if (!p) {
+            p = (async () => {
+                const mats = await this.glMaterials(), md: Material | undefined = mats?.get(id);
+                const d = await this.load(id);
+                if (!d) return null;
+                const size = md?.small ? 64 : 128;
+                let argb: Int32Array;
+                try { argb = d.texture.getPixelsArgb(this.generator, size, size, true, md ? md.flipV : d.flipV, Math.fround(0.7)); } catch { return null; }
+                const mode = alphaMode(md), top = new Uint8Array(size * size * 4);
+                for (let i = 0; i < argb.length; i++) {
+                    const v = argb[i];
+                    top[i * 4] = (v >> 16) & 255; top[i * 4 + 1] = (v >> 8) & 255; top[i * 4 + 2] = v & 255;
+                    top[i * 4 + 3] = mode === "argb" ? (v >>> 24) & 255 : mode === "opaque" ? 255 : (v & 0xffffff) === 0 ? 0 : 255;
+                }
+                const levels = [top];
+                for (let n = size; n > 1; n >>= 1) {
+                    const src = levels[levels.length - 1], h = n >> 1, out = new Uint8Array(h * h * 4);
+                    for (let y = 0; y < h; y++) for (let x = 0; x < h; x++) {
+                        const a = ((2 * y) * n + 2 * x) * 4, b = a + 4, c = a + n * 4, e = c + 4, o = (y * h + x) * 4;
+                        for (let k = 0; k < 4; k++) out[o + k] = (src[a + k] + src[b + k] + src[c + k] + src[e + k]) >> 2;
+                    }
+                    levels.push(out);
+                }
+                return { size, flags: materialSampling(md), levels };
+            })();
+            if (this.glById.size > 96) this.glById.delete(this.glById.keys().next().value!);
+            this.glById.set(id, p);
         }
         return p;
     }
