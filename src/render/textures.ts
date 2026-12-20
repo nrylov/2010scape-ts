@@ -81,13 +81,13 @@ function upscale2(src: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-/** 2x2 box filter of an RGBA8 image `size` pixels wide (what generateMipmap does for UNSIGNED_BYTE RGBA). */
+/** 2x2 box filter of an RGBA8 image `size` pixels wide, truncating as the client's own mip chain does (taa.a: (sum of 4) >> 2 per channel). */
 function halve(src: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
   const n = size >> 1, out = new Uint8Array(n * n * 4);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const a = ((2 * y) * size + 2 * x) * 4, b = a + 4, c = a + size * 4, d = c + 4, o = (y * n + x) * 4;
-    out[o] = (src[a] + src[b] + src[c] + src[d] + 2) >> 2; out[o + 1] = (src[a + 1] + src[b + 1] + src[c + 1] + src[d + 1] + 2) >> 2;
-    out[o + 2] = (src[a + 2] + src[b + 2] + src[c + 2] + src[d + 2] + 2) >> 2; out[o + 3] = (src[a + 3] + src[b + 3] + src[c + 3] + src[d + 3] + 2) >> 2;
+    out[o] = (src[a] + src[b] + src[c] + src[d]) >> 2; out[o + 1] = (src[a + 1] + src[b + 1] + src[c + 1] + src[d + 1]) >> 2;
+    out[o + 2] = (src[a + 2] + src[b + 2] + src[c + 2] + src[d + 2]) >> 2; out[o + 3] = (src[a + 3] + src[b + 3] + src[c + 3] + src[d + 3]) >> 2;
   }
   return out;
 }
