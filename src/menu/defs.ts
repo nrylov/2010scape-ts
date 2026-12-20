@@ -3,7 +3,7 @@
  * varbit/varp state for multi-form NPCs and locs. Loads are asynchronous and cached; a lookup that is still loading
  * returns undefined and the entity simply has no entries until the next menu build.
  */
-import { Reader } from '../game/shared/binary.ts';
+import { decodeNpcType } from '../defs/npc.ts';
 import { decodeItemType, type ItemType } from '../game/definitions.ts';
 import type { LocType } from '../scene/defs.ts';
 import { decodeNativeVarbit, extractVarbit, type NativeVarbit } from '../ui/config';
@@ -24,52 +24,11 @@ export interface NpcDef {
   cursors: number[]; attackCursor: number;
 }
 
-/** Decodes the menu-relevant fields of an NPC definition; opcode set and sizes as in the client's `rb.a(boolean,int,un)`. */
+/** Menu-relevant fields of the shared decoder (src/defs/npc.ts). */
 export function decodeNpcDef(id: number, data: Uint8Array, members: boolean): NpcDef {
-  const r = new Reader(data);
-  const d: NpcDef = { id, name: 'null', options: [null, null, null, null, null], level: 0, clickable: true, priority: -1, size: 1, varbit: -1, varp: -1, transforms: null, cursors: [-1, -1, -1, -1, -1], attackCursor: -1 };
-  const skip = (n: number) => { r.take(n); };
-  for (;;) {
-    const op = r.u8();
-    if (op === 0) break;
-    if (op === 1) skip(r.u8() * 2);
-    else if (op === 2) d.name = r.text();
-    else if (op === 12) d.size = Math.min(16, Math.max(1, r.u8()));
-    else if (op >= 30 && op < 35) d.options[op - 30] = r.text();
-    else if (op >= 150 && op < 155) { const t = r.text(); d.options[op - 150] = members ? t : null; }
-    else if (op === 40 || op === 41) skip(r.u8() * 4);
-    else if (op === 42) skip(r.u8());
-    else if (op === 60) skip(r.u8() * 2);
-    else if (op === 95) d.level = r.u16();
-    else if (op === 107) d.clickable = false;
-    else if (op === 158) d.priority = 1;
-    else if (op === 159) d.priority = 0;
-    else if (op === 106 || op === 118) {
-      d.varbit = r.u16(); if (d.varbit === 65535) d.varbit = -1;
-      d.varp = r.u16(); if (d.varp === 65535) d.varp = -1;
-      let fallback = -1; if (op === 118) { fallback = r.u16(); if (fallback === 65535) fallback = -1; }
-      const n = r.u8(), list: number[] = [];
-      for (let i = 0; i <= n; i++) { const v = r.u16(); list.push(v === 65535 ? -1 : v); }
-      if (op === 118) list[list.length - 1] = list[list.length - 1] === -1 ? fallback : list[list.length - 1];
-      d.transforms = list;
-    }
-    else if (op === 135 || op === 136) { const idx = r.u8(), cur = r.u16(); if (idx < 5) d.cursors[idx] = cur === 65535 ? -1 : cur; }
-    else if (op === 137) { const v = r.u16(); d.attackCursor = v === 65535 ? -1 : v; }
-    else if ([13, 14, 15, 16, 18, 97, 98, 102, 127, 103, 122, 123, 138, 139, 142, 166, 167].includes(op)) skip(2);
-    else if ([119, 128, 140, 163, 165, 100, 101, 125].includes(op)) skip(1);
-    else if (op === 17) skip(8);
-    else if ([93, 99, 109, 111, 141, 143, 162].includes(op)) { /* flags */ }
-    else if (op === 113) skip(4);
-    else if (op === 114) skip(2);
-    else if (op === 121) { const n = r.u8(); for (let i = 0; i < n; i++) skip(4); }
-    else if (op === 134) skip(9);
-    else if (op === 155 || op === 164) skip(4);
-    else if (op === 160) skip(r.u8() * 2);
-    else if (op === 249) { for (let n = r.u8(); n--;) { const str = r.u8(); skip(3); if (str === 1) r.text(); else skip(4); } }
-    else throw new Error(`NPC ${id}: unsupported opcode ${op}`);
-  }
-  if (d.priority === -1) d.priority = 1; // rb.a(int):85-87 for RuneScape
-  return d;
+  const t = decodeNpcType(id, data, members);
+  return { id, name: t.name, options: t.options, level: t.level, clickable: t.clickable, priority: t.priority, size: Math.min(16, Math.max(1, t.size)),
+    varbit: t.varbit, varp: t.varp, transforms: t.transforms, cursors: t.cursors, attackCursor: t.attackCursor };
 }
 
 export interface VarState { varp(id: number): number; varbit(id: number): number }

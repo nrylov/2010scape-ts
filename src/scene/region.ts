@@ -252,8 +252,10 @@ export class SceneData {
     }
     return p;
   }
+  /** Current value of a varp (0 when unknown). */
+  varpValue(id: number): number { return this.options.varp?.(id) ?? 0; }
   /** Current value of a varbit: the server's last varbit packet, else extracted from its varp (the client keeps varbits inside varps). */
-  private async varbitValue(id: number): Promise<number> {
+  async varbitValue(id: number): Promise<number> {
     const sent = this.options.varbit?.(id); if (sent !== undefined) return sent;
     const d = await this.varbitDef(id); if (!d) return 0;
     const bits = d.msb - d.lsb + 1, v = this.options.varp?.(d.varp) ?? 0;

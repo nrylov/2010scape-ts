@@ -5,6 +5,7 @@
  */
 import type { CacheRepository } from '../../cache/repository.ts';
 import { decodeModel, type DecodedModel } from '../../scene/model.ts';
+import { decodeNpcType, type NpcType } from '../../defs/npc.ts';
 import { PLAYER_623_RECOLOR_FROM, PLAYER_623_RECOLOR_TO } from './designColors.ts';
 
 export interface EquipmentItem { id: number; amount: number; }
@@ -31,10 +32,6 @@ type ItemDefinition = {
   maleModels: number[]; femaleModels: number[]; maleOffset: [number, number, number]; femaleOffset: [number, number, number];
   recolors: [number, number][]; retextures: [number, number][]; lendId: number; lendTemplate: number;
 };
-type NpcDefinition = {
-  models: number[]; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; renderAnim: number;
-  resizeX: number; resizeY: number; recolors: [number, number][]; retextures: [number, number][];
-};
 
 /** Resolve revision-623 appearance, identity-kit, item, and NPC models from a verified cache. */
 export class ActorModels {
@@ -42,6 +39,7 @@ export class ActorModels {
   private readonly kits = new Map<number, Promise<KitDefinition>>();
   private readonly items = new Map<number, Promise<ItemDefinition>>();
   private readonly npcs = new Map<number, Promise<NpcActorModel>>();
+  private readonly npcTypes = new Map<number, Promise<NpcType>>();
   private wearableIds?: Promise<number[]>;
 
   constructor(private readonly cache: Pick<CacheRepository, 'files'> & Partial<Pick<CacheRepository, 'table'>>) {}
@@ -166,15 +164,40 @@ export class ActorModels {
     return item;
   }
 
+  /** Raw (untransformed) shared NPC definition, cached. */
+  npcType(id: number): Promise<NpcType> {
+    if (!validId(id, 16_383)) return Promise.reject(new RangeError('NPC ID must be an integer from 0 to 16383'));
+    return cached(this.npcTypes, id, async () => decodeNpcType(id, await this.configFile(18, id >>> 7, id & 0x7f, `NPC ${id}`)));
+  }
+
+  /**
+   * Follows the multi-form transform chain with the live variables; returns the id of the definition to show, or -1 when
+   * the current form is invisible. `multi` tells whether any transform was involved (so the caller re-checks on var changes).
+   */
+  async resolveNpcId(id: number, vars: { varbit(id: number): Promise<number> | number; varp(id: number): number }): Promise<{ id: number; multi: boolean }> {
+    let cur = id, multi = false;
+    for (let depth = 0; depth < 8; depth++) {
+      const t = await this.npcType(cur);
+      if (!t.transforms) return { id: cur, multi };
+      multi = true;
+      const v = t.varbit !== -1 ? await vars.varbit(t.varbit) : t.varp !== -1 ? vars.varp(t.varp) : -1;
+      const list = t.transforms;
+      const target = v < 0 || v >= list.length - 1 || list[v] === -1 ? list[list.length - 1] : list[v];
+      if (target < 0) return { id: -1, multi };
+      cur = target;
+    }
+    return { id: -1, multi };
+  }
+
   private async loadNpc(id: number): Promise<NpcActorModel> {
-    const definition = parseNpc(await this.configFile(18, id >>> 7, id & 0x7f, `NPC ${id}`));
+    const definition = await this.npcType(id);
     const parts: DecodedModel[] = [];
     for (const modelId of definition.models.slice(0, MAX_PARTS)) {
       if (modelId < 0 || modelId === NO_MODEL) continue;
       const base = await this.model(modelId);
       parts.push(await this.recolored(base, definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY));
     }
-    return { mesh: mergeModels(parts), name: definition.name, options: definition.options, size: definition.size, standSeq: definition.standSeq, walkSeq: definition.walkSeq, renderAnim: definition.renderAnim };
+    return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, renderAnim: definition.renderAnim };
   }
 
   private async recolored(model: DecodedModel, recolors: [number, number][], retextures: [number, number][], offset: [number, number, number] = [0, 0, 0], scaleX = 128, scaleY = 128, scaleZ = scaleX): Promise<DecodedModel> {
@@ -297,51 +320,6 @@ function parseItem(data: Uint8Array): ItemDefinition {
   item.maleModels = male.filter(id => id >= 0);
   item.femaleModels = female.filter(id => id >= 0);
   return item;
-}
-
-function parseNpc(data: Uint8Array): NpcDefinition {
-  const r = new DataReader(data);
-  const npc: NpcDefinition = { models: [], name: 'null', options: Array(5).fill(null), size: 1, standSeq: -1, walkSeq: -1, renderAnim: -1, resizeX: 128, resizeY: 128, recolors: [], retextures: [] };
-  let ended = false;
-  while (r.remaining) {
-    const op = r.u8(); if (op === 0) { ended = true; break; }
-    if (op === 1) npc.models.push(...readU16List(r, 64).map(modelOrNone));
-    else if (op === 2) npc.name = r.string();
-    else if (op === 12) npc.size = clampInt(r.u8(), 1, 16);
-    else if (op === 13) { const v = r.u16(); npc.standSeq = v === 0xffff ? -1 : v; }
-    else if (op === 127) { const v = r.u16(); npc.renderAnim = v === 0xffff ? -1 : v; }
-    else if (op === 14) { const v = r.u16(); npc.walkSeq = v === 0xffff ? -1 : v; }
-    else if ([15, 16, 18, 95, 102, 103, 119, 122, 138, 139, 142, 166, 167].includes(op)) r.u16();
-    else if (op === 140) r.u8();
-    else if (op === 17) r.skip(8);
-    else if (op >= 30 && op <= 34) npc.options[op - 30] = visibleOption(r.string());
-    else if (op >= 150 && op <= 154) npc.options[op - 150] = visibleOption(r.string());
-    else if (op === 40) npc.recolors.push(...parsePairs(r));
-    else if (op === 41) npc.retextures.push(...parsePairs(r));
-    else if (op === 42) r.skip(r.u8());
-    else if (op === 60) readU16List(r, 64);
-    else if (op === 93 || op === 99 || op === 107 || op === 109 || op === 111 || op === 123 || op === 141 || op === 143 || op === 158 || op === 159 || op === 162) { /* flags */ }
-    else if (op === 97) npc.resizeX = clampInt(r.u16(), 1, 2048);
-    else if (op === 98) npc.resizeY = clampInt(r.u16(), 1, 2048);
-    else if (op === 100 || op === 101 || op === 125) r.i8();
-    else if (op === 106 || op === 118) {
-      r.u16(); r.u16(); if (op === 118) r.u16();
-      const count = r.u8(); r.skip((count + 1) * 2);
-    } else if (op === 113) r.skip(4);
-    else if (op === 114) r.skip(2);
-    else if (op === 121) { const count = r.u8(); for (let i = 0; i < count; i++) { r.u8(); r.skip(3); } }
-    else if (op === 134) r.skip(9);
-    else if (op === 135 || op === 136) { r.u8(); r.u16(); }
-    else if (op === 128 || op === 163 || op === 165) r.u8();
-    else if (op === 137) r.u16();
-    else if (op === 155) r.skip(4);
-    else if (op === 160) r.skip(r.u8() * 2);
-    else if (op === 164) r.skip(4);
-    else if (op === 249) skipParams(r);
-    else throw new Error(`Unsupported NPC-definition opcode ${op}`);
-  }
-  if (!ended) throw new Error('Unterminated NPC definition');
-  return npc;
 }
 
 function mergeModels(parts: readonly DecodedModel[]): DecodedModel {

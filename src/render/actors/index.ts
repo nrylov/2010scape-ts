@@ -40,6 +40,8 @@ interface Entry {
   // movement
   x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number; lastFaceDir: number | null | undefined; lastFaceTile: string;
   // animation
+  /** resolved NPC definition id (after transforms), whether it came from a transform chain, last re-check time */
+  rid?: number; multi?: boolean; checked?: number;
   seq?: Seq; seqKey: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
 }
 
@@ -49,6 +51,7 @@ export class ActorSystem {
   private readonly models: ActorModels;
   private readonly anims: Animations;
   private entries = new Map<string | number, Entry>();
+  private readonly vars = { varbit: (id: number) => this.scene.varbitValue(id), varp: (id: number) => this.scene.varpValue(id) };
   stats = { actors: 0, ready: 0, uploads: 0 };
 
   constructor(private readonly gl: WebGL2RenderingContext, cache: SceneCache, private readonly scene: SceneData, private readonly textures: TextureAtlas, private readonly materials?: MaterialTable) {
@@ -63,6 +66,10 @@ export class ActorSystem {
       seen.add(a.id);
       let e = this.entries.get(a.id);
       const key = a.kind === 'player' ? a.appearance && Array.prototype.join.call(a.appearance, ',') : String(a.npcId);
+      if (e && e.multi && e.ready !== undefined && now - (e.checked ?? 0) > 500 && !(e as any).checking) {
+        (e as any).checking = true; e.checked = now;
+        void this.models.resolveNpcId(a.npcId!, this.vars).then(r => { if (r.id !== e!.rid) { this.free(e!); if (this.entries.get(a.id) === e) this.entries.delete(a.id); } }).catch(() => {}).finally(() => { (e as any).checking = false; });
+      }
       if (e && (e as any).key !== key) { this.free(e); this.entries.delete(a.id); e = undefined; }
       if (!e) {
         e = { input: a, ready: false, failed: false, vertexCount: 0, opaqueFirst: true, labels: [], base: null, x: a.x, y: a.y, fromX: a.x, fromY: a.y, toX: a.x, toY: a.y, moveStart: 0, moveEnd: 0, yaw: 0, targetYaw: 0, lastFaceDir: undefined, lastFaceTile: '', seqKey: '', seqStart: now, lastFrame: -1 };
@@ -105,7 +112,10 @@ export class ActorSystem {
         if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; ({ idle, walk, run } = await this.npcSeqs(n, p.renderAnim)); }
         else { const bas = await this.anims.basFor(p.renderAnim); idle = bas?.idle ?? 808; walk = bas?.walk ?? 819; run = bas?.run ?? 824; }
       } else {
-        const n = await this.models.npc(a.npcId!);
+        const res = await this.models.resolveNpcId(a.npcId!, this.vars);
+        e.rid = res.id; e.multi = res.multi; e.checked = performance.now();
+        if (res.id < 0) { e.failed = true; return; } // invisible form
+        const n = await this.models.npc(res.id);
         mesh = n.mesh; size = n.size; ({ idle, walk, run } = await this.npcSeqs(n));
       }
       await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
