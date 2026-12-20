@@ -134,6 +134,8 @@ export class Painter {
     readonly forceVisible = new Set<number>();
     /** Set during a paint when something visible changes without server input (minimap, animated models). */
     animating = false;
+    /** Set during a paint when a visible sprite, font or model was still loading (the host may hold that frame back). */
+    loading = false;
     private readonly modelEntries = new WeakMap<WidgetInstance, ModelEntry>();
     private readonly images = new Map<string, HTMLImageElement | null>();
     private readonly maskScratch = document.createElement("canvas");
@@ -148,6 +150,7 @@ export class Painter {
         ctx.clearRect(0, 0, width, height);
         this.hits = [];
         this.animating = false;
+        this.loading = false;
         const st = this.s.state;
         if (st.top < 0) return;
         const byParent = this.indexChildren();
@@ -185,8 +188,9 @@ export class Painter {
         const visible = cx1 > cx0 && cy1 > cy0;
         if (visible && w.type !== 0) {
             ctx.save();
-            // Type-6 models draw into the parent clip, not the widget bounds (a doll may overflow its component).
-            if (w.type === 6) { ctx.beginPath(); ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]); ctx.clip(); }
+            // Type-6 models and type-4 text draw into the parent clip, not the widget bounds (a doll may overflow its component; ei.java
+            // clips text/models to their own box only under the ::clipcomponents debug toggle cu.q, so tall quest titles overflow).
+            if (w.type === 6 || w.type === 4) { ctx.beginPath(); ctx.rect(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]); ctx.clip(); }
             else { ctx.beginPath(); ctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0); ctx.clip(); }
             this.paintLeaf(ctx, w, x, y, ww, hh);
             ctx.restore();
@@ -208,6 +212,7 @@ export class Painter {
         if (w.itemId >= 0 && w.type === 5 && this.s.items) {
             const icon = this.s.items.icon(w.itemId, w.itemCount, w.itemCountMode, w.outline, w.shadow);
             if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, x + Math.trunc((ww - icon.width) / 2), y + Math.trunc((hh - icon.height) / 2)); }
+            else this.loading = true;
             return;
         }
         if (w.type === 5 && (w.contentType === CONTENT_MINIMAP || w.contentType === CONTENT_COMPASS) && this.s.minimap) {
@@ -249,7 +254,7 @@ export class Painter {
     private paintSprite(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number, alpha: number) {
         if (w.sprite < 0) return;
         const entry = this.sprites.get(w.sprite);
-        if (!entry) return;
+        if (!entry) { this.loading = true; return; }
         const { sheet, frames } = entry;
         const f = sheet.frames[0], fc = frames[0];
         if (!f || !fc) return;
@@ -310,6 +315,7 @@ export class Painter {
             if (!draw) e.retryAt = now + 300;
         }
         if (animated || !e.draw) this.animating = true; // keep repainting: animation frames / data still loading
+        if (!e.draw && (w.model >= 0 || w.itemId >= 0) && !(w.modelFlags & 2)) this.loading = true; // empty / orthographic widgets never draw
         const d = e.draw;
         if (!d) return;
         ctx.imageSmoothingEnabled = false;
@@ -409,14 +415,17 @@ export class Painter {
     private paintText(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
         if (!w.text || w.font < 0) return;
         const font = this.fonts.get(w.font);
-        if (!font) return;
+        if (!font) { this.loading = true; return; }
         const m = font.metrics;
         // Metrics as the original font object keeps them (la.java): `baseline` is `g` (the line step, and the distance from a
         // line's origin to its baseline), `ascent` is `d`, `descent` is `h`. Vertical placement is the original's formula for
         // the baseline of the first line; the glyphs are drawn relative to the baseline minus `g`.
         const lineHeight = w.lineHeight || m.baseline;
         const imgW = (n: number) => this.nameIconWidth(n);
-        const lines = wrapText(m, w.text, ww > 0 ? ww : undefined, imgW);
+        // la.java: the width wraps only when the box holds two lines (d + h + step <= height or 2 * step <= height); a one-line
+        // box (quest/diary titles 275:2) keeps its text on one line and lets it overflow.
+        const wraps = ww > 0 && (m.ascent + m.descent + lineHeight <= hh || lineHeight * 2 <= hh);
+        const lines = wrapText(m, w.text, wraps ? ww : undefined, imgW);
         const n = lines.length;
         // Vertical placement exactly as the client's drawLines (la.java): 0 top, 1 centre, 2 bottom, 3 distribute the leftover
         // gap. Every mode places the first baseline relative to the font's ascent (`d`); the top mode is `y + d`.

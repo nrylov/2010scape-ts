@@ -38,6 +38,9 @@ const levelForXp = (xp: number) => { let l = 1; while (l < 99 && xp >= XP_TABLE[
 /** Mouse state in the 765x503 logical space. */
 interface Pointer { x: number; y: number; down: boolean }
 
+/** Longest time a frame with still-loading media is held back (see Rs623Ui.paint). */
+const LOAD_HOLD_MS = 600;
+
 export class Rs623Ui {
     readonly canvas = document.createElement("canvas");
     readonly runtime: NativeInterfaces;
@@ -89,6 +92,8 @@ export class Rs623Ui {
         const dx = px - (h.x + h.w / 2), dy = py - (h.y + h.h / 2), a = -snap.yaw / 326.11, sin = Math.sin(a), cos = Math.cos(a);
         return { x: Math.floor(snap.worldX + (dx * cos + dy * sin) / snap.zoom), y: Math.floor(snap.worldY - (-dx * sin + dy * cos) / snap.zoom) };
     }
+    /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
+    membersWorld: () => boolean = () => false;
     displayMode = 1;
     /** Logical size of the interface space: 765x503 for the game frame, the whole stage for the login screens. */
     logicalWidth = FIXED_WIDTH;
@@ -118,7 +123,7 @@ export class Rs623Ui {
             baseLevel: (id) => self.baseLevels[id] ?? 1,
             experience: (id) => self.xp[id] ?? 0,
             position: () => ({ x: 3222, y: 3218, plane: 0 }),
-            members: () => false,
+            members: () => self.membersWorld(),
             rights: () => 0,
             worldId: () => options.worldId?.() ?? 1,
             runEnergy: () => 100,
@@ -266,12 +271,27 @@ export class Rs623Ui {
     }
 
     // ---- layout / painting ----
+    /** Frames are composed off-screen and presented whole. A frame in which a visible sprite, font or model is still loading is held
+     * back (the previous frame stays up) for at most LOAD_HOLD_MS: the original reads media synchronously from its local cache, so a
+     * freshly opened interface (quest journal scroll models, skill guide icons) appears complete instead of piece by piece. */
+    private back?: HTMLCanvasElement;
+    private backCtx?: CanvasRenderingContext2D;
+    private loadingSince = -1;
     private paint() {
-        this.painter.paint(this.ctx, this.canvas.width, this.canvas.height);
+        const back = this.back ??= document.createElement("canvas");
+        if (back.width !== this.canvas.width || back.height !== this.canvas.height) { back.width = this.canvas.width; back.height = this.canvas.height; }
+        const ctx = this.backCtx ??= back.getContext("2d")!;
+        this.painter.paint(ctx, back.width, back.height);
         if (!this.stackedPointer) {
             if (!this.menu.open) this.refreshHover();
-            this.drawOverlay(this.ctx);
+            this.drawOverlay(ctx);
         }
+        const now = performance.now();
+        if (!this.painter.loading) this.loadingSince = -1;
+        else if (this.loadingSince < 0) this.loadingSince = now;
+        if (this.loadingSince >= 0 && now - this.loadingSince < LOAD_HOLD_MS) { this.dirty = true; return; }
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.drawImage(back, 0, 0);
         this.updateViewport();
     }
 

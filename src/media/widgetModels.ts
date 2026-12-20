@@ -89,6 +89,9 @@ export class WidgetModels implements WidgetModelRenderer {
             }
         }
         if (w.modelFlags & 2) return undefined; // orthographic widget models are not drawn yet
+        // ei.java type 6: only item models (Kb != -1) are lifted by -J() >> 1; plain models, heads and bodies are drawn about their
+        // own origin (the quest journal scroll 275:1/3/4/5 sat height/2 too low and covered its text layer).
+        if (w.itemId < 0) lit = { ...lit, height: 0 };
         const sx = w.modelWidth > 0 ? Math.trunc((width << 9) / w.modelWidth) : 512, sy = w.modelHeight > 0 ? Math.trunc((height << 9) / w.modelHeight) : 512;
         // coordinates relative to the widget centre; the client does not clip the model to the widget (chat heads overflow their 32x32 box)
         const cam: Camera = {

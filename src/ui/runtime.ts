@@ -72,9 +72,12 @@ export class NativeInterfaces {
       getVarbit:async id => { const d = await this.configs.varbit(id); return extractVarbit(d,this.varps.get(d.varp) ?? 0); },
       setVarbit:(id,value) => this.varbit(id,value),
       getVarc:id => this.varcs.get(id) ?? 0,
-      setVarc:(id,value) => this.variable(this.varcs,1428,id,value),
+      // Script writes (opcodes 43/48: qd.i[id] = v / bv.n[id] = s, then only the persistence marker qt.b / gb.a) never advance the
+      // varc transmit counters mm.d / af.a: those move only for server VARC packets (uba). Marking them here re-ran every
+      // onVarcTransmit listener next tick, and listeners that use a varc as a loop variable (quest list 2169, varc 699) rebuilt forever.
+      setVarc:(id,value) => { this.varcs.set(id,value | 0); },
       getVarcString:id => this.varcStrings.get(id) ?? null,
-      setVarcString:(id,value) => { this.varcStrings.set(id,value); this.mark(1429,id); },
+      setVarcString:(id,value) => { this.varcStrings.set(id,value); },
     },this.extended = async (opcode,secondary,stack) => {
       if (executeMath(opcode,stack) || executeStrings(opcode,secondary,stack,options) || this.viewport.execute(opcode,secondary,stack)) return true;
       if ([4108,4109,4125].includes(opcode)) {
@@ -98,6 +101,10 @@ export class NativeInterfaces {
     this.chain = result.catch(error => { this.options.onError?.(error); }).finally(() => { this.pending--; });
     return result;
   }
+  /** True when no interface event is queued or running and every opened group has run its onLoad. Hosts present frames only
+   * then: the original client runs a script to completion inside one cycle, so a half-built component tree (cc_deleteall
+   * followed by cc_create...) or a group whose onLoad has not run yet is never drawn. */
+  get settled() { return this.pending === 0 && this.pendingLoads.length === 0; }
   async idle() { while (this.pending) { const current = this.chain; await current; if (this.chain === current) break; } }
   private variable(map: Map<number,number>, command: number, id: number, value: number) {
     if ((map.get(id) ?? 0) === value) return;
@@ -307,8 +314,8 @@ export class NativeInterfaces {
         case ServerOp.VarpLarge: { const id = r.u16(); this.variable(this.varps,1407,id,r.le32()); break; }
         case ServerOp.VarbitSmall: { const value = r.u8(); await this.varbit(r.addLe16(),value); break; }
         case ServerOp.VarbitLarge: { const id = r.add16(); await this.varbit(id,r.le32()); break; }
-        case ServerOp.VarcSmall: { const value = r.neg8() << 24 >> 24, id = r.add16(); counter(r.u16()); this.variable(this.varcs,1428,id,value); break; }
-        case ServerOp.VarcLarge: { counter(r.add16()); const value = r.middle32(); this.variable(this.varcs,1428,r.u16(),value); break; }
+        case ServerOp.VarcSmall: { const value = r.neg8() << 24 >> 24, id = r.add16(); counter(r.u16()); this.varcs.set(id,value); this.mark(1428,id); break; }
+        case ServerOp.VarcLarge: { counter(r.add16()); const value = r.middle32(); const id = r.u16(); this.varcs.set(id,value); this.mark(1428,id); break; }
         case ServerOp.VarcStrSmall: { const id = r.le16(); counter(r.le16()); this.varcStrings.set(id,r.text()); this.mark(1429,id); break; }
         case ServerOp.VarcStrLarge: { const id = r.u16(); this.varcStrings.set(id,r.text()); counter(r.addLe16()); this.mark(1429,id); break; }
         case ServerOp.UpdateInvFull: case ServerOp.UpdateInvPartial: { this.mark(1414,r.u16()); r.take(r.remaining); break; }
