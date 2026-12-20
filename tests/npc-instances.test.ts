@@ -41,3 +41,24 @@ test('actor system: exactly one drawn instance per npc index, across transforms 
   w.npcs.delete(9); sys.setActors(actorInputs(w), 80);
   expect([...entries().keys()]).toEqual(['n7']);
 });
+
+test('stacked actors: one actor per tile is added to the scene (client.a/j/h priority rule)', () => {
+  const gl = new Proxy({}, { get: () => () => ({}) }) as unknown as WebGL2RenderingContext;
+  const sys = new ActorSystem(gl, {} as never, { varbitValue: () => 0, varpValue: () => 0 } as never, {} as never);
+  const ents = () => (sys as unknown as { entries: Map<string, { failed: boolean; hidden?: boolean; x: number; toX: number }> }).entries;
+  const npc = (i: number, x: number, y: number, extra = {}) => ({ id: `n${i}`, kind: 'npc' as const, x, y, plane: 0, npcId: 1, ...extra });
+  const run = (list: ReturnType<typeof npc>[] | any[], now: number) => { sys.setActors(list, now); for (const e of ents().values()) e.failed = false; sys.update(now); return [...ents()].filter(([, e]) => !e.hidden).map(([k]) => k).sort(); };
+  // three Men on one tile: exactly one is drawn (ties go to the last in list order), others on their own tiles are untouched
+  expect(run([npc(1, 3223, 3218), npc(2, 3223, 3218), npc(3, 3223, 3218), npc(4, 3224, 3218)], 0)).toEqual(['n3', 'n4']);
+  // a recently hit NPC outranks the others (Hc > cycle adds 2)
+  expect(run([npc(1, 3223, 3218), npc(2, 3223, 3218, { hitAt: 100 }), npc(3, 3223, 3218)], 200)).toEqual(['n2']);
+  // the local player always wins the tile; a stacked remote player and an NPC are hidden
+  const self = { id: 'self', kind: 'player' as const, x: 3223, y: 3218, plane: 0, local: true };
+  expect(run([self, { id: 'p5', kind: 'player', x: 3223, y: 3218, plane: 0 }, npc(1, 3223, 3218)], 300)).toEqual(['self']);
+  // a different plane does not stack
+  expect(run([npc(1, 3223, 3218), { ...npc(2, 3223, 3218), plane: 1 }], 400)).toEqual(['n1', 'n2']);
+  // a moving actor is never hidden: n2 steps onto n1's tile and stays visible until it arrives
+  run([npc(1, 3223, 3218), npc(2, 3224, 3218)], 500);
+  expect(run([npc(1, 3223, 3218), npc(2, 3223, 3218)], 600)).toEqual(['n1', 'n2']);
+  expect(run([npc(1, 3223, 3218), npc(2, 3223, 3218)], 1300)).toHaveLength(1);
+});

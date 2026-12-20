@@ -32,6 +32,12 @@ export interface ActorInput {
   /** tile to face (NPC face-tile mask) */
   /** NPC face-tile mask in half-tile units (server: 2 * tile + size); `v` counts mask arrivals so the same tile re-applies (one-shot, client eu.a) */
   faceTile?: { x: number; y: number; v?: number } | null;
+  /** time (performance.now ms) of the last hit splat the actor received; drives the stacked-tile priority (client Hc > cycle, 300 ticks) */
+  hitAt?: number | null;
+  /** player appearance priority flag (mask 0x8000, client rda.Yc) */
+  priority?: boolean;
+  /** the local player (always wins a stacked tile: client cb = MAX_VALUE) */
+  local?: boolean;
 }
 
 /** One uploaded actor model (a vertex buffer posed per frame). */
@@ -46,7 +52,9 @@ interface Entry {
   key: string | undefined;
   /** bumped on every appearance change: late loads of an older appearance are discarded */
   gen: number;
-  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; turn: number };
+  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; turn: number; stackBb?: boolean; stackC?: boolean; stackL?: boolean };
+  /** stacked-tile rule (client.a/j/h): drawn last frame (client ib = false) / hidden this frame */
+  shown?: boolean; hidden?: boolean;
   /** model drawn now: `baseGpu`, or a sequence hand-override variant of it */
   gpu?: Gpu; baseGpu?: Gpu;
   /** sequence hand overrides ("left,right") -> model built with them; null while loading or after a failure */
@@ -129,7 +137,7 @@ export class ActorSystem {
   private async load(e: Entry, gen: number) {
     try {
       const a = e.input;
-      let mesh: DecodedModel, size = 1, idle = -1, walk = -1, run = -1, turn = 32;
+      let mesh: DecodedModel, size = 1, idle = -1, walk = -1, run = -1, turn = 32, flags: { stackBb: boolean; stackC: boolean; stackL: boolean } | undefined;
       if (a.kind === 'player') {
         const p = await this.models.player(a.appearance!);
         mesh = p.mesh;
@@ -141,14 +149,14 @@ export class ActorSystem {
         e.rid = res.id; e.multi = res.multi; e.checked = performance.now();
         if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; return; } // invisible form
         const n = await this.models.npc(res.id);
-        mesh = n.mesh; size = n.size; turn = n.turnSpeed; ({ idle, walk, run } = await this.npcSeqs(n));
+        mesh = n.mesh; size = n.size; turn = n.turnSpeed; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL }; ({ idle, walk, run } = await this.npcSeqs(n));
       }
       await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
       if (!this.alive(e, gen)) return;
       const gpu = await this.build(mesh);
       if (!this.alive(e, gen)) { this.freeGpu(gpu); return; }
       this.freeModels(e);
-      Object.assign(e, { models: { mesh, size, idle, walk, run, turn }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
+      Object.assign(e, { models: { mesh, size, idle, walk, run, turn, ...flags }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
     } catch (err) {
       console.warn('actor load failed', e.input.id, err);
       if (this.alive(e, gen) && !e.ready) e.failed = true; // a failed appearance update keeps the previous model
@@ -211,6 +219,54 @@ export class ActorSystem {
     e.variants = new Map(); e.gpu = e.baseGpu = undefined;
   }
   private freeEntry(e: Entry) { e.gen++; this.freeModels(e); }
+
+  /**
+   * Stacked actors (client.a computes a priority `cb` per actor, client.j keeps the highest per tile, client.h hides the rest):
+   * an actor standing still on its tile centre is added to the scene only if it is the single highest-priority actor of the
+   * tile(s) it covers; ties go to the last in list order. Moving actors are never hidden. Hidden actors are neither drawn
+   * nor picked (the original never adds them to the scene).
+   */
+  resolveStacks(now: number) {
+    const cbOf = (e: Entry): number => {
+      const a = e.input, size = e.models?.size ?? 1, m = e.models;
+      if (a.local) return 0x7fffffff;
+      let n = (e.shown === false ? 0 : 1) + ((a.hitAt != null && now - a.hitAt < 300 * TICK_MS) ? 2 : 0) + ((5 - size) << 2);
+      if (a.kind === 'player') n += a.priority ? 512 : 32 + 256;
+      else { n += m?.stackBb ? 64 : 128; n += m?.stackL ? 1024 : m?.stackC ? 0 : 256; }
+      return n + 1;
+    };
+    const centered = (e: Entry) => e.x === e.toX && e.y === e.toY && Number.isInteger(e.x) && Number.isInteger(e.y);
+    const planes = new Map<number, Entry[]>();
+    for (const e of this.entries.values()) { if (e.failed) { e.hidden = false; continue; } let l = planes.get(e.plane); if (!l) planes.set(e.plane, l = []); l.push(e); }
+    const tiles = (e: Entry, margin: number): number[] => {
+      const size = e.models?.size ?? 1, r = Math.round((e.x + size / 2) * 512), q = Math.round((e.y + size / 2) * 512), out: number[] = [];
+      const m = (size - 1) * 256 + margin;
+      for (let x = (r - m) >> 9; x <= (r + m) >> 9; x++) for (let y = (q - m) >> 9; y <= (q + m) >> 9; y++) out.push((x << 16) ^ y);
+      return out;
+    };
+    for (const list of planes.values()) {
+      const owner = new Map<number, number>(), count = new Map<number, number>(), cbs = new Map<Entry, number>();
+      for (const e of list) {
+        if (!centered(e)) continue;
+        const cb = cbOf(e); cbs.set(e, cb);
+        for (const t of tiles(e, 60)) { const h = owner.get(t) ?? 0; if (cb > h) { owner.set(t, cb); count.set(t, 1); } else if (cb === h) count.set(t, (count.get(t) ?? 0) + 1); }
+      }
+      for (const e of list) {
+        const cb = cbs.get(e);
+        if (cb === undefined) { e.hidden = false; e.shown = true; continue; }
+        let hide: boolean;
+        if ((e.models?.size ?? 1) === 1) {
+          const t = tiles(e, 60)[0];
+          if (cb === owner.get(t)) { const c = count.get(t) ?? 1; if (c > 1) { count.set(t, c - 1); hide = true; } else hide = false; } else hide = true;
+        } else {
+          const ts = tiles(e, 252);
+          if (ts.some(t => owner.get(t) === cb && (count.get(t) ?? 1) <= 1)) hide = false;
+          else { for (const t of ts) if (owner.get(t) === cb) count.set(t, (count.get(t) ?? 1) - 1); hide = true; }
+        }
+        e.hidden = hide; e.shown = !hide;
+      }
+    }
+  }
 
   /** Advances movement + animation and uploads re-posed vertices. Call once per rendered frame. */
   update(now: number) {
@@ -285,6 +341,7 @@ export class ActorSystem {
         this.stats.uploads++;
       }
     }
+    this.resolveStacks(now);
     this.stats.actors = this.entries.size; this.stats.ready = ready; this.lastNow = now;
   }
 
@@ -292,7 +349,7 @@ export class ActorSystem {
   draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void) {
     const gl = this.gl;
     for (const e of this.entries.values()) {
-      const g = e.gpu; if (!e.ready || !g) continue;
+      const g = e.gpu; if (!e.ready || !g || e.hidden) continue;
       const size = e.models!.size;
       const wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
       const ground = -this.scene.groundHeight(wx, wz);
@@ -327,7 +384,7 @@ export class ActorSystem {
   }
   /** Current (posed) model bounds for picking, GL axes, with the placement used by `draw`; false while the model is not ready. */
   pickBody(id: string | number, out: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; pc: number; yaw: number; ox: number; oy: number; oz: number; plane: number }): boolean {
-    const e = this.entries.get(id); const g = e?.gpu; if (!e || !e.ready || !g) return false;
+    const e = this.entries.get(id); const g = e?.gpu; if (!e || !e.ready || !g || e.hidden) return false;
     const key = g.posedKey;
     if (e.pickKey !== key || !e.pickBounds) { e.pickKey = key; e.pickBounds = key >= 0 ? bodyFromVertices(g.pose.x, g.pose.y, g.pose.z) : bodyFromVertices(g.mesh.x, g.mesh.y, g.mesh.z); }
     Object.assign(out, e.pickBounds);

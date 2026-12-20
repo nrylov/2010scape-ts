@@ -139,7 +139,7 @@ export class GameView {
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     stage.appendChild(this.sceneCanvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
-    session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
+    session.world.onHit = (npc, index, hit) => { const key = npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`; this.hitAt.set(key, performance.now()); this.hitsplats.add(key, npc, hit); };
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
@@ -276,11 +276,14 @@ export class GameView {
 
   private actorList() {
     const w = this.session.world, out: import('./render/actors/index.ts').ActorInput[] = [];
-    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection, faceTarget: this.faceTargetId(w.faceEntity) });
-    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection, faceTarget: this.faceTargetId(p.faceEntity) });
-    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, faceDirection: n.faceDirection, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null });
+    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, faceDirection: w.faceDirection, faceTarget: this.faceTargetId(w.faceEntity), local: true, priority: w.priority, hitAt: this.hitAt.get('self') });
+    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, faceDirection: p.faceDirection, faceTarget: this.faceTargetId(p.faceEntity), priority: p.priority, hitAt: this.hitAt.get(`p${p.index}`) });
+    for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, faceDirection: n.faceDirection, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null, hitAt: this.hitAt.get(`n${n.index}`) });
     return out;
   }
+
+  /** last hit-splat time per actor id (stacked-tile priority, client Hc) */
+  private readonly hitAt = new Map<string, number>();
 
   private async startScene() {
     void this.loadHuffman().catch(e => console.error('chat codec unavailable', e));

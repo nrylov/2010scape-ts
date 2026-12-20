@@ -8,7 +8,7 @@ import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
 export interface ActorAnimation { id: number; delay: number; version: number; }
-export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; }
+export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; faceEntity?: number | null; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
 export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
@@ -112,6 +112,8 @@ export class ClientWorld {
   private readonly regionHashes = new Int32Array(2048);
   private zoneX = 0; private zoneY = 0; private zonePlane = 0;
 
+  /** Local player's appearance-priority flag (mask 0x8000). */
+  priority = false;
   get inventory() { return this.inventories.get(93) ?? []; }
   get equipment() { return this.inventories.get(94) ?? []; }
 
@@ -492,7 +494,7 @@ export class ClientWorld {
       if (i === this.index) this.faceEntity = faceEntity;
       else { const p = this.players.get(i); if (p) p.faceEntity = faceEntity; }
     }
-    if (mask & 0x8000) r.sub8();
+    if (mask & 0x8000) { const yc = r.sub8() === 1; if (i === this.index) this.priority = yc; else { const p = this.players.get(i); if (p) p.priority = yc; } }
     if (mask & 0x100) { const n = r.u8(); r.take(n * 5); }
     if (mask & 0x200) { r.addLe16(); r.u8(); r.neg8(); }
     if (mask & 0x800) this.onForceChat?.(false, i, r.text());
