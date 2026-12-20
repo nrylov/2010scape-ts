@@ -75,7 +75,7 @@ check('wheel down over the scene zooms out', z1 < z0 - 0.02, { z0, z1 });
 const ov = await p.evaluate(() => { const c = [...document.querySelectorAll('canvas')].pop()!.getBoundingClientRect(); return { x: c.right - 90, y: c.top + 330 }; }) as any;
 if (ov) { await p.mouse.move(ov.x, ov.y); await p.mouse.wheel(0, -300); await p.waitForTimeout(800); const z2 = await P(`__plugins.camera.zoom`) as number; check('wheel over the interface panel does not zoom', Math.abs(z2 - z1) < 0.02, { z1, z2, at: ov }); }
 // ---- persistence and off switch ----
-check('config persisted in localStorage', await P(`(c => c.drawDistance === 100 && c.fogScale === 3 && c.zoom < 1)(JSON.parse(localStorage.getItem('rs623-plugin:view-distance:config')))`));
+check('config persisted in localStorage', !!await P(`(c => c.drawDistance === 100 && c.fogScale === 3 && c.zoom < 1)(JSON.parse(localStorage.getItem('rs623-plugin:view-distance:config')))`));
 await P(`__plugins.setEnabled('view-distance', false)`); await p.waitForTimeout(1200);
 const off = await P(`({ vs: { ...__scene.viewSettings }, zoom: __plugins.camera.zoom, lim: { ...__plugins.cameraLimits } })`) as any;
 check('disabled: renderer and camera are back to the original', off.vs.drawDistanceTiles === undefined && off.vs.fogScale === 1 && off.vs.fog === undefined && off.zoom <= 1.6 && off.lim.zoomMax === 1.6, off);
