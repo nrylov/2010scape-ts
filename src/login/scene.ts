@@ -73,7 +73,9 @@ export class LoginScene {
       const sx = Math.floor(p.x / 512 / 64), sy = Math.floor(p.z / 512 / 64);
       if (!this.renderer.hasSquare(sx, sy, 0)) void this.switchTo(sx, sy);
     }
-    if (this.camera.mode === 0) { this.renderer.freeCamera = undefined; return; }
+    // Mode 0 (cam_reset on the state changes login -> lobby -> login) keeps the last scripted pose until a script moves the camera again:
+    // clearing it would draw the renderer's default overhead orbit camera for the frames before the next screen's script runs.
+    if (this.camera.mode === 0) return;
     this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT, roll: p.roll * TWO_PI_PER_UNIT };
   }
 
