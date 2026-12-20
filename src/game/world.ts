@@ -4,6 +4,8 @@
  */
 import { BitReader } from './bits.ts';
 import { Reader } from './shared/binary.ts';
+import { applyMisc, newMiscState, type MiscState } from './handlers/apply.ts';
+import type { MiscPacket } from './handlers/misc.ts';
 import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits.ts';
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
@@ -16,6 +18,8 @@ export interface GroundItem { id: number; amount: number; x: number; y: number; 
 export interface ProjectileEvent {
   id: number; x: number; y: number; plane: number; dx: number; dy: number; target: number;
   startHeight: number; endHeight: number; delay: number; arrival: number; slope: number; offset: number; flag: boolean;
+  /** Half-tile packets 104/20: exact start/end in 128-unit scene space (overrides x/y/dx/dy centring) and the source entity of packet 20. */
+  fine?: { startX: number; startZ: number; endX: number; endZ: number }; source?: number;
 }
 export interface HintArrow {
   type: number; sprite: number; model: number;
@@ -79,6 +83,12 @@ export class ClientWorld {
   readonly grandExchangeOffers = new Map<number, GrandExchangeOffer>();
   topInterface = -1;
   runEnergy = 100;
+  /** Misc packets (handlers/misc.ts): weight, minimap state, walk option, flags. */
+  readonly misc: MiscState = newMiscState();
+  /** Every decoded misc packet, after the world state was updated (audio, minimap flag, social, UI subscribe here). */
+  onMisc?: (p: MiscPacket, op: number) => void;
+  /** WorldList 76 received in game (the lobby client decodes it with the same layout). */
+  onWorldList?: (body: Uint8Array) => void;
   readonly objects = new Map<string, ZoneObject>();
   /** Scene hooks (W07): a loc was added/removed by the server, a zone's dynamic content was cleared, a varp/varbit changed. */
   onObject?: (o: ZoneObject) => void;
@@ -110,9 +120,7 @@ export class ClientWorld {
   private readonly activity = new Uint8Array(2048);
   private readonly localList = new Set<number>();
   private readonly regionHashes = new Int32Array(2048);
-  private zoneX = 0; private zoneY = 0; private zonePlane = 0;
-  /** Timer bar update mask (player 0x200 / NPC 0x100, client jc.a / ks.b: Cc = Ub + X + cycle): `alt` = bit 15 of the first word (selects the second sprite pair), `total` = X, `delay` = Ub, `step` = Gc. */
-  onTimerBar?: (npc: boolean, index: number, bar: { total: number; alt: boolean; delay: number; step: number }) => void;
+  zoneX = 0; zoneY = 0; zonePlane = 0;
 
   /** Local player's appearance-priority flag (mask 0x8000). */
   priority = false;
@@ -305,8 +313,9 @@ export class ClientWorld {
       }
     }
   }
+      default: if (!applyMisc(this, op, body) && op === ServerOp.WorldList) this.onWorldList?.(body); return;
 
-  private tileOf(pos: number) {
+  tileOf(pos: number) {
     return { x: this.baseX + this.zoneX + ((pos >> 4) & 7), y: this.baseY + this.zoneY + (pos & 7), plane: this.zonePlane };
   }
 

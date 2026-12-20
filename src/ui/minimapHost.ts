@@ -20,6 +20,10 @@ export interface MinimapSnapshot {
     dots: MinimapDot[];
     /** Destination flag (tile coordinates) if a walk target is pending. */
     flag?: { x: number; y: number };
+    /** MinimapState 13 == 2: the map is drawn black and cannot be clicked (client wb.b 2 or 5, eu.a). */
+    blank?: boolean;
+    /** MinimapState other than 0/3: clicks on the map are ignored (client.java:1527). */
+    noClick?: boolean;
 }
 export interface MinimapSource { snapshot(): MinimapSnapshot | undefined }
 

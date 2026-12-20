@@ -10,6 +10,7 @@ import type { InterfaceGameQueries } from "./queries";
 import type { WidgetInstance } from "./state";
 import { Painter, type PaintHit } from "./painter";
 import { ServerOp } from "./protocol";
+import { isAccountedFor } from "../game/shared/opcodes";
 import { rs623Bus } from "./bus";
 import { HostCommands } from "./hostCommands";
 import { Rs623ItemIcons } from "./itemIconsImpl";
@@ -50,6 +51,7 @@ export class Rs623Ui {
     private readonly ctx: CanvasRenderingContext2D;
     private readonly inventories = new Map<number, Item[]>();
     private readonly levels = new Array<number>(25).fill(1);
+    private energy = 100; private weightKg = 0;
     private readonly baseLevels = new Array<number>(25).fill(1);
     private readonly xp = new Array<number>(25).fill(0);
     private dirty = true;
@@ -89,7 +91,7 @@ export class Rs623Ui {
     private minimapTileAt(px: number, py: number): { x: number; y: number; yaw: number; fineX: number; fineY: number } | undefined {
         const h = this.painter.hits.find((q) => q.widget.contentType === 1338 && px >= q.x && py >= q.y && px < q.x + q.w && py < q.y + q.h);
         const snap = h && this.providers?.minimap?.snapshot();
-        if (!h || !snap) return undefined;
+        if (!h || !snap || snap.noClick) return undefined;
         const lx = px - h.x, ly = py - h.y;
         if (!this.painter.minimapMaskHit(h.widget, h.w, h.h, lx, ly)) return undefined; // client.java:1738: row extents of the mask sprite
         const fineX = Math.floor(snap.worldX * 512), fineY = Math.floor(snap.worldY * 512);
@@ -130,8 +132,8 @@ export class Rs623Ui {
             members: () => self.membersWorld(),
             rights: () => 0,
             worldId: () => options.worldId?.() ?? 1,
-            runEnergy: () => 100,
-            weight: () => 0,
+            runEnergy: () => self.energy,
+            weight: () => self.weightKg,
             displayMode: () => self.displayMode,
             // 5420 answers 0 on the login host so the title logs in through the lobby (5615); the game layer answers 1.
             restrictedApplet: () => options.gamePackets === false && !options.directLogin,
@@ -244,8 +246,10 @@ export class Rs623Ui {
             } else if (opcode === ServerOp.Skill) {
                 const id = r.u8(), level = r.u8(), xp = r.inverse32();
                 this.levels[id] = level; this.xp[id] = xp; this.baseLevels[id] = levelForXp(xp);
+            } else if (opcode === ServerOp.RunEnergy) { this.energy = r.u8();
+            } else if (opcode === ServerOp.Weight) { this.weightKg = (r.u16() << 16) >> 16; // ud.x = i(): signed BE16
             }
-            if (!await this.runtime.packet(opcode, data)) console.warn("[rs623 ui] unhandled server opcode", opcode);
+            if (!await this.runtime.packet(opcode, data) && !isAccountedFor(opcode)) console.warn("[rs623 ui] unhandled server opcode", opcode);
         } catch (e) { this.noteError(e); }
         this.dirty = true;
     }

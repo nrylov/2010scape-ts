@@ -29,6 +29,8 @@ export interface SocialDeps {
     transmit(kind: "chat" | "friends" | "clan"): void;
     /** CS2 chat filter state (public, private, trade) that packets 44/89 overwrite. */
     setFilters(publicChat: number | undefined, privateChat: number | undefined, trade: number | undefined): void;
+    /** Quick chat text of a message id and its parameter bytes (cache tables); undefined when unavailable. */
+    quickChat?(id: number, params: Uint8Array): string | undefined;
     setTimer?(fn: () => void, ms: number): unknown;
     clearTimer?(handle: unknown): void;
 }
@@ -59,6 +61,7 @@ export class SocialClient {
             case ServerOp.ClanMembers: this.clanMembers(body); return true;
             case ServerOp.ClanMember: this.clanMember(new Reader(body)); return true;
             case ServerOp.ClanMessage: this.clanMessage(new Reader(body)); return true;
+            case 18: case 23: case 29: case 32: case 65: this.chatVariant(op, body); return true;
             default: return false;
         }
     }
@@ -184,6 +187,32 @@ export class SocialClient {
         if (rights <= 1 && this.state.isIgnored(display)) return;
         const icon = iconFor(rights);
         this.line(rights >= 1 ? ChatTypes.PrivateFromMod : ChatTypes.PrivateFrom, text, icon + name, icon + display, name, 0, -1, null);
+    }
+
+    /**
+     * Chat variants the original ii.java reads (types 18-25 of te.a). 18/23: hasDisplay, names, rights, huffman or quick chat (types 24/25);
+     * 29: name + quick chat sent to a friend (19); 32: names, u16 hi + u24 lo id, rights, quick chat (18); 65: as 32 with a leading long channel (20).
+     * Quick chat text needs `deps.quickChat` (the cache's quick-chat tables are not decoded yet); without it the line is dropped.
+     */
+    private chatVariant(op: number, body: Uint8Array) {
+        const r = new Reader(body);
+        if (op === 29) {
+            const name = r.text(), id = r.u16(), text = this.deps.quickChat?.(id, body.subarray(r.pos));
+            if (text !== undefined) this.line(19, text, name, name, name, 0, id, null);
+            return;
+        }
+        const hasDisplay = r.u8() === 1, name = r.text(), display = hasDisplay ? r.text() : name;
+        let channel: string | null = null, unique = -1;
+        if (op === 65) { const hi = r.i32(), lo = r.i32(); const raw = base37Decode(hi, lo); channel = raw ? displayName(raw) : null; }
+        if (op === 32 || op === 65) { const hi = r.u16(), lo = (r.u8() << 16) | r.u16(); unique = hi * 2 ** 32 + lo; }
+        const rights = r.u8();
+        if (unique >= 0 && this.state.duplicate(unique)) return;
+        if (rights <= 1 && this.state.isIgnored(display)) return;
+        const icon = iconFor(rights);
+        if (op === 18) { this.line(24, this.text(r), icon + name, icon + display, name, 0, -1, null); return; }
+        const id = r.u16(), text = this.deps.quickChat?.(id, body.subarray(r.pos));
+        if (text === undefined) return;
+        this.line(op === 23 ? 25 : op === 32 ? 18 : 20, text, icon + name, icon + display, name, 0, id, channel);
     }
 
     private privateTo(r: Reader) {

@@ -138,6 +138,17 @@ export class AudioEngine {
     /** Local player's tile (centre) so positional sounds attenuate with distance. */
     setListener(tileX: number, tileY: number, plane: number) { this.effects.listener = { x: tileX * 512 + 256, y: tileY * 512 + 256, plane }; }
 
+    /** Misc server packets with audio effects (src/game/handlers/misc.ts): 6 cut voices, 31 MIDI channel volume, 59 effect vorbis, 43/71 area sounds. */
+    handleMisc(p: { kind: string; [k: string]: any }) {
+        this.effects.origin = 'packet';
+        switch (p.kind) {
+            case 'stopVoiceSounds': this.effects.cutVoices(); break;
+            case 'musicChannelVolume': this.music.synth.setChannelVolume(p.channel, p.volume); break;
+            case 'sound59': this.effects.enqueue(SoundType.Vorbis, p.id, p.volume, p.rate, p.delay, p.repeat); break;
+            case 'areaSound': this.effects.enqueue(p.vorbis ? SoundType.Vorbis : SoundType.Synth, p.id, p.volume, p.rate, p.delay, p.repeat, { x: p.x * 512 + 256, y: p.y * 512 + 256, plane: p.plane, range: p.radius }); break;
+        }
+    }
+
     /** Region/scene rebuild (kfa.a): pending sounds are discarded. */
     clearPending() { this.effects.clear(); }
 

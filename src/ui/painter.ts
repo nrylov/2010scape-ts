@@ -429,7 +429,7 @@ export class Painter {
         const snap = this.s.minimap!.snapshot();
         this.withMask(ctx, w.sprite, x, y, ww, hh, (c, mw, mh) => {
             c.fillStyle = "#000"; c.fillRect(0, 0, mw, mh);
-            if (!snap) return;
+            if (!snap || snap.blank) return;
             const cx = mw / 2, cy = mh / 2, Z = snap.zoom;
             c.save();
             c.translate(cx, cy);

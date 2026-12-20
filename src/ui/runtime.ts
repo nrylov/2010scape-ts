@@ -19,9 +19,11 @@ import { ViewportCommands } from './viewport';
 import { InterfaceItems } from './item-queries';
 import { InterfaceAssets } from './assets';
 import { measureText, wrapText } from './font';
+import { UI_MISC_OPS } from '../game/handlers/misc';
+import { applyExtraUiPacket } from './packetExtras';
 
 const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.IfSetPosition,ServerOp.RunClientScript,
-  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill]);
+  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill,...UI_MISC_OPS]);
 const sentinel = (value: number) => value === 65535 ? -1 : value;
 export interface NativeInterfaceOptions {
   game: InterfaceGameQueries;
@@ -57,6 +59,7 @@ export class NativeInterfaces {
   private readonly changes = new Map<number,{base:number;ids:number[]}>();
   private readonly cursors = new WeakMap<WidgetInstance,Map<number,number>>();
   private readonly masks = new Map<number,{from:number;to:number;settings:number}[]>();
+  private readonly eventParams = new Map<number,{from:number;to:number;value:number}[]>();
   verification = 0;
   constructor(cache: ScriptCache, private readonly options: NativeInterfaceOptions) {
     this.state = new InterfaceState(new WidgetRepository(cache)); this.configs = new InterfaceConfigs(cache); this.assets = new InterfaceAssets(cache); this.viewport = new ViewportCommands(this.state);
@@ -349,6 +352,7 @@ export class NativeInterfaces {
         case ServerOp.VarcStrLarge: { const id = r.u16(); this.varcStrings.set(id,r.text()); counter(r.addLe16()); this.mark(1429,id); break; }
         case ServerOp.UpdateInvFull: case ServerOp.UpdateInvPartial: { this.mark(1414,r.u16()); r.take(r.remaining); break; }
         case ServerOp.Skill: { this.mark(1415,r.u8()); r.take(r.remaining); break; }
+        default: await applyExtraUiPacket({ state: this.state, closeGroup: group => this.closeGroup(group), counter, eventParams: this.eventParams }, opcode, body); r.take(r.remaining); break;
       }
       if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);
       this.state.relayout(); this.options.onChange?.(); return true;

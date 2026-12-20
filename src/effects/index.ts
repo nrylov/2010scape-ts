@@ -79,7 +79,8 @@ export class EffectSystem {
   private projectile(p: ProjectileEvent) {
     if (p.id === 0xffff) return;
     const w = this.world, now = performance.now(), cyc = now / CYCLE_MS;
-    const sx = p.x * 128 + 64, sz = p.y * 128 + 64, ex = (p.x + p.dx) * 128 + 64, ez = (p.y + p.dy) * 128 + 64;
+    const f = p.fine; // half-tile projectiles (packets 104/20) carry exact positions
+    const sx = f ? f.startX : p.x * 128 + 64, sz = f ? f.startZ : p.y * 128 + 64, ex = f ? f.endX : (p.x + p.dx) * 128 + 64, ez = f ? f.endZ : (p.y + p.dy) * 128 + 64;
     const g = (x: number, z: number) => -this.scene.data.groundHeight(x, z);
     const flight = new Flight({ x: sx, z: sz, startHeight: p.startHeight, groundAtStart: g(sx, sz), startCycle: cyc + p.delay, endCycle: cyc + p.arrival, slope: p.slope, offset: p.offset, groundFollow: p.flag });
     flight.aim(ex, ez, g(ex, ez) + p.endHeight, cyc + p.delay, g);

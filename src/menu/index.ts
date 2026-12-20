@@ -28,7 +28,7 @@ export class SceneMenu {
   state(): SceneState {
     const w = this.d.session.world;
     const self: ScenePlayer = { index: w.index, x: w.x, y: w.y, plane: w.plane, name: w.name, combat: w.combat, combatTotal: w.combatTotal };
-    return { plane: w.plane, self, npcs: w.npcs, players: w.players, ground: w.groundItems, playerOptions: this.d.playerOptions, defs: this.d.picker.defs, target: this.d.target() };
+    return { plane: w.plane, self, npcs: w.npcs, players: w.players, ground: w.groundItems, playerOptions: this.d.playerOptions, defs: this.d.picker.defs, target: this.d.target(), faceHere: w.misc.playerOptionsFlag, walkText: w.misc.walkOption.text, walkCursor: w.misc.walkOption.cursor };
   }
 
   /** Scene entries in insertion order (bottom -> top), executable via `entry.run`. Plugins see them top-first. */

@@ -33,6 +33,7 @@ import { getAudio } from './audio/index.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows } from './effects/hintarrow.ts';
 import { SocialClient } from './social/client.ts';
+import type { MiscPacket } from './game/handlers/misc.ts';
 import { ChatGate } from './console/chatGate.ts';
 import { DevConsole } from './console/devConsole.ts';
 import { ConsoleView } from './console/consoleView.ts';
@@ -167,6 +168,7 @@ export class GameView {
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
     this.offPackets = session.onPacket((op, body) => { if (this.social.packet(op, body)) return; getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
+    session.world.onMisc = p => this.onMisc(p);
     this.off = session.subscribe(() => this.update());
     const audio = getAudio();
     if (audio) audio.onMusicFinished = track => { if (track !== audio.titleTrack) this.session.send(52, Uint8Array.of(track >>> 24, (track >>> 16) & 255, (track >>> 8) & 255, track & 255)); }; // client packet 52: the requested music track ended (wda.a)
@@ -225,6 +227,15 @@ export class GameView {
     const r = this.sceneCanvas.getBoundingClientRect(), t = this.tileAtPointer();
     const px = this.pointer.x - r.left, py = this.pointer.y - r.top;
     return this.sceneMenu?.build(px, py, t);
+  }
+  /** Misc server packets (src/game/handlers/misc.ts) whose effect lives in this view: minimap flag, friend list state, audio. */
+  private onMisc(p: MiscPacket) {
+    switch (p.kind) {
+      case 'minimapFlag': this.flag = { x: p.x, y: p.y, plane: p.plane }; break;
+      case 'minimapFlagClear': this.flag = undefined; break;
+      case 'friendListLoaded': if (this.social.state.listState < 1) this.social.state.listState = 1; break;
+      case 'stopVoiceSounds': case 'musicChannelVolume': case 'sound59': case 'areaSound': getAudio()?.handleMisc(p); break;
+    }
   }
   private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
@@ -292,7 +303,7 @@ export class GameView {
     for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
     for (const p of w.players.values()) if (p.index !== w.index) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
     const me = at('self', w.x, w.y);
-    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: this.minimapIconList(), dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
+    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: this.minimapIconList(), dots, flag: this.flag && { x: this.flag.x, y: this.flag.y }, blank: [2, 5].includes(this.session.world.misc.minimapState), noClick: ![0, 3].includes(this.session.world.misc.minimapState) };
   }
 
   /** Server face-entity value -> actor id: 32768 + n is player index n, other values are NPC indices; null/0xffff = none. */

@@ -2,6 +2,7 @@
  * Adapted from 2010scape revision-623 client session code.
  * Copyright (C) 2026 Nikolai Rylov. AGPL-3.0-only; derived work.
  */
+import { isAccountedFor, opcodeInfo } from './shared/opcodes';
 import { concat, Reader, Writer } from './shared/binary.ts';
 import { Isaac, rsa } from './shared/crypto.ts';
 import { CLIENT_PACKET_SIZES, SERVER_PACKET_SIZES } from './shared/packet-sizes.ts';
@@ -59,6 +60,8 @@ export class Session {
   private outCipher!: Isaac;
   private inCipher: Isaac | null = null;
   private opcode = -1;
+  /** Opcodes already reported as unhandled (each is logged once). */
+  private readonly unhandledSeen = new Set<number>();
   private size = -1;
   private listeners = new Set<() => void>();
   private packetListeners = new Set<(op: number, body: Uint8Array) => void>();
@@ -194,6 +197,7 @@ export class Session {
       this.opcode = -1;
       this.size = -1;
       this.world.apply(op, body);
+      if (!isAccountedFor(op) && !this.unhandledSeen.has(op)) { this.unhandledSeen.add(op); console.warn(`[rs623] unhandled server opcode ${op} (${opcodeInfo(op)?.name ?? 'unnamed'}), ${body.length} bytes: skipped by the size table`); }
       for (const fn of this.packetListeners) fn(op, body);
       if (op === ServerOp.Logout || op === ServerOp.LogoutToLobby) { this.logoutTarget = op === ServerOp.Logout ? 'login' : 'lobby'; this.close(); return; }
       if (this.world.index && this.world.x && this.status === 'playing') this.resolveReady();
