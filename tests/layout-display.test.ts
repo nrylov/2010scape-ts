@@ -2,12 +2,12 @@ import { test, expect, describe } from 'bun:test';
 import { computeLayout, initialMode, topLevelFor } from '../src/layout/display.ts';
 import { ClientPrefs, SCREEN_SIZE_KEY } from '../src/ui/prefs.ts';
 
-test('fixed mode: whole device-pixel scale, centred, crisp', () => {
+test('fixed mode: 1:1, horizontally centred, top-aligned (reference client)', () => {
   const a = computeLayout(1, 1024, 768, 1);
-  expect([a.logicalWidth, a.logicalHeight, a.scale, a.crisp]).toEqual([765, 503, 1, true]);
-  expect([a.left, a.top]).toEqual([129, 132]);
-  const b = computeLayout(1, 1280, 720, 2); // 1280x720 css at dpr 2: 2.86 -> 2 device px per logical px = 1 css
-  expect(b.scale).toBe(1); expect(b.crisp).toBe(true);
+  expect([a.logicalWidth, a.logicalHeight, a.scale, a.crisp]).toEqual([765, 503, 1, false]);
+  expect([a.left, a.top]).toEqual([129, 0]);
+  expect(computeLayout(1, 1400, 900, 1).left).toBe(317); // measured in the original at 1400x900: x 317..1082, y 0..503
+  const b = computeLayout(1, 1280, 720, 2); expect(b.scale).toBe(1); expect(b.top).toBe(0);
   const c = computeLayout(1, 600, 400, 1); // smaller than the frame: shrinks smoothly
   expect(c.scale).toBeLessThan(1); expect(c.crisp).toBe(false);
 });
