@@ -39,7 +39,7 @@ export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight
 /** Which top-level interface the server opens for a display mode (packages/engine game/gameframe.ts frameFor). */
 export const topLevelFor = (mode: DisplayMode) => (mode >= 2 ? 746 : 548);
 
-/** `?mode=fixed|resizable` for tests/tools; otherwise the stored screen-size preference (6101: 1 fixed, 2 resizable). */
+/** `?mode=fixed|resizable` for tests/tools; otherwise the stored screen-size preference (5308: 1 fixed, 2 resizable). */
 export function initialMode(stored: number | undefined, search = typeof location === 'undefined' ? '' : location.search): DisplayMode {
   const q = new URLSearchParams(search).get('mode');
   if (q === 'resizable' || q === '2') return 2;

@@ -84,7 +84,8 @@ export type LoginHostEvent =
  * graphics options are fixed by this client (GPU always on, Low / High detail only).
  */
 export const PREF_DEFAULTS: Record<number, number> = {
-    6101: 1,   // W: screen size mode (1 = fixed)
+    5308: 1,   // screen size mode (1 = fixed, 2 = resizable); CS2 getter 5308, not a 61xx preference
+    6101: 3,   // brightness level 1..4 (default 3)
     6102: 1, 6103: 0, 6105: 1, 6106: 1, 6107: 0, 6108: 1, 6109: 1, 6110: 1, 6111: 3, 6112: 1, 6114: 1, 6115: 0,
     6116: 0,   // D: anti-aliasing
     6117: 1,   // p: toggle

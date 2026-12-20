@@ -1,6 +1,6 @@
-import { test, expect } from 'bun:test';
+import { test, expect, describe } from 'bun:test';
 import { computeLayout, initialMode, topLevelFor } from '../src/layout/display.ts';
-import { ClientPrefs } from '../src/ui/prefs.ts';
+import { ClientPrefs, SCREEN_SIZE_KEY } from '../src/ui/prefs.ts';
 
 test('fixed mode: whole device-pixel scale, centred, crisp', () => {
   const a = computeLayout(1, 1024, 768, 1);
@@ -28,8 +28,18 @@ test('mode selection and top-level interface', () => {
 test('prefs persist per key and survive corrupt storage', () => {
   const mem = new Map<string, string>();
   const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
-  const p = new ClientPrefs(storage, 'k'); p.set(6101, 2); p.set(6118, 40); p.setQuality('safe');
+  const p = new ClientPrefs(storage, 'k'); p.set(6102, 0); p.set(6118, 40); p.setQuality('safe');
   const q = new ClientPrefs(storage, 'k');
-  expect(q.get(6101)).toBe(2); expect(q.get(6118)).toBe(40); expect(q.quality).toBe('safe'); expect(q.all()).toEqual({ 6101: 2, 6118: 40 });
+  expect(q.get(6102)).toBe(0); expect(q.get(6118)).toBe(40); expect(q.quality).toBe('safe'); expect(q.all()).toEqual({ 6102: 0, 6118: 40 });
   mem.set('k', '{not json'); expect(new ClientPrefs(storage, 'k').all()).toEqual({});
+});
+
+describe('screen size vs brightness keys', () => {
+  const mk = (raw: unknown) => { const m = new Map<string, string>(); if (raw) m.set('k', JSON.stringify(raw)); return new ClientPrefs({ getItem: k => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) }, 'k'); };
+  test('legacy 6101 screen size migrates to 5308 and brightness restarts', () => {
+    const p = mk({ v: { 6101: 2 } }); expect(p.get(SCREEN_SIZE_KEY)).toBe(2); expect(p.get(6101)).toBeUndefined();
+  });
+  test('brightness and screen size persist independently', () => {
+    const p = mk({ v: { 5308: 2, 6101: 4 } }); expect(p.get(SCREEN_SIZE_KEY)).toBe(2); expect(p.get(6101)).toBe(4);
+  });
 });

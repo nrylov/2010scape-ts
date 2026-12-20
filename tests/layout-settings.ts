@@ -30,7 +30,7 @@ check('High preset switches back to high detail', s.quality === 'high' && s.scen
 await click(237, 305, 1500);
 await click(344, 392, 3500); s = await st(p); // Screen Sizing: Resizeable
 check('Resizeable button re-opens the frame as 746 filling the window', s.mode === 2 && s.top === 746 && s.scene[2] === 1024 && s.scene[3] === 768, s);
-check('screen-size preference stored (6101=2) with safe quality', s.prefs?.v?.['6101'] === 2 && s.prefs?.quality === 'safe', s.prefs);
+check('screen-size preference stored (5308=2) with safe quality', s.prefs?.v?.['5308'] === 2 && s.prefs?.quality === 'safe', s.prefs);
 await p.screenshot({ path: 'local/layout-settings-2-resizable-safe.png' });
 await p.setViewportSize({ width: 1300, height: 800 }); await p.waitForTimeout(1500); s = await st(p);
 check('window resize in resizable mode: scene follows without letterbox', s.scene[2] === 1300 && s.scene[3] === 800 && s.ui[2] === 1300, s);
@@ -41,6 +41,6 @@ check('reload keeps resizable mode and safe quality', s.mode === 2 && s.top === 
 await p.screenshot({ path: 'local/layout-settings-4-reloaded.png' });
 // back to fixed through the options interface (resizable coordinates), then reload
 await click(918, 748); await click(893, 525); await click(338, 472, 3500); s = await st(p);
-check('Fixed button returns to 548 at runtime', s.mode === 1 && s.top === 548 && s.prefs?.v?.['6101'] === 1, s);
+check('Fixed button returns to 548 at runtime', s.mode === 1 && s.top === 548 && s.prefs?.v?.['5308'] === 1, s);
 console.log(JSON.stringify({ errors: [...new Set(errors)], failures }));
 await b.close(); process.exit(failures ? 1 : 0);

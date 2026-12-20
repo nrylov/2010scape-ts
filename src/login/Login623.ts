@@ -7,7 +7,7 @@
  * world handshake, as in the original. AGPL-3.0-only.
  */
 import { computeLayout, initialMode, type DisplayMode, type FrameLayout } from "../layout/display.ts";
-import { clientPrefs } from "../ui/prefs.ts";
+import { clientPrefs, SCREEN_SIZE_KEY } from "../ui/prefs.ts";
 import { Rs623Ui } from "../ui/Rs623Ui";
 import type { ScriptCache } from "../ui/script";
 import { rs623Bus } from "../ui/bus";
@@ -46,8 +46,8 @@ export class Login623 {
     private timer = 0;
     /** Stage size from a ResizeObserver: reading clientWidth/Height in the 20 ms timer would force a layout whenever styles are dirty. */
     private size = { w: 1, h: 1 };
-    /** Display mode (aba.f(3)) shared with the world: 1 fixed, 2 resizable; the stored screen-size pref (6101) or ?mode=. */
-    mode: DisplayMode = initialMode(clientPrefs.get(6101));
+    /** Display mode (aba.f(3)) shared with the world: 1 fixed, 2 resizable; the stored screen-size pref (5308) or ?mode=. */
+    mode: DisplayMode = initialMode(clientPrefs.get(SCREEN_SIZE_KEY));
     frame?: FrameLayout;
     private frameKey = "";
     /** The host mirrors the frame rectangle onto the 3D title scene. */
@@ -89,9 +89,9 @@ export class Login623 {
     }
 
     /** Applies the persisted mode to the session prefs (call after the stored prefs were loaded) and re-lays-out. */
-    syncMode(m: DisplayMode = initialMode(clientPrefs.get(6101))) {
+    syncMode(m: DisplayMode = initialMode(clientPrefs.get(SCREEN_SIZE_KEY))) {
         this.mode = m; this.ui.displayMode = m;
-        this.session.setPref(6101, m); clientPrefs.set(6101, m);
+        this.session.setPref(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m);
         this.frameKey = "";
     }
     /** Title/lobby display option: switch live and remember it (the world opens in the same mode). */
@@ -149,7 +149,7 @@ export class Login623 {
 
     /** Lobby login accepted (client state 7): publish the lobby details and switch the top interface to the lobby screen (906). */
     async showLobby(details: LobbyDetails) {
-        this.syncMode(clientPrefs.get(6101) === 2 ? 2 : 1);
+        this.syncMode(clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1);
         this.session.lobby = details;
         this.session.receiveResponse(ResponseCode.Success);
         this.session.setState(GameStateId.Lobby);
@@ -160,7 +160,7 @@ export class Login623 {
     /** Back to the title screen (client state 3) after a logout, a refused login or a lost session. */
     async showLogin(error?: { code: number; extra?: number }) {
         const s = this.session;
-        this.syncMode(clientPrefs.get(6101) === 2 ? 2 : 1);
+        this.syncMode(clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1);
         s.busy = false; s.lobbyResponse = s.worldResponse = s.enterResponse = ResponseCode.Pending;
         s.selectedWorld = null; s.requestWorldList = undefined;
         if (error) { s.attemptType = this.directLogin ? 2 : 1; s.receiveResponse(error.code, error.extra ?? 0); }

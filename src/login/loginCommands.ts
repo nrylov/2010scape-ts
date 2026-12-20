@@ -95,8 +95,8 @@ export class LoginCommands {
             // ---- display / cursor settings the browser build fixes itself ----
             case 5303: { const i = pi(); I(i === 0 ? 800 : 1024); I(i === 0 ? 600 : 768); return true; }
             case 5307: { const m = pi(); if (m === 1 || m === 2) s.onDisplayMode?.(m); return true; }
-            case 5309: { const m = pi(); if (m === 1 || m === 2) s.setPref(6101, m); return true; }
-            case 5308: I(s.pref(6101)); return true;
+            case 5309: { const m = pi(); if (m === 1 || m === 2) s.setPref(5308, m); return true; }
+            case 5308: I(s.pref(5308)); return true;
             case 5426: pi(); pi(); return true;
             case 5427: pi(); pi(); return true;
 

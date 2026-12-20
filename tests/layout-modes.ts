@@ -27,7 +27,7 @@ for (const [w, h] of [[1024, 768], [1440, 900]]) for (const mode of ['fixed', 'r
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }); await p.waitForTimeout(6000);
   const g = await rects(p); await p.screenshot({ path: `local/lmodes-${tag}-world.png` });
   check(`${tag} world ui rect == login rect`, eq(g.ui, t.ui), JSON.stringify(g.ui));
-  check(`${tag} world mode`, g.mode === (mode === 'fixed' ? 1 : 2) && g.pref?.[6101] === g.mode);
+  check(`${tag} world mode`, g.mode === (mode === 'fixed' ? 1 : 2) && g.pref?.[5308] === g.mode);
   // live switch in game without reload
   const other = mode === 'fixed' ? 2 : 1;
   await p.evaluate(m => (window as any).__view.setDisplayMode(m), other); await p.waitForTimeout(2500);

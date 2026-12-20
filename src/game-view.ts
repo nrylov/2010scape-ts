@@ -9,7 +9,7 @@ import { RegionStreamer } from './scene/stream.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
-import { clientPrefs } from './ui/prefs.ts';
+import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import type { ScriptStacks } from './ui/vm.ts';
 import { EntityPicker } from './picking.ts';
@@ -93,8 +93,8 @@ export class GameView {
   private frameDt = 16;
   /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
   quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality'));
-  /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (6101) is the mode to return to. */
-  mode: DisplayMode = clientPrefs.get(6101) === 2 ? 2 : 1; // Login623.syncMode folds ?mode= into the stored pref
+  /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (5308) is the mode to return to. */
+  mode: DisplayMode = clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1; // Login623.syncMode folds ?mode= into the stored pref
   frameLayout?: FrameLayout;
   private reported = '';
   private reportTimer?: number;
@@ -286,6 +286,7 @@ export class GameView {
     const world = this.session.world;
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene;
+    scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     this.sceneCanvas.style.display = '';
     this.showLoading();
     this.layout();
@@ -392,15 +393,15 @@ export class GameView {
     scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
   // ---- W14: display modes, settings persistence, graphics presets ----
-  private screenPref(): DisplayMode { return this.ui.commands.client.preference(6101) === 2 ? 2 : 1; }
+  private screenPref(): DisplayMode { return this.ui.commands.client.preference(SCREEN_SIZE_KEY) === 2 ? 2 : 1; }
   /** Restores the persisted preferences into the client-command store and wires the options interfaces to real settings. */
   private initSettings() {
     this.session.displayMode = this.mode;
     const client = this.ui.commands.client, stored = clientPrefs.all();
     for (const [g, v] of Object.entries(PREF_DEFAULTS)) if (Number(g) !== 6131 && Number(g) !== 6144) client.seedPreference(Number(g), v);
     for (const [g, v] of Object.entries(stored)) client.seedPreference(Number(g), v);
-    client.seedPreference(6101, stored[6101] === 2 ? 2 : 1);
-    client.onPreference = (key, value) => clientPrefs.set(key, value);
+    client.seedPreference(SCREEN_SIZE_KEY, stored[SCREEN_SIZE_KEY] === 2 ? 2 : 1);
+    client.onPreference = (key, value) => { clientPrefs.set(key, value); if (key === 6101 && this.scene) this.scene.brightness = value; };
     client.host.graphicsMode = () => this.quality === 'safe' ? 0 : 1;
     // 6031 selects the renderer (0 = safe/low detail, 1 = GL/high detail; other toolkits do not exist here, so 6131 stays and the script reports it);
     // 7001-7004 are the presets highest..lowest (fp.f/h/c): the top two map to high detail, the bottom two to low detail.
@@ -420,7 +421,7 @@ export class GameView {
       case 5305: s.pushInt(0); return true;
       case 5307: { const m = s.popInt(); if (m === 1 || m === 2) this.setDisplayMode(m); return true; }
       case 5308: s.pushInt(this.screenPref()); return true;
-      case 5309: { const m = s.popInt(); if (m === 1 || m === 2) { this.ui.commands.client.seedPreference(6101, m); clientPrefs.set(6101, m); } return true; }
+      case 5309: { const m = s.popInt(); if (m === 1 || m === 2) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m); } return true; }
       default: return false;
     }
   }
@@ -433,7 +434,7 @@ export class GameView {
   /** Changes the display mode: the interface space is resized first (CS2 reads 5306 while the new frame opens), then the server re-opens 548/746. */
   setDisplayMode(mode: DisplayMode) {
     if (mode === this.mode) return;
-    this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(6101, mode); clientPrefs.set(6101, mode); } this.layout(); this.reportSize(true);
+    this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, mode); clientPrefs.set(SCREEN_SIZE_KEY, mode); } this.layout(); this.reportSize(true);
   }
   private reportSize(immediate = false) {
     const f = this.frameLayout; if (!f) return;
