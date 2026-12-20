@@ -2,7 +2,7 @@
 import type { SceneData, SceneCache } from '../scene/region.ts';
 import type { DecodedModel } from '../scene/model.ts';
 import type { TextureAtlas } from '../render/textures.ts';
-import { Animations } from '../render/actors/anim.ts';
+import { Animations, frameHasAlpha } from '../render/actors/anim.ts';
 import { decodeGroundItem, decodeSpotAnim, stackVariant, type GroundItemDef, type SpotAnim } from './defs.ts';
 import { ModelTemplate } from './gpu.ts';
 import type { MaterialTable } from '../scene/materials.ts';
@@ -43,6 +43,8 @@ export class EffectLibrary {
         const def = await this.spotDef(id); if (!def) return undefined;
         let tpl: ModelTemplate | undefined;
         try {
+          const seq0 = def.seq >= 0 ? await this.anims.ensure(def.seq) : undefined;
+          const animAlpha = !!seq0 && seq0.frameIds.some(fid => { const fr = this.anims.frame(fid); return !!fr && frameHasAlpha(fr); });
           const model = def.model >= 0 ? await this.data.model(def.model) : undefined;
           if (model) {
             const m = cloneModel(model);
@@ -50,7 +52,7 @@ export class EffectLibrary {
             if (m.textures) for (const [from, to] of def.retexture) for (let i = 0; i < m.textures.length; i++) if (m.textures[i] === from) m.textures[i] = to;
             if (def.scaleXZ !== 128 || def.scaleY !== 128) for (let i = 0; i < m.x.length; i++) { m.x[i] = Math.trunc(m.x[i] * def.scaleXZ / 128); m.y[i] = Math.trunc(m.y[i] * def.scaleY / 128); m.z[i] = Math.trunc(m.z[i] * def.scaleXZ / 128); }
             if (def.rotation) rotateYaw(m.x, m.z, -def.rotation * Math.PI / 180);
-            tpl = await ModelTemplate.build(this.textures, { mesh: m, ambient: 64 + def.ambient, contrast: 850 + def.contrast }, this.materials);
+            tpl = await ModelTemplate.build(this.textures, { mesh: m, animAlpha, ambient: 64 + def.ambient, contrast: 850 + def.contrast }, this.materials);
           }
           if (def.seq >= 0) await this.anims.ensure(def.seq);
         } catch (e) { console.warn('spot animation model', id, e); }

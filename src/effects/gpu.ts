@@ -7,10 +7,12 @@ import { VERTEX_STRIDE, VertexWriter } from '../scene/mesh.ts';
 import type { DecodedModel } from '../scene/model.ts';
 import type { MaterialTable } from '../scene/materials.ts';
 import type { TextureAtlas } from '../render/textures.ts';
-import { skinLabels } from '../render/actors/anim.ts';
+import { faceLabelsOf, skinLabels } from '../render/actors/anim.ts';
 
 export interface TemplateSource {
   mesh: DecodedModel;
+  /** the model's sequence animates face transparency: every face goes in the blended pass so its alpha byte can change */
+  animAlpha?: boolean;
   ambient: number; contrast: number;
   /** directional light vector, RS axes; actors use (-30, -50, -30) */
   light?: number[];
@@ -26,6 +28,8 @@ export class ModelTemplate {
     /** RS-model vertex index of each emitted corner */
     readonly corner: Int32Array,
     readonly base: DecodedModel, readonly labels: number[][],
+    /** face drawn at each corner triple, face groups and the model's own transparency bytes (animated-alpha templates only) */
+    readonly faceOf?: Int32Array, readonly faceLabels?: number[][], readonly baseAlpha?: Uint8Array,
   ) {}
 
   static async build(textures: TextureAtlas, src: TemplateSource, materials?: MaterialTable): Promise<ModelTemplate | undefined> {
@@ -35,7 +39,7 @@ export class ModelTemplate {
     const p = src.pos ?? mesh;
     const lit: LocMesh = litMesh({ x: p.x, y: p.y, z: p.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [], faceUv: mesh.faceUv }, src.ambient, src.contrast, src.light ?? [-30, -50, -30], materials);
     const w = new VertexWriter(), opaque: number[] = [], blended: number[] = [];
-    for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);
+    for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 || src.animAlpha ? blended : opaque).push(f);
     const order = [...opaque, ...blended];
     for (const f of order) for (let k = 0; k < 3; k++) {
       const i = f * 3 + k;
@@ -44,7 +48,8 @@ export class ModelTemplate {
     const corner = new Int32Array(order.length * 3);
     order.forEach((f, o) => { for (let k = 0; k < 3; k++) corner[o * 3 + k] = lit.corner[f * 3 + k]; });
     const data = w.finish(); await textures.prepare(data); textures.remap(data);
-    return new ModelTemplate(new Uint8Array(data), w.count, opaque.length * 3, corner, mesh, skinLabels(mesh));
+    if (!src.animAlpha) return new ModelTemplate(new Uint8Array(data), w.count, opaque.length * 3, corner, mesh, skinLabels(mesh));
+    return new ModelTemplate(new Uint8Array(data), w.count, 0, corner, mesh, skinLabels(mesh), Int32Array.from(order), faceLabelsOf(mesh), alphas);
   }
 }
 
@@ -85,7 +90,7 @@ export class ModelInstance {
    * `mat` = row-major 3x3 rotation applied in GL axes (x east, y up, z south) to positions and normals (projectile pitch, ground tilt);
    * `post` adjusts a GL-axis position in place (terrain contouring of animated locs).
    */
-  upload(pose?: Pose, mat?: ArrayLike<number>, post?: (out: number[], v: number) => void) {
+  upload(pose?: Pose, mat?: ArrayLike<number>, post?: (out: number[], v: number) => void, faceAlpha?: ArrayLike<number>) {
     const t = this.tpl, c = t.corner, f = this.f32, base = t.base;
     const px = pose?.x ?? base.x, py = pose?.y ?? base.y, pz = pose?.z ?? base.z;
     const out = [0, 0, 0];
@@ -100,6 +105,8 @@ export class ModelInstance {
         this.i8[b] = Math.round(mat[0] * ox + mat[1] * oy + mat[2] * oz); this.i8[b + 1] = Math.round(mat[3] * ox + mat[4] * oy + mat[5] * oz); this.i8[b + 2] = Math.round(mat[6] * ox + mat[7] * oy + mat[8] * oz);
       }
     }
+    const fo = t.faceOf;
+    if (fo) for (let o = 0; o < fo.length; o++) { const f = fo[o], tr = faceAlpha ? faceAlpha[f] : t.baseAlpha![f], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) this.data[(o * 3 + k) * 36 + 19] = a; }
     const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data);
   }
 

@@ -57,3 +57,23 @@ describe('definition decoders', () => {
     expect(stackVariant(d, 1)).toBe(-1); expect(stackVariant(d, 3)).toBe(10); expect(stackVariant(d, 60)).toBe(11);
   });
 });
+
+describe('face transparency frames (client daa.a type 5)', () => {
+  const base = { count: 2, types: [5, 1], labels: [[1], [0]] };
+  const model = { x: new Int32Array(3), y: new Int32Array(3), z: new Int32Array(3), faceSkins: Uint8Array.from([1, 255, 1]) } as any;
+  test('groups faces by skin and detects alpha frames', async () => {
+    const { faceLabelsOf, frameHasAlpha } = await import('../src/render/actors/anim.ts');
+    expect(faceLabelsOf(model)[1]).toEqual([0, 2]);
+    expect(frameHasAlpha({ base, groups: [0], x: [32], y: [0], z: [0], resetOrigin: [-1] })).toBe(true);
+    expect(frameHasAlpha({ base, groups: [1], x: [0], y: [0], z: [0], resetOrigin: [-1] })).toBe(false);
+  });
+  test('adds x * 8 to the transparency of the labelled faces, clamped, from the model base each frame', async () => {
+    const { poseModel, faceLabelsOf } = await import('../src/render/actors/anim.ts');
+    const out = { x: new Int32Array(3), y: new Int32Array(3), z: new Int32Array(3) };
+    const ap = { base: Uint8Array.from([0, 10, 200]), faceLabels: faceLabelsOf(model), alpha: new Uint8Array(3) };
+    poseModel(model, { base, groups: [0], x: [32], y: [0], z: [0], resetOrigin: [-1] }, [], out, ap);
+    expect([...ap.alpha]).toEqual([255, 10, 255]);
+    poseModel(model, { base, groups: [0], x: [-1], y: [0], z: [0], resetOrigin: [-1] }, [], out, ap);
+    expect([...ap.alpha]).toEqual([0, 10, 192]);
+  });
+});

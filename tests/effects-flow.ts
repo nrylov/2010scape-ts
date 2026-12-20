@@ -8,11 +8,11 @@ const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = [];
 p.on('pageerror', e => errors.push(String(e))); p.on('console', m => (m.type() === 'error') && errors.push(m.text()));
-await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug');
+await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
-await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('w09' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await p.waitForFunction(() => (window as any).__titleScene?.ready, null, { timeout: 90000 }); await p.waitForTimeout(3000);
+await p.mouse.click(512, 308); await p.keyboard.type('e' + Math.floor(Math.random() * 1e5)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+await p.mouse.click(512, 401);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(3000);
@@ -25,9 +25,9 @@ const widgetPoint = (pred: string) => p.evaluate(pred => { const v = (window as 
 const rowsOf = () => p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => `${e.option} | ${e.target} | ${e.action}`).reverse());
 
 if (phases.includes('spell')) {
-  for (const c of ['empty', 'item 556 200', 'item 558 200']) { await cmd(c); await p.waitForTimeout(300); }
-  await tele(3218, 3224);
-  await p.mouse.click(998, 298); await p.waitForTimeout(800);
+  for (const c of ['empty', 'item 1381 1', 'item 556 200', 'item 558 200']) {await cmd(c); await p.waitForTimeout(300);} await p.waitForTimeout(800); await p.mouse.click(785,186); await p.waitForTimeout(500); await p.mouse.click(707,229); await p.waitForTimeout(900); for (const c of []) { await cmd(c); await p.waitForTimeout(300); }
+  await tele(3222, 3218); await shot('pre');
+  await p.mouse.click(875, 186); await p.waitForTimeout(800);
   const ws = await widgetPoint('h.widget.id >>> 16 === 192 && h.widget.opBase.includes("Wind Strike")');
   results.ws = ws;
   if (ws) {
@@ -37,6 +37,8 @@ if (phases.includes('spell')) {
     const findNpc = () => p.evaluate(() => { const v = (window as any).__view, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(); for (const n of w.npcs.values()) { const d = v.picker.defs.npc(n.id); if (!d || !d.options.includes('Attack')) continue; const q = v.scene.actors.positionOf('n' + n.index) ?? n, s = v.scene.tileToScreen(q.x + 0.5, q.y + 0.5, 45); if (s && s.x > 20 && s.y > 20 && s.x < r.width - 20 && s.y < r.height - 20) return { x: r.left + s.x, y: r.top + s.y, index: n.index, id: n.id }; } return null; });
     await p.evaluate(() => { const w = (window as any).__session.world; (window as any).__ev = []; const op = w.onProjectile, og = w.onGraphic; w.onProjectile = (e: any) => { (window as any).__ev.push({ proj: e }); op?.(e); }; w.onGraphic = (...a: any[]) => { (window as any).__ev.push({ gfx: a }); og?.(...a); }; });
     await p.evaluate(() => { const v = (window as any).__view; for (const n of v.session.world.npcs.values()) v.picker.defs.npc(n.id); }); await p.waitForTimeout(900);
+    await p.evaluate(() => { const l = (window as any).__effects.lib, o = l.spot.bind(l); (window as any).__spots = []; l.spot = (id: number) => { (window as any).__spots.push(id); return o(id); }; });
+    if (process.env.HIDE) await p.evaluate(() => { (window as any).__effects.draw = () => {}; });
     for (let attempt = 0; attempt < 4; attempt++) {
       const npc = await findNpc(); results.npc = npc; if (!npc) break;
       await p.mouse.move(npc.x, npc.y); await p.waitForTimeout(400);
@@ -44,10 +46,10 @@ if (phases.includes('spell')) {
       await p.mouse.click(npc2.x, npc2.y);
       await p.waitForTimeout(300);
       if ((await p.evaluate(() => (window as any).__ev.length)) > 0) break;
-      if (attempt < 3) { await p.mouse.click(998, 298); await p.waitForTimeout(500); const ws2 = await widgetPoint('h.widget.id >>> 16 === 192 && h.widget.opBase.includes("Wind Strike")'); if (ws2) { await p.mouse.click(ws2.x, ws2.y, { button: 'right' }); await p.waitForTimeout(400); const c2 = await p.evaluate(() => { const v = (window as any).__view, m = v.ui.menu, r = v.ui.canvas.getBoundingClientRect(), s = r.width / 765, i = m.entries.findIndex((e: any) => e.action === 19); return i < 0 ? null : { x: r.left + (m.x + 20) * s, y: r.top + (m.baseline(i) - 5) * s }; }); if (c2) { await p.mouse.click(c2.x, c2.y); await p.waitForTimeout(400); } } }
+      if (attempt < 3) { await p.mouse.click(875, 186); await p.waitForTimeout(500); const ws2 = await widgetPoint('h.widget.id >>> 16 === 192 && h.widget.opBase.includes("Wind Strike")'); if (ws2) { await p.mouse.click(ws2.x, ws2.y, { button: 'right' }); await p.waitForTimeout(400); const c2 = await p.evaluate(() => { const v = (window as any).__view, m = v.ui.menu, r = v.ui.canvas.getBoundingClientRect(), s = r.width / 765, i = m.entries.findIndex((e: any) => e.action === 19); return i < 0 ? null : { x: r.left + (m.x + 20) * s, y: r.top + (m.baseline(i) - 5) * s }; }); if (c2) { await p.mouse.click(c2.x, c2.y); await p.waitForTimeout(400); } } }
     }
-    for (let i = 0; i < 28; i++) { await p.waitForTimeout(90); const s = await fx(); if (i % 2 === 0) await shot(`spell-${String(i).padStart(2, '0')}`); (results.series ??= [] as any[]); (results.series as any[]).push(s && [s.projectiles, s.actorGraphics, s.drawn]); (results.dbg ??= [] as any[]); (results.dbg as any[]).push(await p.evaluate(() => { const d = (window as any).__effects.debug(); return { placed: d.placed.length, shots: d.shots, graphics: d.graphics }; })); }
-    results.events = await p.evaluate(() => (window as any).__ev);
+    for (let i = 0; i < 40; i++) { await p.waitForTimeout(30); const s = await fx(); await p.screenshot({ path: `local/w09/${process.env.HIDE ? 'hid' : 'spell'}-${String(i).padStart(2, '0')}.png`, clip: { x: 330, y: 60, width: 200, height: 170 } }); (results.series ??= [] as any[]); (results.series as any[]).push(s && [s.projectiles, s.actorGraphics, s.drawn]); (results.tg ??= [] as any[]); (results.tg as any[]).push(await p.evaluate(() => { const e = (window as any).__effects; return JSON.stringify({ piles: [...e.piles.keys()], locsDrawn: e.locs.draws.length, placed: e.placed.length, t: e.tileGraphics.map((g: any) => [g.id, g.x, g.y, g.height, !!g.model, !!g.inst]), a: [...e.actorGraphics.values()].map((g: any) => [g.key, g.id, g.height, !!g.inst, g.failed]), s: e.shots.map((x: any) => [x.id, !!x.inst, x.failed]) }); }));(results.anim ??= [] as any[]); (results.anim as any[]).push(await p.evaluate(() => (window as any).__session.world.playerAnimation));(results.dbg ??= [] as any[]); (results.dbg as any[]).push(await p.evaluate(() => { const d = (window as any).__effects.debug(); return { placed: d.placed.length, shots: d.shots, graphics: d.graphics }; })); }
+    results.spots = await p.evaluate(() => (window as any).__spots); results.events = await p.evaluate(() => (window as any).__ev);
   }
 }
 if (phases.includes('ground')) {

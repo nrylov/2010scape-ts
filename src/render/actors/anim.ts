@@ -8,7 +8,7 @@ import type { SceneCache } from '../../scene/region.ts';
 import { SceneReader } from '../../scene/binary.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 
-const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3;
+const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3, ALPHA = 5;
 
 /** leftHand / rightHand: client wt.w (op 6) / wt.t (op 7): -1 none, 65535 hide the shield / weapon, else the item id worn instead while the sequence plays */
 export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number;
@@ -172,7 +172,20 @@ export function seqFrameAt(s: Seq, elapsedMs: number, looping: boolean): { frame
 }
 
 /** Poses a skinned model: returns new vertex arrays (RS units) after applying one frame (transform0, rev-623 integer rotation). */
-export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][], out: { x: Int32Array; y: Int32Array; z: Int32Array }) {
+/** Face groups of a model (face skin value -> face indices), the label sets transform type 5 (face transparency) works on. */
+export function faceLabelsOf(model: DecodedModel): number[][] {
+  const out: number[][] = [], skins = model.faceSkins; if (!skins) return out;
+  for (let f = 0; f < skins.length; f++) { const s = skins[f] & 255; if (s === 255) continue; (out[s] ??= []).push(f); }
+  return out;
+}
+/** True when a frame carries a face-transparency group (client daa.a type 5). */
+export function frameHasAlpha(frame: Frame): boolean { for (const g of frame.groups) if (frame.base.types[g] === ALPHA) return true; return false; }
+
+/** Face transparency state posed alongside the vertices: `alpha` (0 opaque .. 255 clear, the model's own byte) is reset to `base` then animated. */
+export interface AlphaPose { base: ArrayLike<number>; faceLabels: number[][]; alpha: Uint8Array }
+
+export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][], out: { x: Int32Array; y: Int32Array; z: Int32Array }, ap?: AlphaPose) {
+  if (ap) for (let f = 0; f < ap.alpha.length; f++) ap.alpha[f] = ap.base[f] & 255;
   out.x.set(model.x); out.y.set(model.y); out.z.set(model.z);
   let ox = 0, oy = 0, oz = 0;
   const { x: X, y: Y, z: Z } = out;
@@ -193,6 +206,9 @@ export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][
         if (ay) { const s = S(ay), c = C(ay); const t = (s * z + c * x) / 65536; z = (c * z - s * x) / 65536; x = t; }
         X[v] = Math.trunc(x + ox); Y[v] = Math.trunc(y + oy); Z[v] = Math.trunc(z + oz);
       }
+    } else if (type === ALPHA) {
+      // client daa.a: transparency byte += x * 8, clamped to 0..255, over the faces of each face label
+      if (ap) for (const l of labels) for (const f of ap.faceLabels[l] ?? []) ap.alpha[f] = Math.max(0, Math.min(255, ap.alpha[f] + tx * 8));
     } else if (type === SCALE) {
       for (const l of labels) for (const v of labelsOf[l] ?? []) {
         X[v] = Math.trunc((X[v] - ox) * tx / 128 + ox); Y[v] = Math.trunc((Y[v] - oy) * ty / 128 + oy); Z[v] = Math.trunc((Z[v] - oz) * tz / 128 + oz);

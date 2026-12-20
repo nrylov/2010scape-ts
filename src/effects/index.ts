@@ -10,7 +10,7 @@
 import type { SceneRenderer } from '../render/index.ts';
 import type { SceneCache } from '../scene/region.ts';
 import type { ClientWorld, ProjectileEvent } from '../game/world.ts';
-import { poseModel } from '../render/actors/anim.ts';
+import { poseModel, type AlphaPose } from '../render/actors/anim.ts';
 import { ModelInstance, groundMatrix, pitchMatrix } from './gpu.ts';
 import { EffectLibrary, type SpotModel } from './library.ts';
 import { CYCLE_MS, Flight, seqLoopFrame, seqOnceFrame } from './motion.ts';
@@ -19,8 +19,11 @@ import { AnimatedLocs } from './locs.ts';
 type Pose = { x: Int32Array; y: Int32Array; z: Int32Array };
 type SetModel = (x: number, y: number, z: number, yaw: number) => void;
 interface Placed { inst: ModelInstance; x: number; y: number; z: number; yaw: number }
+/** transparency pose state of a template whose sequence animates face alpha */
+function alphaPoseOf(t: { faceLabels?: number[][]; baseAlpha?: Uint8Array }): AlphaPose | undefined { return t.faceLabels && t.baseAlpha ? { base: t.baseAlpha, faceLabels: t.faceLabels, alpha: new Uint8Array(t.baseAlpha.length) } : undefined; }
+
 /** posed copy of a spot-animation model */
-interface Spot { model?: SpotModel; inst?: ModelInstance; pose?: Pose; lastFrame: number; failed: boolean }
+interface Spot { model?: SpotModel; inst?: ModelInstance; pose?: Pose; ap?: AlphaPose; lastFrame: number; failed: boolean }
 
 interface ActorGraphic extends Spot { key: string; actorId: string; id: number; height: number; rotation: number; start: number; absentSince: number }
 interface TileGraphic extends Spot { id: number; x: number; y: number; plane: number; height: number; rotation: number; start: number }
@@ -167,11 +170,11 @@ export class EffectSystem {
       if (r.done) return 'done';
       frame = r.frame;
     }
-    if (!g.inst) { g.inst = new ModelInstance(this.scene.gl, m.tpl); g.pose = { x: new Int32Array(m.tpl.base.x.length), y: new Int32Array(m.tpl.base.y.length), z: new Int32Array(m.tpl.base.z.length) }; g.lastFrame = -1; }
+    if (!g.inst) { g.inst = new ModelInstance(this.scene.gl, m.tpl); g.pose = { x: new Int32Array(m.tpl.base.x.length), y: new Int32Array(m.tpl.base.y.length), z: new Int32Array(m.tpl.base.z.length) }; g.lastFrame = -1; g.ap = alphaPoseOf(m.tpl); }
     if (frame !== g.lastFrame) {
       g.lastFrame = frame;
       const fr = seq ? this.lib.anims.frame(seq.frameIds[frame]) : undefined;
-      if (fr && m.tpl.labels.length) { poseModel(m.tpl.base, fr, m.tpl.labels, g.pose!); g.inst.upload(g.pose!); } else g.inst.upload();
+      if (fr && (m.tpl.labels.length || g.ap)) { poseModel(m.tpl.base, fr, m.tpl.labels, g.pose!, g.ap); g.inst.upload(g.pose!, undefined, undefined, g.ap?.alpha); } else g.inst.upload(undefined, undefined, undefined, g.ap?.alpha);
     }
     return 'live';
   }
@@ -179,12 +182,12 @@ export class EffectSystem {
     const m = s.model!; if (!m.tpl) return;
     const seq = m.def.seq >= 0 ? this.lib.anims.seqIfLoaded(m.def.seq) : undefined;
     if (m.def.seq >= 0 && !seq) return;
-    if (!s.inst) { s.inst = new ModelInstance(this.scene.gl, m.tpl); s.pose = { x: new Int32Array(m.tpl.base.x.length), y: new Int32Array(m.tpl.base.y.length), z: new Int32Array(m.tpl.base.z.length) }; }
+    if (!s.inst) { s.inst = new ModelInstance(this.scene.gl, m.tpl); s.pose = { x: new Int32Array(m.tpl.base.x.length), y: new Int32Array(m.tpl.base.y.length), z: new Int32Array(m.tpl.base.z.length) }; s.ap = alphaPoseOf(m.tpl); }
     const frame = seq ? seqLoopFrame(seq, now - s.flight.visibleFrom * CYCLE_MS) : 0;
     const fr = seq ? this.lib.anims.frame(seq.frameIds[frame]) : undefined;
     let pose: Pose | undefined;
-    if (fr && m.tpl.labels.length) { poseModel(m.tpl.base, fr, m.tpl.labels, s.pose!); pose = s.pose; }
-    s.inst.upload(pose, pitchMatrix(s.flight.pitch));
+    if (fr && (m.tpl.labels.length || s.ap)) { poseModel(m.tpl.base, fr, m.tpl.labels, s.pose!, s.ap); pose = s.pose; }
+    s.inst.upload(pose, pitchMatrix(s.flight.pitch), undefined, s.ap?.alpha);
   }
 
   // ---- ground items ----------------------------------------------------------------------------------------------
