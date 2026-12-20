@@ -26,6 +26,8 @@ export class HostCommands {
     localName = "";
     /** Live source for the name (the world handshake delivers it after the host is built); wins over localName when non-empty. */
     localNameProvider?: () => string;
+    /** Own combat level (appearance block) for 3326; the host supplies it, 3 is the new-player default. */
+    localCombatProvider?: () => number;
     /** chat_sendpublic (5008): typed chat text or "::command", sent by the host as the original client does. */
     onSendChat?: (text: string) => void;
     onChatType?: (type: number) => void;
@@ -150,7 +152,7 @@ export class HostCommands {
             // ---- queries whose backing client state is not modelled yet (defaults noted) ----
             case 3317: I(systemUpdate.cycles); return true;             // system-update countdown (SystemUpdate 5, src/lobby/systemUpdate.ts)
             case 3323: I(0); return true;
-            case 3326: I(3); return true;                               // local combat level
+            case 3326: I(this.localCombatProvider?.() ?? 3); return true;                               // local combat level
             case 3327: I(0); return true;                               // local player is female
             case 3329: I(0); return true;
             case 3335: I(0); return true;                               // language (0 = English)

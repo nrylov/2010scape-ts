@@ -264,7 +264,7 @@ export class NativeInterfaces {
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
-        for (const command of [1407,1414,1415,1428,1429,1418,1420,1421]) {
+        for (const command of [1407,1414,1415,1422,1428,1429,1418,1420,1421]) {
           if (!widget.listeners.get(command)) continue;
           const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
           const triggers = widget.listenerTriggers.get(command);
@@ -352,6 +352,8 @@ export class NativeInterfaces {
         case ServerOp.VarcStrLarge: { const id = r.u16(); this.varcStrings.set(id,r.text()); counter(r.addLe16()); this.mark(1429,id); break; }
         case ServerOp.UpdateInvFull: case ServerOp.UpdateInvPartial: { this.mark(1414,r.u16()); r.take(r.remaining); break; }
         case ServerOp.Skill: { this.mark(1415,r.u8()); r.take(r.remaining); break; }
+        // run energy and weight are the client's "misc" stat changes: widgets with an onMiscTransmit (1422) hook re-run (settings run-energy %, orbs)
+        case ServerOp.RunEnergy: case ServerOp.Weight: { this.mark(1422,0); r.take(r.remaining); break; }
         default: await applyExtraUiPacket({ state: this.state, closeGroup: group => this.closeGroup(group), counter, eventParams: this.eventParams }, opcode, body); r.take(r.remaining); break;
       }
       if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);
