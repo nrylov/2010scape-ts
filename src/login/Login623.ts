@@ -42,6 +42,8 @@ export class Login623 {
     private readonly onKeyDown = (e: KeyboardEvent) => this.keyDown(e);
     private readonly onKeyPress = (e: KeyboardEvent) => this.keyPress(e);
     private timer = 0;
+    /** Stage size from a ResizeObserver: reading clientWidth/Height in the 20 ms timer would force a layout whenever styles are dirty. */
+    private size = { w: 1, h: 1 };
     private lastCycleAt = 0;
     /** Called when the player presses Log In; milestone 3 wires the real RSA/ISAAC login here. */
     onLoginRequest?: (username: string, password: string, type: "lobby" | "world") => void;
@@ -73,6 +75,8 @@ export class Login623 {
         this.ui.attachInput(this.stage);
         window.addEventListener("keydown", this.onKeyDown, true);
         window.addEventListener("keypress", this.onKeyPress, true);
+        const measure = () => { this.size = { w: Math.max(1, this.stage.clientWidth), h: Math.max(1, this.stage.clientHeight) }; };
+        measure(); new ResizeObserver(measure).observe(this.stage);
         this.timer = window.setInterval(() => this.update(), 20);
     }
 
@@ -131,7 +135,7 @@ export class Login623 {
 
     private update() {
         this.saveBackgroundMode();
-        this.ui.setLogicalSize(Math.max(1, this.stage.clientWidth), Math.max(1, this.stage.clientHeight));
+        this.ui.setLogicalSize(this.size.w, this.size.h);
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;
         let cycles = Math.min(5, Math.floor((now - this.lastCycleAt) / 20));
