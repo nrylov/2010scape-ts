@@ -90,19 +90,38 @@ function decodeEnvironment(r: SceneReader): RegionEnvironment | undefined {
   return found ? env : undefined;
 }
 
-/** Native revision-623 procedural base height at an absolute tile corner. */
-function noiseHash(x: number, y: number) { let n = x + y * 57; n = (n << 13) ^ n; return (Math.imul(n, Math.imul(Math.imul(n, n), 15731) + 789221) + 1376312589) & 0x7fffffff; }
-const noise = (x: number, y: number) => (noiseHash(x, y) >>> 19) & 255;
-const smooth = (x: number, y: number) => ((noise(x - 1, y - 1) + noise(x + 1, y - 1) + noise(x - 1, y + 1) + noise(x + 1, y + 1)) >> 4) + ((noise(x - 1, y) + noise(x + 1, y) + noise(x, y - 1) + noise(x, y + 1)) >> 2) + (noise(x, y) >> 2);
-const interp = (a: number, b: number, f: number, s: number) => (a * (s - f) + b * f) / s;
-function interpolated(x: number, y: number, s: number) {
-  const gx = Math.floor(x / s), gy = Math.floor(y / s), fx = x & (s - 1), fy = y & (s - 1);
-  return interp(interp(smooth(gx, gy), smooth(gx + 1, gy), fx, s), interp(smooth(gx, gy + 1), smooth(gx + 1, gy + 1), fx, s), fy, s);
+/**
+ * Native revision-623 procedural base height at an absolute tile corner: `sj.a` (heights), `vr.a` (interpolated noise), `jt.a` (smoothing),
+ * `fba.a` (noise hash), `ha.a` (cosine interpolation through the 16384-entry `li.y` table). All integer arithmetic, exactly as the client.
+ */
+const COS = new Int32Array(16384);
+for (let i = 0; i < 16384; i++) COS[i] = Math.trunc(16384 * Math.cos(i * 3.834951969714103E-4));
+/** fba.a */
+function noise(x: number, y: number) { let n = x + y * 57; n = (n << 13) ^ n; return ((Math.imul(Math.imul(15731, Math.imul(n, n)) + 789221, n) + 1376312589) & 0x7fffffff & 0x7ff25be) >> 19; }
+/** jt.a: integer divisions truncate toward zero like Java (sums are non-negative) */
+const smooth = (x: number, y: number) => {
+  const corners = noise(x - 1, y - 1) + noise(x + 1, y - 1) + noise(x - 1, y + 1) + noise(x + 1, y + 1);
+  const sides = noise(x - 1, y) + noise(x + 1, y) + noise(x, y - 1) + noise(x, y + 1);
+  return Math.trunc(noise(x, y) / 4) + Math.trunc(sides / 8) + Math.trunc(corners / 16);
+};
+/** ha.a(frac, b, a, scale) */
+function cosInterp(frac: number, b: number, a: number, scale: number) {
+  const w = (65536 - COS[Math.trunc(8192 * frac / scale)]) >> 1;
+  return ((w * b) >> 16) + ((a * (65536 - w)) >> 16);
 }
+/** vr.a(x, scale, y) */
+function interpolated(x: number, scale: number, y: number) {
+  const gx = Math.trunc(x / scale), fx = (scale - 1) & x, gy = Math.trunc(y / scale), fy = (scale - 1) & y;
+  const lo = cosInterp(fx, smooth(gx + 1, gy), smooth(gx, gy), scale);
+  const hi = cosInterp(fx, smooth(gx + 1, gy + 1), smooth(gx, gy + 1), scale);
+  return cosInterp(fy, hi, lo, scale);
+}
+/** sj.a returns the tile-height magnitude (10..60); the stored height is -value * 8 tile-height units. */
 export function generatedHeight(x: number, y: number): number {
   const X = x + 932731, Y = y + 556238;
-  const v = interpolated(X, Y, 4) - 128 + ((interpolated(X, Y, 2) - 128) >> 1) + ((interpolated(X, Y, 1) - 128) >> 2);
-  return -Math.max(10, Math.min(60, Math.floor(v * 0.3 + 35))) * 8;
+  let v = interpolated(X + 45365, 4, Y + 91923) - 128 + ((interpolated(X + 10294, 2, Y + 37821) - 128) >> 1) + ((interpolated(X, 1, Y) - 128) >> 2);
+  v = 35 + Math.trunc(0.3 * v);
+  return -Math.max(10, Math.min(60, v)) * 8;
 }
 
 // ---- floors -------------------------------------------------------------------------------------------------
