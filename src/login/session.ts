@@ -29,6 +29,8 @@ export const enum ResponseCode {
     Pending = -2,
     /** A login request is in flight: the title scripts show "Logging in..." on the Log In button. */
     InProgress = -3,
+    /** Transport failure of the login pump (`aca.a(-5)`): could not connect / no reply. */
+    CouldNotConnect = -5,
     Success = 2,
     InvalidCredentials = 3,
     Disabled = 4,
@@ -41,6 +43,10 @@ export const enum ResponseCode {
     CouldNotComplete = 13,
     Updating = 14,
     AttemptsExceeded = 16,
+    /** "Wait n minutes": `retrySeconds` carries the countdown start (client `aj.j = 60 * (3 + n)`). */
+    RetryAfter = 21,
+    /** Account locked / disabled with a detail byte in `extraResponse` (`tb.G`). */
+    AccountDetail = 29,
 }
 
 /** Fields of the lobby login details block (client wa.a, lobby branch) the lobby scripts query (6901-6912). */
@@ -54,6 +60,8 @@ export interface LobbyDetails {
     lastLoginAddress: number;
     displayName: string;
     worldId: number;
+    /** Host of the world the lobby suggests (`raa.a.m`). */
+    worldHost?: string;
     /** 6906-6912 (u8/u16 fields the lobby scripts read; zero on this server). */
     extra: Record<number, number>;
 }
@@ -62,10 +70,8 @@ export const DEFAULT_LOBBY: LobbyDetails = {
     rights: 0, memberDays: 0, recoveryQuestionDays: 0, unreadMessages: 0, lastLoginDays: 0, lastLoginAddress: 0x7f000001, displayName: "", worldId: 1, extra: {},
 };
 
-/** One world of the lobby's world list (6506). */
-export interface WorldEntry {
-    id: number; host: string; activity: string; members: boolean; country: number; players: number;
-}
+import { WorldListState } from "../lobby/worldList";
+export type { WorldEntry } from "../lobby/worldList";
 
 export type LoginHostEvent =
     | { kind: "login"; username: string; password: string; type: "lobby" | "world" }
@@ -83,21 +89,22 @@ const PREF_DEFAULTS: Record<number, number> = {
     6116: 0,   // D: anti-aliasing
     6117: 1,   // p: toggle
     6118: 127, // G: sound effects volume
-    6119: 0,   // J: music volume (no audio engine behind the login yet)
+    6119: 127, // J: music volume (fp.java default 127)
     6120: 127, // l: area sound volume
     6121: 1, 6123: 1, 6124: 0, 6125: 0, 6126: 1, 6127: 1, 6128: 1, 6129: 0, 6130: 1, 6131: 2, 6132: 2, 6133: 0, 6134: 1,
     6135: 2, 6136: 1, 6137: 1, 6138: 1, 6139: 2, 6140: 0, 6141: 2,
     6142: 127, // bb: voice volume
-    6143: 255, // N: login-screen music volume
+    6143: 127, // N: login-screen music volume (fp.java default 127)
     6144: 0,   // sw.H: the previous run did not exit cleanly (shows the graphics-problem dialog)
     6145: 0,
+    6505: 0,   // ig.c.T: world list sort/filter preference
 };
 
 /** Setter command -> the getter command that reads the same preference. */
 const SETTER_TO_GETTER: Record<number, number> = {
     6001: 6101, 6017: 6117, 6018: 6118, 6019: 6119, 6020: 6120, 6021: 6121, 6023: 6123, 6024: 6124, 6025: 6125, 6027: 6127,
     6028: 6128, 6029: 6129, 6030: 6130, 6031: 6131, 6032: 6132, 6033: 6135, 6034: 6136, 6035: 6103, 6036: 6139, 6037: 6142,
-    6038: 6143, 6039: 6145,
+    6038: 6143, 6039: 6145, 6504: 6505,
 };
 
 export class LoginSession {
@@ -113,7 +120,14 @@ export class LoginSession {
     /** `wo.i` / `nn.p`: a login or world-switch is in flight (blocks a second attempt). */
     busy = false;
     lobby: LobbyDetails = { ...DEFAULT_LOBBY };
-    worlds: WorldEntry[] = [];
+    /** The lobby's world list (`ac.g`); filled by packet 76 on the lobby connection. */
+    worlds = new WorldListState();
+    /** World chosen through 6503 (`ce.q`); null = the lobby's suggestion. */
+    selectedWorld: { id: number; host: string } | null = null;
+    /** 6500 asks the lobby connection for a fresh list; set by the host while a lobby connection is open. */
+    requestWorldList?: () => void;
+    /** Iterator position of 6501/6502 (`ae.O`). */
+    worldCursor = 0;
     /** `tb.G`: extra data of the "account locked / disabled" responses. */
     extraResponse = 0;
     /** `aj.j`: seconds until the next attempt is allowed after code 21. */
@@ -146,7 +160,9 @@ export class LoginSession {
     hasPref(getter: number) { return this.prefs.has(getter); }
 
     /** Called by the transport layer when the server answered a login attempt. */
-    receiveResponse(code: number) {
+    receiveResponse(code: number, extra = 0) {
+        if (code === ResponseCode.RetryAfter) this.retrySeconds = extra;
+        else if (code === ResponseCode.AccountDetail) this.extraResponse = extra;
         if (this.attemptType === 1) this.lobbyResponse = code; else this.worldResponse = code;
         this.busy = false;
     }

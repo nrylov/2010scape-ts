@@ -9,6 +9,7 @@ import type { ScriptStacks } from "../ui/vm";
 import type { LoginSession } from "./session";
 import { GameStateId, ResponseCode } from "./session";
 import type { CutsceneCamera } from "./cutsceneCamera";
+import type { WorldEntry } from "../lobby/worldList";
 
 export interface LoginCommandHost {
     session: LoginSession;
@@ -30,7 +31,6 @@ const CONSTANT_GETTERS: Record<number, number> = {
     6205: 0,
     6300: 0,
     6405: 0, 6406: 0,
-    6510: 0,
     6601: 0,
     7008: 4,
 };
@@ -68,7 +68,8 @@ export class LoginCommands {
             case 5612: { // enter the world from the lobby
                 pi();
                 if (s.state !== GameStateId.Lobby || s.busy) return true;
-                s.attemptType = 2; s.busy = true; s.enterResponse = ResponseCode.InProgress;
+                // The world login's progress is read back through 5613 (`dm.d`), like a title-screen world login.
+                s.attemptType = 2; s.busy = true; s.worldResponse = ResponseCode.InProgress;
                 s.setState(GameStateId.LobbyToWorld);
                 s.onEvent?.({ kind: "enterWorld" });
                 return true;
@@ -144,16 +145,28 @@ export class LoginCommands {
             case 6303: I(new Date().getUTCFullYear()); return true;
             case 6304: { const y = pi(); I(y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 1 : 0); return true; }
 
-            // ---- world list (lobby world switcher) ----
-            case 6500: I(1); return true; // list already current: nothing to request
-            case 6501: case 6502: this.pushWorld(st, undefined); return true;
-            case 6503: { pi(); ps(); I(0); return true; }
-            case 6504: pi(); return true;
-            case 6505: I(0); return true;
-            case 6506: this.pushWorld(st, this.s.worlds.find((w) => w.id === pi()), true); return true;
-            case 6507: pi(); pi(); pi(); pi(); return true;
-            case 6508: return true;
+            // ---- world list (lobby world switcher): classes `io`/`ac.g`, packet 76 ----
+            case 6500: { // 1 = nothing to wait for, 0 = a request is outstanding
+                const w = s.worlds;
+                if (s.state !== GameStateId.Lobby || s.busy || !s.requestWorldList) { I(1); return true; }
+                if (w.pending) { I(0); return true; }
+                if (w.refreshedAt > Date.now() - 1000) { I(1); return true; }
+                s.requestWorldList(); I(0); return true;
+            }
+            case 6501: s.worldCursor = 0; this.pushWorld(st, s.worlds.worlds[s.worldCursor++], false); return true;
+            case 6502: this.pushWorld(st, s.worlds.worlds[s.worldCursor++], false); return true;
+            case 6503: { // switch to a world: id, host -> success
+                const host = ps(), id = pi();
+                if (s.state !== GameStateId.Lobby || s.busy) { I(0); return true; }
+                s.selectedWorld = { id, host }; I(1); return true;
+            }
+            case 6504: s.setPrefBySetter(6504, pi()); return true;
+            case 6505: I(s.pref(6505)); return true;
+            case 6506: this.pushWorld(st, s.worlds.byId(pi()), true); return true;
+            case 6507: pi(); pi(); pi(); pi(); return true; // sort order: the list keeps its server (id) order
+            case 6508: return true; // ping refresh: no per-world ping is measured through the relay
             case 6509: pi(); return true;
+            case 6510: { const w = s.selectedWorld ? s.worlds.byId(s.selectedWorld.id) : undefined; I(w?.flags ?? 0); return true; } // `da.c`: flags of the world chosen with 6503 (0 until one is)
         }
         if (opcode in CONSTANT_GETTERS) { I(CONSTANT_GETTERS[opcode]); return true; }
         // preference setters (6001-6039): one int in
@@ -173,14 +186,14 @@ export class LoginCommands {
         return false;
     }
 
-    private pushWorld(st: ScriptStacks, w: { id: number; host: string; activity: string; members: boolean; country: number; players: number } | undefined, listEntry = false) {
-        if (!listEntry) st.pushInt(w ? w.id : -1);
-        if (w) {
-            st.pushInt(w.id); st.pushString(w.activity); st.pushInt(w.country); st.pushString("United Kingdom");
-            st.pushInt(w.members ? 1 : 0); st.pushInt(w.players); st.pushString(w.host);
-            return;
-        }
-        st.pushInt(0); st.pushString(""); st.pushInt(0); st.pushString(""); st.pushInt(0); st.pushInt(0); st.pushString("");
+    /** Fields of 6501/6502 (leading id, -1 past the end) and 6506 (no leading id): `io` o, c, n, country a/e, i, m, t. */
+    private pushWorld(st: ScriptStacks, w: WorldEntry | undefined, byId: boolean) {
+        if (!byId) st.pushInt(w ? w.id : -1);
+        if (byId) st.pushInt(w ? w.flags : -1);
+        else st.pushInt(w ? w.flags : 0);
+        if (!w) { st.pushString(""); st.pushInt(0); st.pushString(""); st.pushInt(0); st.pushInt(0); st.pushString(""); return; }
+        const country = this.s.worlds.country(w.country);
+        st.pushString(w.activity); st.pushInt(country.flag); st.pushString(country.name); st.pushInt(w.players); st.pushInt(w.ping); st.pushString(w.host);
     }
 
     private formatAddress(a: number): string {

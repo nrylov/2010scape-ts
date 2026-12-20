@@ -100,7 +100,7 @@ export class Rs623Ui {
         getItemIconRenderer: () => ItemIconRenderer | undefined = () => undefined,
         transport: Rs623Transport = () => {},
         private readonly providers: Rs623GameProviders = {},
-        options: { gamePackets?: boolean; directLogin?: boolean } = {},
+        options: { gamePackets?: boolean; directLogin?: boolean; worldId?: () => number } = {},
     ) {
         this.out = new Rs623Outgoing((op, body) => { this.onOutgoing?.(op, body); transport(op, body); });
         this.canvas.width = FIXED_WIDTH; this.canvas.height = FIXED_HEIGHT;
@@ -119,7 +119,7 @@ export class Rs623Ui {
             position: () => ({ x: 3222, y: 3218, plane: 0 }),
             members: () => false,
             rights: () => 0,
-            worldId: () => 1,
+            worldId: () => options.worldId?.() ?? 1,
             runEnergy: () => 100,
             weight: () => 0,
             displayMode: () => self.displayMode,

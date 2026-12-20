@@ -12,7 +12,7 @@ import { rs623Bus } from "../ui/bus";
 import { Reader } from "../ui/binary";
 import { CutsceneCamera } from "./cutsceneCamera";
 import { LoginCommands } from "./loginCommands";
-import { GameStateId, LoginSession, ResponseCode, type LoginHostEvent } from "./session";
+import { GameStateId, LoginSession, ResponseCode, type LobbyDetails, type LoginHostEvent } from "./session";
 import { VK_TO_RS } from "./keyTable";
 
 /** Pseudo-opcode of the lobby details packet server623 sends on the rs623 channel right after a login. */
@@ -44,9 +44,14 @@ export class Login623 {
     private lastCycleAt = 0;
     /** Called when the player presses Log In; milestone 3 wires the real RSA/ISAAC login here. */
     onLoginRequest?: (username: string, password: string, type: "lobby" | "world") => void;
+    /** "Click here to play" (5612) in the lobby: the host opens the world login with the lobby's credentials. */
+    onEnterWorld?: () => void;
+    /** 5616: leave the lobby back to the login screen (client `ffa.a(false)`). */
+    onLeaveLobby?: () => void;
 
-    constructor(cache: ScriptCache, private readonly stage: HTMLElement) {
-        this.ui = new Rs623Ui(cache, () => undefined, undefined, {}, { gamePackets: false, directLogin: true });
+    /** `directLogin`: the title logs straight into a world (5600) instead of through the lobby (5615); tests and ?directlogin=1. */
+    constructor(cache: ScriptCache, private readonly stage: HTMLElement, readonly directLogin = false) {
+        this.ui = new Rs623Ui(cache, () => undefined, undefined, {}, { gamePackets: false, directLogin, worldId: () => this.session.selectedWorld?.id ?? this.session.lobby.worldId });
         this.commands = new LoginCommands({
             session: this.session,
             camera: this.camera,
@@ -77,8 +82,30 @@ export class Login623 {
     private onSessionEvent(e: LoginHostEvent) {
         switch (e.kind) {
             case "login": this.onLoginRequest?.(e.username, e.password, e.type); break;
-            case "enterWorld": case "toLoginScreen": break;
+            case "enterWorld": this.onEnterWorld?.(); break;
+            case "toLoginScreen": this.onLeaveLobby?.(); break;
         }
+    }
+
+    /** Lobby login accepted (client state 7): publish the lobby details and switch the top interface to the lobby screen (906). */
+    async showLobby(details: LobbyDetails) {
+        this.session.lobby = details;
+        this.session.receiveResponse(ResponseCode.Success);
+        this.session.setState(GameStateId.Lobby);
+        this.camera.reset();
+        await this.ui.runtime.openTopInline(LOBBY_INTERFACE);
+    }
+
+    /** Back to the title screen (client state 3) after a logout, a refused login or a lost session. */
+    async showLogin(error?: { code: number; extra?: number }) {
+        const s = this.session;
+        s.busy = false; s.lobbyResponse = s.worldResponse = s.enterResponse = ResponseCode.Pending;
+        s.selectedWorld = null; s.requestWorldList = undefined;
+        if (error) { s.attemptType = this.directLogin ? 2 : 1; s.receiveResponse(error.code, error.extra ?? 0); }
+        s.setState(GameStateId.Login);
+        this.camera.reset();
+        this.setVisible(true);
+        await this.ui.runtime.openTopInline(LOGIN_INTERFACE);
     }
 
     private update() {

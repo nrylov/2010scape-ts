@@ -17,7 +17,7 @@ export interface ClientTransport {
 export interface Credentials { username: string; password: string; }
 export interface ServerKey { modulus: string; exponent?: string; }
 
-export type SessionStatus = 'connecting' | 'login' | 'playing' | 'closed' | 'error';
+export type SessionStatus = 'connecting' | 'login' | 'playing' | 'reconnecting' | 'closed' | 'error';
 export interface BrowserSessionOptions {
   /** Same-origin binary WebSocket relay URL; destination selection is server-side allowlisted. */
   url: string;
@@ -47,6 +47,12 @@ export class Session {
   error: string | null = null;
   /** Login response byte when the server rejected the login (3 invalid credentials, 5 already online, ...). */
   responseCode = 0;
+  /** Extra byte of response 21 (wait minutes) / 29 (account detail), client wa.a states 8 and 14. */
+  responseExtra = 0;
+  /** Set when the server ended the session on purpose: Logout 19 -> login screen, LogoutToLobby 45 -> lobby. */
+  logoutTarget?: 'login' | 'lobby';
+  /** A type-18 reconnect handshake is in flight on this session (client state 13). */
+  private resuming = false;
   private buffer = new Uint8Array(0);
   private stage: 'handshake' | 'response' | 'game' = 'handshake';
   private seeds: number[];
@@ -66,7 +72,7 @@ export class Session {
   private resolveLoginReady!: () => void;
   private rejectLoginReady!: (e: Error) => void;
 
-  constructor(private readonly transport: ClientTransport, credentials: Credentials, private readonly key: ServerKey, readonly displayMode = 1,
+  constructor(private transport: ClientTransport, credentials: Credentials, private readonly key: ServerKey, readonly displayMode = 1,
     private readonly reconnect?: Session, loginTimeoutMs = 15_000) {
     this.world = reconnect?.world ?? new ClientWorld();
     this.credentials = { username: credentials.username, password: credentials.password };
@@ -112,7 +118,7 @@ export class Session {
     if (this.stage === 'response') {
       if (this.buffer.length < 1) return;
       const code = this.buffer[0];
-      if (code === 15 && this.reconnect) {
+      if (code === 15 && (this.reconnect || this.resuming)) {
         if (this.buffer.length < 3) return;
         const length = (this.buffer[1] << 8) | this.buffer[2];
         if (this.buffer.length < 3 + length) return;
@@ -121,12 +127,19 @@ export class Session {
         if (this.world.initialisePlayers(gpi) !== length) throw new Error('Incorrect reconnect GPI length');
         this.beginGame();
       } else {
+        if (code === 21 || code === 29) {
+          if (this.buffer.length < 2) return;
+          this.responseExtra = this.buffer[1];
+          this.responseCode = code;
+          this.take(2);
+          throw new Error(code === 21 ? 'Too many login attempts; wait before trying again.' : 'This account is locked.');
+        }
         if (code !== 2) {
           this.responseCode = code;
           const messages: Record<number, string> = { 3: 'Invalid username or password.', 4: 'This account has been disabled.', 5: 'Your account is already logged in. Please try again shortly.', 6: 'This world requires a different client revision.', 7: 'This world is full. Please try again shortly.', 8: 'The login server is unavailable.', 9: 'Too many connections. Please try again shortly.', 10: 'Your login session expired. Please try again.', 13: 'The server could not complete your login.', 14: 'This world is being updated.', 16: 'Too many login attempts. Please try again shortly.' };
           throw new Error(messages[code] ?? `Login rejected (response ${code})`);
         }
-        if (this.reconnect) throw new Error('Reconnect received a normal login response');
+        if (this.reconnect || this.resuming) throw new Error('Reconnect received a normal login response');
         if (this.buffer.length < 2) return;
         const length = this.buffer[1];
         if (this.buffer.length < 2 + length) return;
@@ -152,7 +165,9 @@ export class Session {
     this.inCipher = new Isaac(this.seeds.map(s => (s + 50) | 0));
     this.stage = 'game';
     this.status = 'playing';
+    this.resuming = false;
     this.resolveLoginReady();
+    this.resolveResumed?.();
     this.keepalive = setInterval(() => this.send(ClientOp.KeepAlive), 5000);
     this.notify();
   }
@@ -178,7 +193,7 @@ export class Session {
       this.size = -1;
       this.world.apply(op, body);
       for (const fn of this.packetListeners) fn(op, body);
-      if (op === ServerOp.Logout || op === ServerOp.LogoutToLobby) { this.close(); return; }
+      if (op === ServerOp.Logout || op === ServerOp.LogoutToLobby) { this.logoutTarget = op === ServerOp.Logout ? 'login' : 'lobby'; this.close(); return; }
       if (this.world.index && this.world.x && this.status === 'playing') this.resolveReady();
       this.notify();
     }
@@ -199,7 +214,7 @@ export class Session {
     for (let i = 0; i < 34; i++) body.i32(0);
     body.u16(encrypted.length).raw(encrypted);
     const payload = body.finish();
-    return new Writer().u8(this.reconnect ? 18 : 16).u16(payload.length).raw(payload).finish();
+    return new Writer().u8(this.reconnect || this.resuming ? 18 : 16).u16(payload.length).raw(payload).finish();
   }
 
   /** Send a framed client packet; body length must match the opcode's size type. */
@@ -344,6 +359,54 @@ export class Session {
   /** Inventory item option (149:0), using the interface option index (see World.INVENTORY_OPTIONS). */
   itemOption(option: number, slot: number, id: number) { this.button(149, 0, option, slot, id); }
 
+  private resolveResumed?: () => void;
+
+  /** The socket dropped while playing: stop sending and wait for reconnectWith() (client state 13, tda.H). The world state is kept. */
+  suspend() {
+    if (this.status !== 'playing') return;
+    clearInterval(this.keepalive);
+    this.status = 'reconnecting';
+    this.notify();
+  }
+
+  /**
+   * Reconnect (reconnectWith) on a fresh transport with login type 18 (client wa.a state 13): new handshake, fresh ISAAC seeds, no
+   * cipher continuation. Response 15 re-initialises the local player list in place, so every subscriber (view, UI,
+   * plugins) keeps its session object. Rejects with `responseCode` set when the server refuses.
+   */
+  reconnectWith(transport: ClientTransport, credentials: Credentials, loginTimeoutMs = 15_000): Promise<void> {
+    if (this.status !== 'reconnecting' && this.status !== 'playing') return Promise.reject(new Error('Session is not resumable'));
+    clearInterval(this.keepalive);
+    clearTimeout(this.loginTimeout);
+    this.transport = transport;
+    this.credentials = { username: credentials.username, password: credentials.password };
+    this.seeds = Array.from(crypto.getRandomValues(new Int32Array(4)));
+    this.buffer = new Uint8Array(0);
+    this.opcode = -1; this.size = -1; this.inCipher = null;
+    this.stage = 'handshake'; this.resuming = true; this.responseCode = 0; this.error = null;
+    this.status = 'reconnecting';
+    const done = new Promise<void>((res, rej) => {
+      this.resolveResumed = () => { this.resolveResumed = undefined; this.rejectResumed = undefined; res(); };
+      this.rejectResumed = (e) => { this.resolveResumed = undefined; this.rejectResumed = undefined; rej(e); };
+    });
+    done.catch(() => {});
+    this.loginTimeout = setTimeout(() => this.failResume('Timed out waiting for reconnect response'), loginTimeoutMs);
+    try { transport.send(Uint8Array.of(14, Number((base37(credentials.username) >> 16n) & 31n))); }
+    catch (e) { this.failResume(`Could not start reconnect handshake: ${(e as Error).message}`); }
+    return done;
+  }
+  private rejectResumed?: (e: Error) => void;
+
+  /** A failed resume leaves the session suspended (still resumable) rather than closing the world state. */
+  private failResume(reason: string) {
+    clearTimeout(this.loginTimeout);
+    this.error = reason;
+    this.resuming = false; this.credentials = null;
+    this.status = 'reconnecting';
+    try { this.transport.close(); } catch { /* already closed */ }
+    this.rejectResumed?.(new Error(reason));
+  }
+
   close() {
     clearInterval(this.keepalive);
     clearTimeout(this.loginTimeout);
@@ -369,6 +432,7 @@ export class Session {
   }
 
   fail(reason: string) {
+    if (this.resuming) { this.failResume(reason); return; }
     this.error = reason;
     this.status = 'error';
     clearInterval(this.keepalive);

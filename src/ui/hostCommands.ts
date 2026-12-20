@@ -11,6 +11,7 @@ import type { ScriptStacks } from "./vm";
 import type { NativeInterfaces } from "./runtime";
 import { ChatHistory } from "./chat";
 import { ClientCommands } from "./clientCommands";
+import { systemUpdate } from "../lobby/systemUpdate";
 
 interface ParamTypeDef { isString: boolean; defaultInt: number; defaultString: string }
 
@@ -144,7 +145,7 @@ export class HostCommands {
             // ---- chat box commands ----
             case 3100: { const t = ps(); this.chat.add(0, t); this.runtime().markChat(); this.onGameMessage?.(t); return true; } // add game message
             // ---- queries whose backing client state is not modelled yet (defaults noted) ----
-            case 3317: I(0); return true;                               // system-update countdown
+            case 3317: I(systemUpdate.cycles); return true;             // system-update countdown (SystemUpdate 5, src/lobby/systemUpdate.ts)
             case 3323: I(0); return true;
             case 3326: I(3); return true;                               // local combat level
             case 3327: I(0); return true;                               // local player is female
