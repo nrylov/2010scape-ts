@@ -23,6 +23,7 @@ export class LoginScene {
     this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys: allKeys });
     // Camera units: 512 per tile and heights up-negative (client units); renderer: 128 per tile, y up.
     camera.groundHeight = (x, z) => -this.renderer.heightAt(x / 512, z / 512) * 4;
+    this.renderer.roofRemoval = false; // no local player at the title screen: the original's per-frame roof removal (mn.a) has nothing to follow, all roofs stay
     this.renderer.onFrame = () => this.applyCamera();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(stage);
