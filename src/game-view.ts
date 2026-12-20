@@ -29,6 +29,7 @@ import { getAudio } from './audio/index.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows } from './effects/hintarrow.ts';
 import { SocialClient } from './social/client.ts';
+import { ChatGate } from './console/chatGate.ts';
 import { socialOps, socialHost, socialExtension } from './social/commands.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
@@ -43,14 +44,22 @@ export class GameView {
   private typing = false;
   /** W13: a chatbox text-entry prompt (varc 5 != 0: add friend, private message, amounts) is typing too; plugins must not claim its letters (WASD camera dropped a, d, e, q, w). */
   private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0; }
+  /** Chat line gating while a key-claiming plugin runs (src/console/chatGate.ts). */
+  private chatGate!: ChatGate;
+  private gateSync() { this.chatGate.sync(); this.ui.input.textBlocked = this.chatGate.placeholder; }
   private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting });
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (this.ui.canvas.style.display === 'none') return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       // Outside typing mode Enter only enters it (the empty Enter must not reach the chat scripts); inside, Enter submits and leaves it.
       // A chatbox text-entry prompt (varc 5 != 0: enter amount/name/text, set by CS2 108-111) owns Enter: it must reach the prompt's onKey script (W05).
-      if (!this.typing && ((this.ui.runtime.varcs.get(5) ?? 0) === 0)) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); return; }
-      this.typing = false; this.update(); return;
+      if (!this.typing && ((this.ui.runtime.varcs.get(5) ?? 0) === 0)) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); this.gateSync(); return; }
+      this.typing = false; this.update(); this.gateSync(); return;
+    }
+    if (e.code === 'Escape') {
+      // Escape leaves typing mode; with the gate active the unsent text is discarded (the placeholder returns).
+      if (this.typing && this.plugins.hasKeyHooks()) { const rt = this.ui.runtime; rt.varcStrings.set(1, ''); void rt.script({ script: 1558, ints: [0] }); }
+      this.typing = false; this.gateSync(); return;
     }
     if (e.code === 'Escape') { this.typing = false; return; }
     if (e.code.startsWith('Arrow') && !this.typing) { this.arrows.add(e.code); }
@@ -97,6 +106,7 @@ export class GameView {
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;
     this.initSettings();
+    this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
     this.social = new SocialClient({
@@ -337,6 +347,7 @@ export class GameView {
     scene.setCamera({ fov: 2 * Math.atan(pose.tanHalfFov) });
     scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
+    this.gateSync();
   // ---- W14: display modes, settings persistence, graphics presets ----
   private screenPref(): DisplayMode { return this.ui.commands.client.preference(6101) === 2 ? 2 : 1; }
   /** Restores the persisted preferences into the client-command store and wires the options interfaces to real settings. */

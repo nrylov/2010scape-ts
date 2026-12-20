@@ -224,6 +224,8 @@ export class PluginManager {
     this.clampCamera();
     return claimed;
   }
+  /** True while an enabled plugin listens to keys (it may claim letters), so chat typing is gated behind Enter (src/console/chatGate.ts). */
+  hasKeyHooks() { return this.entries.some(e => e.running && !!e.plugin.onKeyDown); }
   hasRenderHooks() { return this.entries.some(e => e.running && e.plugin.onRender); }
   render(g: OverlayGraphics, dtMs: number) {
     for (const e of this.active()) if (e.plugin.onRender) { g.ctx.save(); this.safe(e, 'onRender', () => e.plugin.onRender!(g, dtMs)); g.ctx.restore(); }

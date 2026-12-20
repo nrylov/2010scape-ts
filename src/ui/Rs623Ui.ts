@@ -305,6 +305,8 @@ export class Rs623Ui {
             this.onViewportChange?.(rect);
         }
     }
+    /** Requests a repaint (host-driven widget changes). */
+    repaint() { this.dirty = true; }
     get viewportRect() { return this.viewport; }
     get isActive() { return this.runtime.state.top >= 0; }
 

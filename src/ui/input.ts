@@ -58,6 +58,8 @@ export class Rs623Input {
     private pressQueue: { x: number; y: number }[] = [];
     private wheel = 0;
     private keyQueue: { code: number; char: number; mods: number }[] = [];
+    /** Set by the host while typed characters must not reach the widgets' key hooks (chat gated behind Enter; key codes still pass). */
+    textBlocked = false;
     private readonly held = new Set<number>();
     private readonly bindingNext = new WeakMap<WidgetInstance, number[]>();
     private cycle = 0;
@@ -77,7 +79,7 @@ export class Rs623Input {
         const code = JAGEX_KEYS[awtCode] ?? 0;
         if (code && !repeat) this.reportKey(code);
         if (code) { this.held.add(code); this.keyQueue.push({ code, char: 0, mods }); }
-        if (char) this.keyQueue.push({ code: -1, char, mods });
+        if (char && !this.textBlocked) this.keyQueue.push({ code: -1, char, mods });
     }
     /** Key presses are reported to the server once per cycle (client uba.a, packet 19: Jagex code + delay in 50 ms units); the server uses them for the dialogue shortcuts. */
     private readonly reports: { code: number; delay: number }[] = [];
