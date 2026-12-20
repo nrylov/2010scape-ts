@@ -18,6 +18,7 @@ import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
 import type { PlayerOption } from './menu/scene.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import type { PluginManager } from './plugins/manager.ts';
+import { PluginHost } from './plugins/host.ts';
 import type { KeyInfo } from './plugins/api.ts';
 import { OverheadText } from './overlays/overhead-text.ts';
 import { HitSplats } from './overlays/hitsplats.ts';
@@ -57,6 +58,8 @@ export class GameView {
   };
   private readonly onKeyUp = (e: KeyboardEvent) => { this.arrows.delete(e.code); if (this.plugins.keyUp(this.keyInfo(e))) { e.preventDefault(); e.stopImmediatePropagation(); } };
   readonly sceneCanvas = document.createElement('canvas');
+  /** W16: plugin events, overlay layer and input taps (src/plugins/host.ts). */
+  private pluginHost!: PluginHost;
   private readonly overhead: OverheadText;
   private readonly hitsplats: HitSplats;
   private readonly cross: ClickCross;
@@ -113,6 +116,7 @@ export class GameView {
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
+    this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer });
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
@@ -131,7 +135,7 @@ export class GameView {
     window.addEventListener('resize', this.onResize);
   }
   show() {
-    this.ui.canvas.style.display = ''; this.hud.style.display = ''; this.layout(); this.update();
+    this.ui.canvas.style.display = ''; this.hud.style.display = ''; this.layout(); this.update(); this.plugins.login();
     void this.session.ready.then(() => this.startScene()).catch(e => console.error('scene start failed', e));
   }
 
@@ -155,6 +159,7 @@ export class GameView {
     const name = p?.name ?? (index === w.index ? this.username : '');
     if (!this.social.publicChat(name, effects, rights, text, index === w.index)) return; // ignored sender: no chat line and no overhead text (ii.java fg.o)
     this.overhead.say(index === w.index ? 'self' : `p${index}`, text, effects);
+    this.pluginHost.observer.publicChat(name, text);
   }
 
   private async loadHuffman() {
@@ -264,6 +269,7 @@ export class GameView {
     world.onObject = o => stream.objectChanged(o);
     world.onZoneClear = (x, y, plane) => stream.zoneCleared(x, y, plane);
     world.onVar = (kind, id) => { void stream.varChanged(kind, id); };
+    this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
   }
@@ -291,6 +297,7 @@ export class GameView {
     this.overhead.frame(performance.now());
     this.cross.frame(performance.now());
     this.hints.frame(performance.now());
+    this.pluginHost.frame(performance.now());
   }
   /** Per-frame camera: the original follow camera (arrows, smoothing, limits, scripted packets), then plugins, then the free camera pose. */
   private cameraStep() {
@@ -381,6 +388,7 @@ export class GameView {
       this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.cross.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.hints.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+      this.pluginHost?.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
     }
     const c = this.ui.canvas.style;
     c.position = 'absolute'; c.width = `${f.logicalWidth * s}px`; c.height = `${f.logicalHeight * s}px`; c.left = `${ox}px`; c.top = `${oy}px`;
@@ -392,5 +400,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
+  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
 }

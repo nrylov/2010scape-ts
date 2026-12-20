@@ -1,46 +1,225 @@
-/** Plugin API for the 623 web client (RuneLite-shaped, modelled on Scorpia's plugin host).
- *  Hooks are optional methods on a Plugin; the manager dispatches only to enabled plugins and isolates their errors. */
+/** Plugin API for the 623 web client (RuneLite-shaped, modelled on Scorpia's plugin host). See docs/PLUGINS.md.
+ *  A plugin is a plain object with metadata and optional hook methods; the manager dispatches only to enabled plugins,
+ *  isolates their errors and hands each one a private PluginContext in `start`. Everything a plugin can see is a read-only
+ *  snapshot or view; the only things it can change are the camera, the right-click menu, its own overlay and its own config. */
 
 /** Camera pose in client units: yaw/pitch 0..2047 (2048 = full turn), zoom multiplier (1 = default). */
 export interface CameraState { yaw: number; pitch: number; zoom: number }
+/** Limits the camera clamps to. Plugins may only narrow them within CAMERA_BOUNDS (the original client's own limits). */
+export interface CameraLimits { pitchMin: number; pitchMax: number; zoomMin: number; zoomMax: number }
+export const CAMERA_BOUNDS: Readonly<CameraLimits> = Object.freeze({ pitchMin: 128, pitchMax: 384, zoomMin: 0.45, zoomMax: 1.6 });
 
 export interface KeyInfo { code: string; key: string; shift: boolean; ctrl: boolean; alt: boolean; repeat: boolean; typing: boolean }
-
-/** A scene right-click entry as plugins see it (top row first). Entries a plugin adds need only option, target and run;
- *  `action` is the client action code of built-in entries (src/menu/actions.ts) and defaults to the External code. */
-export interface MenuEntry { option: string; target: string; action?: number; run(): void }
-
-export interface PluginContext {
-  /** Latest camera state and a setter; changes apply on the next frame. */
-  readonly camera: CameraState;
-  setCamera(patch: Partial<CameraState>): void;
-  /** True while a text field (chat, login) owns the keyboard: plugins must not consume keys then. */
-  isTyping(): boolean;
-  /** Persistent per-plugin config in localStorage (`rs623-plugin:<id>`). */
-  config<T extends object>(id: string, defaults: T): T;
-  saveConfig(id: string): void;
-  log(message: string): void;
+/** Pointer input. x/y are CSS pixels inside the stage; `inScene` is true over the 3D viewport (not over an interface). */
+export interface MouseInfo {
+  type: 'down' | 'up' | 'move' | 'wheel'; x: number; y: number; button: number; deltaY: number;
+  shift: boolean; ctrl: boolean; alt: boolean; inScene: boolean; tile?: { x: number; y: number };
 }
 
-export interface Plugin {
+/** Kinds of scene/widget menu entries, derived from the client action code (src/menu/actions.ts). */
+export type MenuKind = 'npc' | 'player' | 'loc' | 'ground' | 'use' | 'walk' | 'cancel' | 'examine' | 'widget' | 'external' | 'other';
+/** A right-click entry as plugins see it (top row first; index 0 is the left-click default). Entries a plugin adds need only
+ *  option, target and run; `id` is `<kind>:<slug of the option>` (e.g. `npc:attack`, `npc:talk-to`, `ground:take`, `walk:walk-here`)
+ *  for built-ins and defaults to `external:<slug>` for added ones. `action` is the client action code, defaulting to External. */
+export interface MenuEntry {
+  option: string; target: string; run(): void;
+  id?: string; kind?: MenuKind; action?: number;
+  /** Target text without colour tags and the "(level: n)" suffix (read-only, filled for built-ins). */
+  targetName?: string;
+  /** Entity index / loc id / ground item id (rm.r) and tile (rm.q, rm.s) of scene entries (read-only). */
+  key?: number; tileX?: number; tileY?: number; itemId?: number;
+}
+
+// ---- config ----
+export type ConfigValue = number | boolean | string;
+interface FieldBase { key: string; label: string; description?: string }
+export type ConfigField =
+  | (FieldBase & { type: 'boolean'; default: boolean })
+  | (FieldBase & { type: 'number'; default: number; min?: number; max?: number; step?: number; integer?: boolean })
+  | (FieldBase & { type: 'string'; default: string; maxLength?: number; multiline?: boolean })
+  | (FieldBase & { type: 'select'; default: string; options: readonly string[] })
+  | (FieldBase & { type: 'color'; default: string });
+export type ConfigSchema = readonly ConfigField[];
+export type ConfigOf<S extends ConfigSchema> = { [F in S[number] as F['key']]: F['default'] };
+
+// ---- metadata ----
+/** Capabilities a plugin may declare. `unsafe-packets` is honoured only while PluginPolicy.unsafePackets is true (default false). */
+export type Capability = 'unsafe-packets';
+export interface PluginMeta {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
+  readonly version?: string;
+  readonly author?: string;
+  readonly tags?: readonly string[];
+  /** Plugin ids that must be enabled first; enabling a plugin enables them, disabling one disables its dependents. */
+  readonly dependencies?: readonly string[];
   readonly enabledByDefault?: boolean;
+  readonly config?: ConfigSchema;
+  readonly capabilities?: readonly Capability[];
+}
+
+// ---- world views (read-only snapshots, safe to keep) ----
+export interface ActorRef { kind: 'npc' | 'player'; index: number; local: boolean }
+export interface ItemStack { id: number; amount: number }
+export interface NpcView { index: number; id: number; name: string; combatLevel: number; options: readonly (string | null)[]; x: number; y: number; plane: number; animation: number; distance: number }
+export interface PlayerView { index: number; name: string; combatLevel: number; x: number; y: number; plane: number; animation: number; local: boolean; distance: number }
+export interface GroundItemView { id: number; name: string; amount: number; x: number; y: number; plane: number; distance: number }
+export interface LocView { id: number; name: string; x: number; y: number; plane: number; shape: number; rotation: number; distance: number }
+export interface LocalPlayerState {
+  index: number; name: string; x: number; y: number; plane: number; combatLevel: number; runEnergy: number; loggedIn: boolean;
+  levels: readonly number[]; xp: readonly number[];
+}
+export interface ActorQuery { /** Chebyshev tile distance from the local player (default: any). */ within?: number; name?: string | RegExp; id?: number; plane?: number }
+export interface DefView { id: number; name: string; level?: number; options?: readonly (string | null)[] }
+
+/** Widget (interface component) snapshot. Packed `id` = group << 16 | component. Dynamic children have childIndex >= 0. */
+export interface WidgetView {
+  id: number; group: number; component: number; childIndex: number; parent: number; type: number; contentType: number; name: string | null;
+  text: string; sprite: number; itemId: number; itemCount: number; hidden: boolean; visible: boolean;
+  x: number; y: number; width: number; height: number; options: readonly string[];
+}
+export interface WidgetQuery { group?: number; component?: number; contentType?: number; type?: number; text?: string | RegExp; name?: string; visibleOnly?: boolean }
+
+export type ChatKind = 'game' | 'public' | 'other';
+export interface PluginEvents {
+  /** One server game cycle (every 600 ms), taken from the PlayerInfo packet. */
+  gameTick: { tick: number; at: number };
+  hitsplat: { actor: ActorRef; damage: number; type: number; ratio: number };
+  skill: { skill: number; name: string; level: number; prevLevel: number; xp: number; prevXp: number; gained: number };
+  inventory: { key: number; slot: number; before: ItemStack | null; after: ItemStack | null };
+  /** Server chat. `type` is the original client's chat type (0 game message, 2 public chat ...). */
+  chat: { type: number; kind: ChatKind; text: string; from?: string };
+  npcSpawn: { npc: NpcView }; npcDespawn: { npc: NpcView };
+  playerSpawn: { player: PlayerView }; playerDespawn: { player: PlayerView };
+  locSpawn: { loc: LocView }; locDespawn: { loc: LocView };
+  groundItemSpawn: { item: GroundItemView }; groundItemDespawn: { item: GroundItemView };
+  /** The player chose a menu entry (left click or right-click menu). */
+  interact: { id: string; kind: MenuKind; option: string; target: string; targetName: string; action: number };
+  animation: { actor: ActorRef; animation: number };
+  varp: { id: number; value: number; prev: number | undefined };
+  varbit: { id: number; value: number; prev: number | undefined };
+  /** A CS2 script was started by the client's interface runtime (id and arguments, read-only). */
+  script: { id: number; ints: readonly number[]; strings: readonly (string | null)[] };
+  /** A widget's content changed (text, sprite, visibility, items, children): detected from the interface revision once per game tick. */
+  widgetChanged: { widget: WidgetView };
+  login: Record<string, never>; logout: Record<string, never>;
+}
+export type PluginEventName = keyof PluginEvents;
+
+// ---- overlay ----
+export interface TextStyle { color?: string; font?: string; align?: CanvasTextAlign; shadow?: boolean }
+/** What a plugin draws with each frame: a 2D context over the 3D viewport in native pixels (width x height) plus projection helpers. */
+export interface OverlayGraphics {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly width: number; readonly height: number;
+  /** Projects a world tile position (fractional tiles allowed) at a height above the ground (scene units, 128 = 1 tile) to overlay pixels; undefined when behind the camera. */
+  tileToScreen(tileX: number, tileY: number, heightAboveGround?: number): { x: number; y: number } | undefined;
+  /** Centre of a tile. */
+  tileCenterToScreen(tileX: number, tileY: number, heightAboveGround?: number): { x: number; y: number } | undefined;
+  /** The four ground corners of a tile (south-west first), undefined if any is behind the camera. */
+  tilePolygon(tileX: number, tileY: number): { x: number; y: number }[] | undefined;
+  /** Screen anchor of an actor: its head (model top), centre or feet. */
+  actorToScreen(actor: ActorRef, part?: 'head' | 'center' | 'feet'): { x: number; y: number } | undefined;
+  text(text: string, x: number, y: number, style?: TextStyle): void;
+  /** Strokes (and optionally fills) the tile outline. */
+  tile(tileX: number, tileY: number, stroke?: string, fill?: string): void;
+}
+
+// ---- context (what start() receives) ----
+export interface WorldApi {
+  player(): LocalPlayerState;
+  players(q?: ActorQuery): PlayerView[];
+  npcs(q?: ActorQuery): NpcView[];
+  groundItems(q?: ActorQuery): GroundItemView[];
+  /** Locs changed by the server plus the static locs of loaded squares (static ones need the scene; empty before it is ready). */
+  locs(q?: ActorQuery): LocView[];
+  npcDef(id: number): DefView | undefined;
+  itemDef(id: number): DefView | undefined;
+  locDef(id: number): DefView | undefined;
+  /** Inventory container (93 backpack, 94 worn, 95 bank), copied. */
+  inventory(key?: number): (ItemStack | null)[];
+  varp(id: number): number | undefined;
+  varbit(id: number): number | undefined;
+  level(skill: number): number;
+  xp(skill: number): number;
+  skillName(skill: number): string;
+}
+export interface WidgetApi {
+  get(group: number, component: number): WidgetView | undefined;
+  getById(id: number): WidgetView | undefined;
+  find(q: WidgetQuery): WidgetView[];
+  isOpen(group: number): boolean;
+  children(id: number): WidgetView[];
+}
+export interface MenuApi {
+  /** Entry with this id (or matching the predicate), first match top-first. */
+  find(entries: MenuEntry[], match: string | ((e: MenuEntry) => boolean)): MenuEntry | undefined;
+  remove(entries: MenuEntry[], match: string | ((e: MenuEntry) => boolean)): MenuEntry[];
+  /** Makes the matching entry the left-click default (moves it to index 0). Returns whether anything matched. */
+  setLeftClick(entries: MenuEntry[], match: string | ((e: MenuEntry) => boolean)): boolean;
+  /** Menu-entry-swapper: swaps the positions of two matching entries (so the first match becomes what the second was). */
+  swap(entries: MenuEntry[], a: string | ((e: MenuEntry) => boolean), b: string | ((e: MenuEntry) => boolean)): boolean;
+  /** Moves the matching entry to a position (0 = top / left click). */
+  move(entries: MenuEntry[], match: string | ((e: MenuEntry) => boolean), index: number): boolean;
+  add(entries: MenuEntry[], entry: MenuEntry, index?: number): MenuEntry[];
+  idOf(option: string, kind?: MenuKind): string;
+}
+export interface UnsafeApi {
+  /** Sends a client packet through the session (opcode as in docs/protocol; the body must already be correct). Only present while unsafe packets are enabled. */
+  sendPacket(opcode: number, body?: Uint8Array): void;
+}
+export interface PluginContext {
+  readonly id: string;
+  /** Latest camera state and a setter; changes are clamped to `cameraLimits` and apply on the next frame. */
+  readonly camera: CameraState;
+  setCamera(patch: Partial<CameraState>): void;
+  readonly cameraLimits: Readonly<CameraLimits>;
+  /** Narrows (never widens beyond CAMERA_BOUNDS) the limits all camera writes are clamped to. */
+  setCameraLimits(patch: Partial<CameraLimits>): void;
+  /** True while a text field (chat, login) owns the keyboard: plugins must not consume keys then. */
+  isTyping(): boolean;
+  /** Live, typed config object for this plugin (schema defaults + stored values); writes validate and persist. */
+  readonly config: Record<string, ConfigValue>;
+  /** Subscribes to a game event; removed automatically when the plugin stops. */
+  on<K extends PluginEventName>(event: K, fn: (e: PluginEvents[K]) => void): () => void;
+  readonly world: WorldApi;
+  readonly widgets: WidgetApi;
+  readonly menu: MenuApi;
+  /** Pointer position over the stage (CSS pixels) and the tile under it. */
+  mouse(): { x: number; y: number; tile?: { x: number; y: number } };
+  /** Present only when PluginPolicy.unsafePackets is on AND the plugin declared the 'unsafe-packets' capability. */
+  readonly unsafe?: UnsafeApi;
+  log(message: string): void;
+}
+
+export interface Plugin extends PluginMeta {
   start?(ctx: PluginContext): void;
   stop?(): void;
   /** Return true to consume the key (stops the built-in handling). */
   onKeyDown?(key: KeyInfo): boolean | void;
   onKeyUp?(key: KeyInfo): boolean | void;
+  /** Return true to consume the pointer event (the game and interfaces never see it). */
+  onMouse?(m: MouseInfo): boolean | void;
   /** Per client tick (20 ms), before the frame. dtMs is the real elapsed time. */
   onTick?(dtMs: number): void;
   /** Every frame, after the built-in camera update; may call ctx.setCamera. Return true to claim the camera. */
   onCameraUpdate?(dtMs: number): boolean | void;
-  /** Called when the menu for a world click is built; plugins may reorder/add/remove entries. */
+  /** Every frame after the 3D scene: draw into the overlay (screen space). */
+  onRender?(g: OverlayGraphics, dtMs: number): void;
+  /** Called when the menu for a world click is built (top row first): add/remove/reorder/swap entries in place or return a new list. */
   onMenu?(entries: MenuEntry[]): MenuEntry[] | void;
-  /** Outgoing/incoming game packets (opcode + body), read only. */
+  /** Incoming game packets (opcode + body), read only. */
   onServerPacket?(opcode: number, body: Uint8Array): void;
-  onClientPacket?(opcode: number, body: Uint8Array): void;
+  /** Outgoing packets, read only. With unsafe packets enabled and declared, returning 'drop' cancels the packet. */
+  onClientPacket?(opcode: number, body: Uint8Array): void | 'drop';
   onLogin?(): void;
   onLogout?(): void;
+  /** A config field changed (from the settings panel or the plugin itself). */
+  onConfigChanged?(key: string, value: ConfigValue): void;
+}
+
+export interface PluginPolicy {
+  /** Opt-in: plugins declaring 'unsafe-packets' may send/drop client packets. Owner decision Q6 is open; keep false. */
+  unsafePackets: boolean;
 }

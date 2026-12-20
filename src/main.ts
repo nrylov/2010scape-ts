@@ -8,7 +8,9 @@ import { LoginScene } from './login/scene.ts';
 import { GameView } from './game-view.ts';
 import { installAudio } from './audio/index.ts';
 import { PluginManager } from './plugins/manager.ts';
-import { WasdCameraPlugin } from './plugins/wasd-camera.ts';
+import { builtinPlugins } from './plugins/builtin.ts';
+import { restoreDynamicPlugins } from './plugins/loader.ts';
+import { PluginPanel } from './plugins/panel.ts';
 import { clientPrefs } from './ui/prefs.ts';
 
 const status = document.getElementById('status')!;
@@ -35,7 +37,9 @@ async function boot() {
   login.ui.canvas.style.zIndex = '1';
   void titleScene.start().then(() => login.ui.painter.forceVisible.clear()).catch(e => console.error('title scene failed', e));
   const plugins = new PluginManager();
-  plugins.register(new WasdCameraPlugin());
+  for (const p of builtinPlugins()) plugins.register(p);
+  (window as any).__pluginPanel = new PluginPanel(plugins);
+  void restoreDynamicPlugins(plugins, (d, e) => console.warn('plugin not restored', d.id ?? d.source.slice(0, 40), e.message));
   (window as any).__plugins = plugins;
   setInterval(() => plugins.tick(), 20);
   const flow = installSessionFlow({ stage, login, titleScene, cache, plugins, url: `${proto}://${location.host}/socket`, key: config.login, status });

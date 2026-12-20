@@ -1,0 +1,80 @@
+import type { Session } from '../game/session.ts';
+import type { MenuDefs } from '../menu/defs.ts';
+import type { SceneRenderer } from '../render/index.ts';
+import type { Rs623Ui } from '../ui/Rs623Ui.ts';
+import type { MouseInfo } from './api.ts';
+import { menuEntryId, menuKind, targetName } from './menu-api.ts';
+import type { PluginManager } from './manager.ts';
+import { WorldObserver } from './observer.ts';
+import { OverlayLayer } from './overlay.ts';
+import type { DefsLike, HostServices, WidgetLike } from './world-api.ts';
+
+export interface PluginHostOptions {
+  plugins: PluginManager; session: Session; ui: Rs623Ui; stage: HTMLElement; sceneCanvas: HTMLCanvasElement;
+  scene: () => SceneRenderer | undefined; defs: () => MenuDefs | undefined;
+  tileAtPointer: () => { x: number; y: number } | undefined; pointer: () => { x: number; y: number };
+}
+
+/** Glue between the running game view and the plugin layer (events, overlay, mouse, packet and interaction taps). One per GameView. */
+export class PluginHost {
+  readonly overlay: OverlayLayer;
+  readonly observer: WorldObserver;
+  private readonly offs: (() => void)[] = [];
+  private readonly rawSend: Session['send'];
+
+  constructor(private readonly o: PluginHostOptions) {
+    const { plugins, session, ui } = o;
+    const services: HostServices = {
+      world: session.world as never,
+      defs: { npc: (id: number) => o.defs()?.npc(id), item: (id: number) => o.defs()?.item(id), loc: (id: number) => o.defs()?.loc(id) } as DefsLike,
+      widgets: { all: () => ui.runtime.state.all() as unknown as WidgetLike[], visible: w => ui.runtime.state.visible(w as never) },
+      staticLocs: function* () { const m = o.scene()?.data.pickLocs; if (m) for (const list of m.values()) for (const l of list) yield l.p; },
+      pointer: () => { const p = o.pointer(); return { x: p.x, y: p.y, tile: o.tileAtPointer() }; },
+    };
+    plugins.services = services;
+    this.rawSend = session.send.bind(session);
+    services.sendRaw = (op, body) => this.rawSend(op, body);
+    this.observer = new WorldObserver(plugins, () => plugins.services);
+    this.overlay = new OverlayLayer(o.stage, plugins, () => o.scene());
+
+    this.offs.push(session.onPacket((op, body) => { this.observer.packet(op, body); plugins.serverPacket(op, body); }));
+    // Outgoing packets: plugins see them read-only; only unsafe plugins (policy off by default) can drop one.
+    session.send = (op, body = new Uint8Array(0)) => { if (!plugins.clientPacket(op, body)) this.rawSend(op, body); };
+    this.offs.push(() => { session.send = this.rawSend; });
+    // Menu choices (scene and widget entries both end in input.perform).
+    const input = ui.input, perform = input.perform.bind(input);
+    input.perform = e => { plugins.interact({ id: menuEntryId(e.action, e.option), kind: menuKind(e.action), option: e.option, target: e.target, targetName: targetName(e.target), action: e.action }); perform(e); };
+    this.offs.push(() => { input.perform = perform; });
+    // CS2 scripts started by the interface runtime.
+    const rt = ui.runtime, script = rt.script.bind(rt);
+    rt.script = inv => { this.observer.script(inv); return script(inv); };
+    this.offs.push(() => { rt.script = script; });
+    this.mouseListeners();
+  }
+
+  private mouseListeners() {
+    const { plugins, sceneCanvas } = this.o;
+    const make = (type: MouseInfo['type']) => (e: Event) => {
+      if (sceneCanvas.style.display === 'none' || (e.target as Element | null)?.closest?.('[data-plugin-ui]')) return;
+      const me = e as MouseEvent & WheelEvent, r = sceneCanvas.getBoundingClientRect();
+      const inScene = me.clientX >= r.left && me.clientY >= r.top && me.clientX < r.right && me.clientY < r.bottom;
+      const m: MouseInfo = { type, x: me.clientX, y: me.clientY, button: me.button ?? 0, deltaY: me.deltaY ?? 0, shift: me.shiftKey, ctrl: me.ctrlKey || me.metaKey, alt: me.altKey, inScene, tile: inScene ? this.o.tileAtPointer() : undefined };
+      if (plugins.mouse(m)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    };
+    for (const [name, type] of [['mousedown', 'down'], ['mouseup', 'up'], ['mousemove', 'move'], ['wheel', 'wheel']] as const) {
+      const f = make(type); window.addEventListener(name, f, { capture: true, passive: false }); this.offs.push(() => window.removeEventListener(name, f, true));
+    }
+  }
+
+  /** Call once the scene exists and the game view has installed its own world callbacks: taps hits, locs and var changes. */
+  hookWorld() {
+    const w = this.o.session.world, { onHit, onObject, onVar } = w;
+    w.onHit = (npc, index, hit) => { onHit?.(npc, index, hit); this.observer.hit(npc, index, hit); };
+    w.onObject = obj => { onObject?.(obj); this.observer.loc(obj); };
+    w.onVar = (kind, id) => { onVar?.(kind, id); this.observer.varChanged(kind, id); };
+    this.offs.push(() => { w.onHit = onHit; w.onObject = onObject; w.onVar = onVar; });
+  }
+  layout(left: number, top: number, cssWidth: number, cssHeight: number, nativeWidth: number, nativeHeight: number) { this.overlay.layout(left, top, cssWidth, cssHeight, nativeWidth, nativeHeight); }
+  frame(now: number) { this.overlay.frame(now); }
+  dispose() { for (const f of this.offs.reverse()) f(); this.offs.length = 0; this.overlay.dispose(); }
+}

@@ -3,6 +3,7 @@
  * builders live in src/ui/input.ts; both feed one `Rs623Menu` list that is finalized once (model.ts).
  */
 import type { MenuEntry as PluginEntry } from '../plugins/api.ts';
+import { entryView } from '../plugins/menu-api.ts';
 import type { PluginManager } from '../plugins/manager.ts';
 import type { EntityPicker } from '../picking.ts';
 import type { Session } from '../game/session.ts';
@@ -46,7 +47,7 @@ export class SceneMenu {
     const top: PluginEntry[] = [];
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
-      const view: PluginEntry = { option: e.option, target: e.target, action: e.action, run: () => e.run?.() };
+      const view: PluginEntry = entryView(e, () => e.run?.());
       views.set(view, e); top.push(view);
     }
     const result = this.d.plugins.menu(top);
@@ -56,6 +57,9 @@ export class SceneMenu {
       if (src) { src.option = v.option; src.target = v.target; out.push(src); }
       else out.push(makeEntry({ option: v.option, target: v.target, action: v.action ?? Action.External, run: () => v.run() }));
     }
+    // A plugin that promotes a de-prioritised entry (R5: code + 2000, e.g. Attack on a much stronger NPC) to the left click lifts the penalty.
+    const lead = out[out.length - 1];
+    if (lead && lead !== entries[entries.length - 1] && lead.action >= Action.Low && lead.action < 3000) lead.action -= Action.Low;
     return out;
   }
 }

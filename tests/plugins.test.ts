@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { PluginManager } from '../src/plugins/manager.ts';
-import { WasdCameraPlugin } from '../src/plugins/wasd-camera.ts';
+import { WasdCameraPlugin } from '../src/plugins/samples/wasd-camera.ts';
 
 (globalThis as any).localStorage ??= { _m: new Map<string, string>(), getItem(k: string) { return this._m.get(k) ?? null; }, setItem(k: string, v: string) { this._m.set(k, v); } };
 const key = (code: string, typing = false) => ({ code, key: code, shift: false, ctrl: false, alt: false, repeat: false, typing });
