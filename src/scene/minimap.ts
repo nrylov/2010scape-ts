@@ -56,6 +56,9 @@ export async function renderMinimap(data: SceneData, centerX: number, centerY: n
   for (const [tx, ty] of [[x0, y0], [x0 + tiles, y0], [x0, y0 + tiles], [x0 + tiles, y0 + tiles]]) sqs.add((tx >> 6) << 8 | (ty >> 6));
   const put = (X: number, Y: number, rgb: number) => { if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(rgb); };
   for (const key of sqs) {
+    // squares outside the server's window (no key sent) are not loaded: their encrypted loc files cannot be read (they only produced
+    // 'Invalid decompressed container length' diagnostics for the minimap's corner squares)
+    if (data.options.keys?.size && !data.options.keys.has(key)) continue;
     for (const p of await data.placements(key >> 8, key & 255)) {
       if (p.plane !== plane || p.x < x0 || p.y < y0 || p.x >= x0 + tiles || p.y >= y0 + tiles || (p.shape > 3 && p.shape !== 9)) continue;
       const lt = await data.resolveLoc(p.id); if (!lt) continue;
