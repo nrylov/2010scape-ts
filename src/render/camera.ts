@@ -66,3 +66,14 @@ export function invert(m: Mat4, out = new Float32Array(16)): Mat4 | undefined {
   for (let i = 0; i < 16; i++) out[i] = inv[i];
   return out;
 }
+
+/** Rolls a view matrix about the view axis (camera roll `rm.y`, radians; positive rotates the image clockwise on screen (the horizon's right side goes down); sign confirmed by matching original-client frames (house/fence at the same tilt)). Pre-multiplies a z-rotation in view space. */
+export function rollView(view: Mat4, roll: number): Mat4 {
+  if (!roll) return view;
+  const c = Math.cos(roll), s = Math.sin(roll);
+  for (let col = 0; col < 4; col++) {
+    const x = view[col * 4], y = view[col * 4 + 1];
+    view[col * 4] = c * x + s * y; view[col * 4 + 1] = -s * x + c * y;
+  }
+  return view;
+}

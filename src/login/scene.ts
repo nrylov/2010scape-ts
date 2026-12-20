@@ -74,7 +74,7 @@ export class LoginScene {
       if (!this.renderer.hasSquare(sx, sy, 0)) void this.switchTo(sx, sy);
     }
     if (this.camera.mode === 0) { this.renderer.freeCamera = undefined; return; }
-    this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT };
+    this.renderer.freeCamera = { x: p.x / 4, y: -p.y / 4, z: -p.z / 4, yaw: p.yaw * TWO_PI_PER_UNIT, pitch: p.pitch * TWO_PI_PER_UNIT, roll: p.roll * TWO_PI_PER_UNIT };
   }
 
   async start() {

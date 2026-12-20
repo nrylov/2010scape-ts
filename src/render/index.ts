@@ -15,7 +15,7 @@ import { DEFAULT_ENV } from '../scene/defs.ts';
 import { VERTEX_STRIDE, bucketIntoCells, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
 import { MaterialTable } from '../scene/materials.ts';
-import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
+import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, rollView, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
 import { WaterResources } from './waterGpu.ts';
@@ -32,6 +32,10 @@ export interface QualitySettings { msaa: number; lighting: 'environment' | 'bake
  * = 29 tiles; GL fog (kga.A, kga.pa from ms.b) ends there and starts (256 + region fog density) << 2 client units earlier, min 200.
  */
 export const GL_FAR = (((34.46 * 104) | 0) << 2) / 4 + 128;
+/** Loaded scene extent (tiles): nothing beyond it exists, so the draw distance is capped here. */
+export const SCENE_TILES = 104;
+/** Optional overrides of the preset's draw/fog distance (plugin render settings); undefined/1 = the original behaviour. */
+export interface ViewSettings { /** draw distance in tiles (far plane) */ drawDistanceTiles?: number; /** multiplies the fog start and end distances */ fogScale: number; /** forces fog on/off, undefined = the preset */ fog?: boolean }
 const ENV_BLEND_MS = 5000;
 /** Largest 3D backbuffer in device pixels (about 2560x1760). */
 export const MAX_BACKBUFFER_PIXELS = 4_500_000;
@@ -65,7 +69,9 @@ export class SceneRenderer {
   private batches = new Map<number, Batch>();
   private camera: CameraState = { ...DEFAULT_CAMERA };
   /** Free (scripted) camera in GL units: eye position, yaw (0 = looking north, atan2 convention of the client) and downward pitch, radians. Overrides the orbit camera while set. */
-  freeCamera?: { x: number; y: number; z: number; yaw: number; pitch: number };
+  freeCamera?: { x: number; y: number; z: number; yaw: number; pitch: number; roll?: number };
+  /** Draw/fog distance overrides (plugins); the defaults reproduce the original GL values exactly. */
+  viewSettings: ViewSettings = { fogScale: 1 };
   private follow?: () => { x: number; y: number } | undefined;
   /** Brightness setting 1..4 (ig.c.W): fga.b / tl.a scale the GL light-model ambient by 0.7 + 0.1 * W. Default 3 (fp constructor); with it courtyard ground/wall/bush pixels match the reference within 2-5%. */
   brightness = 3;
@@ -440,14 +446,16 @@ export class SceneRenderer {
       const eyeGround = -this.data.groundHeight(eye[0], -eye[2]);
       if (eye[1] < eyeGround + 40) eye[1] = eyeGround + 40;
     }
-    const far = q.drawDistanceTiles * 128;
+    const vs = this.viewSettings, far = Math.min(SCENE_TILES, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128, fogOn = vs.fog ?? q.fog;
     perspective(c.fov, w / h, 20, far + 512, this.proj);
     lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], this.view);
+    if (fc?.roll) rollView(this.view, fc.roll);
     multiply(this.proj, this.view, this.viewProj);
     // Camera-relative rendering: the world program gets a view-projection with the eye at the origin and every batch / model origin
     // minus the eye (computed here in doubles). Absolute scene coordinates (~400 000 units) in float32 carry ~0.03-unit rounding per
     // vertex that changes with every camera move, which made coplanar faces (wall tops, layered decals) z-fight and shimmer.
     lookAt(0, 0, 0, target[0] - eye[0], target[1] - eye[1], target[2] - eye[2], this.viewRel);
+    if (fc?.roll) rollView(this.viewRel, fc.roll);
     multiply(this.proj, this.viewRel, this.viewProjRel);
     const [ex0, ey0, ez0] = eye;
 
@@ -464,7 +472,8 @@ export class SceneRenderer {
     gl.uniform1f(u.u_ambient, env.ambient * (0.7 + 0.1 * this.brightness)); gl.uniform1f(u.u_sun, env.sun); gl.uniform1f(u.u_back, env.back);
     gl.uniform3f(u.u_fogColor, clear[0], clear[1], clear[2]);
     const fogBand = 256 + env.fogDensity; // ((256 + density) << 2) client units
-    gl.uniform1f(u.u_fogNear, q.fog ? Math.max(50, far - fogBand) : 1e9); gl.uniform1f(u.u_fogFar, q.fog ? far : 1e9 + 1);
+    const fogEnd = far * vs.fogScale, fogStart = vs.fogScale === 1 ? Math.max(50, far - fogBand) : Math.max(50, fogEnd - fogBand * vs.fogScale);
+    gl.uniform1f(u.u_fogNear, fogOn ? fogStart : 1e9); gl.uniform1f(u.u_fogFar, fogOn ? fogEnd : 1e9 + 1);
     gl.uniform1f(u.u_shadowSize, q.shadows && q.lighting === 'environment' ? SHADOW_TEXTURE_SIZE : 0);
     gl.uniform1i(u.u_shadow, 2);
     gl.uniform1f(u.u_time, timeMs / 1000);
@@ -547,7 +556,7 @@ export class SceneRenderer {
     if (q.particles) {
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
-      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: q.fog ? Math.max(50, far - fogBand) : 1e9, far: q.fog ? far : 1e9 + 1 });
+      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fogOn ? fogStart : 1e9, far: fogOn ? fogEnd : 1e9 + 1 });
     }
     this.onDrawActors?.(gl, this.viewProj, eye);
 
