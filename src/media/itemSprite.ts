@@ -3,15 +3,33 @@
  * 36x32 ARGB, model drawn through the item camera, optional 1-px black / white outline (outline 1 / 2), drop shadow, the note or lend
  * template overlay, then the stack-count text (font 494, baseline 9, shadowed). Pixels whose RGB is zero are transparent.
  */
-import { ITEM_LIGHT, lightModel, Raster, type Camera } from "./raster";
-import { adjustModel, MediaDefs, type ItemDrawDefinition } from "./models";
+import { MediaDefs, type ItemDrawDefinition } from "./models";
+import { DEFAULT_GAMMA, drawItem623, palette623, type NativeModel } from "./item623";
+import { SoftRaster623 } from "./soft623";
 import type { NativeFont } from "../ui/assets";
 import { slice } from "../scene/sched";
 
 export const ICON_W = 36, ICON_H = 32;
 const COUNT_FONT = 494; // p11_full
-/** Sub-pixel bias of the projection centre fitted against the original client's GL icons (pixel-centre convention of its framebuffer read). */
-const CX_BIAS = 0, CY_BIAS = 0.5;
+/**
+ * Palette gamma. The client draws it once per start (ii.d: 0.7 + (-0.015 + 0.03 * Math.random())), so two original clients differ
+ * by up to +-0.015; ours uses the centre of that range. `globalThis.__iconGamma` overrides it (reference comparisons).
+ */
+function iconGamma(): number { const g = (globalThis as { __iconGamma?: number }).__iconGamma; return typeof g === "number" ? g : DEFAULT_GAMMA; }
+
+/** kk.a(from, to) recolour / retexture pairs on a native model copy. */
+function recolourNative(m: NativeModel, o: ItemDrawDefinition): NativeModel {
+    let colors = m.colors, textures = m.textures;
+    if (o.recolorFrom.length) {
+        colors = m.colors.slice();
+        for (let i = 0; i < o.recolorFrom.length; i++) { const f = o.recolorFrom[i] & 0xffff, t = o.recolorTo[i] & 0xffff; for (let k = 0; k < colors.length; k++) if (colors[k] === f) colors[k] = t; }
+    }
+    if (textures && o.retextureFrom.length) {
+        textures = textures.slice();
+        for (let i = 0; i < o.retextureFrom.length; i++) for (let k = 0; k < textures.length; k++) if (textures[k] === o.retextureFrom[i]) textures[k] = o.retextureTo[i];
+    }
+    return { ...m, colors, textures };
+}
 const MAX_FINAL = 1024, MAX_BASE = 512, MAX_JOBS = 6;
 
 export interface IconAssets { font(id: number): Promise<NativeFont> }
@@ -126,7 +144,7 @@ export class ItemIcons {
     }
 
     /** Sprite pixels before the count text (cached; also the overlay layer of notes and lent items). */
-    private pixels(id: number, count: number, outline: number, shadow: number, big: boolean): Promise<{ px: Uint32Array; stackable: boolean } | null> {
+    pixels(id: number, count: number, outline: number, shadow: number, big: boolean): Promise<{ px: Uint32Array; stackable: boolean } | null> {
         const key = `${id}|${count > 1 ? count : 1}|${outline}|${shadow}|${big ? 1 : 0}`;
         let p = this.base.get(key);
         if (!p) {
@@ -149,17 +167,22 @@ export class ItemIcons {
             overlay = o.big ? this.pixels(o.id, 10, 1, 0, true) : this.pixels(o.id, count, outline, shadow, false);
         }
         await slice();
-        const adjusted = adjustModel(raw, def);
-        const textures = await this.defs.textureSet(adjusted);
-        const model = lightModel(adjusted, 64 + def.ambient, 768 + def.contrast, ITEM_LIGHT, textures);
-        const zoom = big ? Math.trunc(def.zoom * 1.5) : outline === 2 ? Math.trunc(def.zoom * 1.04) : def.zoom;
-        const cam: Camera = { xan: def.xan, yan: def.yan, zan: def.zan, xoff: def.xoff, yoff: def.yoff, zoom, cx: 16 + CX_BIAS, cy: 16 + CY_BIAS, sx: 512, sy: 512 };
-        const r = new Raster(ICON_W, ICON_H);
-        r.clear(); r.draw(model, cam, textures);
-        let px = r.pixels;
+        const native = await this.defs.nativeModel(def.modelId);
+        if (!native) return null;
+        const model = recolourNative(native, def);
+        const { textures, materials } = await this.defs.softTextures(model);
+        // oba.a: n9 = (big ? (int)(w * 1.5) : outline 2 ? (int)(w * 1.04) : w) << 2
+        const zoom = (big ? Math.trunc(def.zoom * 1.5) : outline === 2 ? Math.trunc(def.zoom * 1.04) : def.zoom) << 2;
+        const r = new SoftRaster623(ICON_W, ICON_H, palette623(iconGamma()));
+        r.g = 16; r.b = 16; r.X = 512; r.W = 512; r.textures = textures;
+        r.clear();
+        drawItem623(r, model, { zoom, xan: def.xan, yan: def.yan, zan: def.zan, xoff: def.xoff, yoff: def.yoff, ambient: def.ambient, contrast: def.contrast, resizeX: def.resizeX, resizeY: def.resizeY, resizeZ: def.resizeZ },
+            id => { const m = materials[id]; return m ? { usable: m.usable, opaque: m.opaque } : null; });
+        const pixels = new Uint32Array(r.n.buffer);
+        let px = pixels;
         if (outline >= 1) px = outlinePixels(px, 0xff000002);
         if (outline >= 2) px = outlinePixels(px, 0xffffffff);
-        if (shadow !== 0) { px = px === r.pixels ? px.slice() : px; shadowPixels(px, (shadow | 0xff000000) >>> 0); }
+        if (shadow !== 0) { px = px === pixels ? px.slice() : px; shadowPixels(px, (shadow | 0xff000000) >>> 0); }
         const o = overlay ? await overlay : null;
         if (o) for (let i = 0; i < px.length; i++) if (o.px[i] !== 0) px[i] = o.px[i];
         return { px, stackable: def.stackable };

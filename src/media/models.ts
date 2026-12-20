@@ -5,7 +5,9 @@
 import { decodeModel, type DecodedModel } from "../scene/model";
 import { decodeItemDefinition, type ItemDefinition } from "../ui/items";
 import { Reader } from "../ui/binary";
-import { MediaTextures } from "./textures";
+import { MediaTextures, type SoftMaterial } from "./textures";
+import { decodeNativeModel, type NativeModel } from "./item623";
+import type { SoftTexture } from "./soft623";
 
 export interface Files { files(archive: number, group: number): Promise<Map<number, Uint8Array>>; }
 
@@ -79,6 +81,30 @@ export class MediaDefs {
             return out;
         }
         return base(d);
+    }
+
+    private readonly nativeModels = new Map<number, Promise<NativeModel | null>>();
+    /** Model in the software toolkit's native units (see item623.decodeNativeModel), cached; not recoloured. */
+    nativeModel(id: number): Promise<NativeModel | null> {
+        let v = this.nativeModels.get(id);
+        if (!v) {
+            v = this.cache.files(7, id).then(g => { const b = g.get(0); return b ? decodeNativeModel(b) : null; });
+            if (this.nativeModels.size > 256) this.nativeModels.delete(this.nativeModels.keys().next().value!);
+            this.nativeModels.set(id, v);
+            v.catch(() => this.nativeModels.delete(id));
+        }
+        return v;
+    }
+    /** Software-toolkit texture data for every material the model uses, and the material flags lookup. */
+    async softTextures(m: NativeModel): Promise<{ textures: Map<number, SoftTexture>; materials: (SoftMaterial | undefined)[] }> {
+        const textures = new Map<number, SoftTexture>();
+        const materials = await this.textures.materials();
+        if (m.textures) for (const id of new Set(m.textures)) {
+            if (id < 0 || textures.has(id)) continue;
+            const t = await this.textures.softTexture(id);
+            if (t) textures.set(id, t);
+        }
+        return { textures, materials };
     }
 
     private readonly textures: MediaTextures;

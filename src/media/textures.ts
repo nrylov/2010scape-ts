@@ -10,6 +10,24 @@ import type { TextureMaterial } from "../render/texgen/TextureMaterial";
 import type { IndexedSprite } from "../render/texgen/IndexedSprite";
 import { decodeSprite } from "../render/textures";
 import type { Files } from "./models";
+import { blurTexture623, type SoftTexture } from "./soft623";
+
+/** Material flags the software toolkit reads (tfa / ah, cache index 26): usable (!ah.m), opaque (ah.l), small (ah.o), blur (ah.p), transpose (ah.d), average colour (ah.t). */
+export interface SoftMaterial { usable: boolean; opaque: boolean; small: boolean; blur: boolean; transpose: boolean; averageHsl: number }
+
+function decodeSoftMaterials(b: Uint8Array): (SoftMaterial | undefined)[] {
+    let o = 0;
+    const u8 = () => b[o++], u16 = () => { const v = (b[o] << 8) | b[o + 1]; o += 2; return v; };
+    const count = u16();
+    const out: (SoftMaterial | undefined)[] = new Array(count);
+    for (let i = 0; i < count; i++) if (u8() === 1) out[i] = { usable: false, opaque: false, small: false, blur: false, transpose: false, averageHsl: 0 };
+    const col = (fn: (m: SoftMaterial) => void) => { for (let i = 0; i < count; i++) { const m = out[i]; if (m) fn(m); } };
+    col(m => (m.usable = u8() !== 0)); col(m => (m.opaque = u8() === 1)); col(m => (m.small = u8() === 1)); col(() => u8());
+    for (let k = 0; k < 4; k++) col(() => u8());
+    col(m => (m.averageHsl = u16()));
+    if (o < b.length) { col(() => u8()); col(() => u8()); col(m => (m.blur = u8() === 1)); col(m => (m.transpose = u8() === 1)); }
+    return out;
+}
 
 interface Definition { texture: ProceduralTexture; flipV: boolean }
 export const TEX_SIZE = 128;
@@ -57,6 +75,38 @@ export class MediaTextures implements TextureLoader {
         } catch { def = null; }
         this.defs.set(id, def);
         return def;
+    }
+
+    private softMaterials?: Promise<(SoftMaterial | undefined)[]>;
+    /** The material table as the software toolkit reads it (empty when unavailable). */
+    materials(): Promise<(SoftMaterial | undefined)[]> {
+        return (this.softMaterials ??= this.cache.files(26, 0).then(g => decodeSoftMaterials(g.get(0)!)).catch(() => []));
+    }
+    private readonly softById = new Map<number, Promise<SoftTexture | null>>();
+    /**
+     * cb.i(id): material pixels for the software rasteriser: 64x64 for small materials else 128x128, brightness 0.7f, mirrored
+     * horizontally, transposed for flagged materials, 3x3 blurred for flagged materials (tj). null pixels = not generated (the face
+     * then draws with the material's average colour).
+     */
+    softTexture(id: number): Promise<SoftTexture | null> {
+        let p = this.softById.get(id);
+        if (!p) {
+            p = (async () => {
+                const mats = await this.materials(), m = mats[id];
+                if (!m) return null;
+                const d = await this.load(id);
+                let pixels: Int32Array | null = null;
+                if (d) {
+                    const size = m.small ? 64 : 128;
+                    try { pixels = d.texture.getPixelsRgb(this.generator, size, size, true, m.transpose, Math.fround(0.7)); } catch { pixels = null; }
+                    if (pixels && m.blur) pixels = blurTexture623(pixels, size);
+                }
+                return { pixels, small: m.small, opaque: m.opaque, averageHsl: m.averageHsl };
+            })();
+            if (this.softById.size > 96) this.softById.delete(this.softById.keys().next().value!);
+            this.softById.set(id, p);
+        }
+        return p;
     }
 
     /** 128x128 ARGB pixels of material `id` (null when it cannot be generated). */
