@@ -14,7 +14,7 @@ export const ClientOp = {
     ResumeItem: 1, ResumeCount: 3, ResumePauseButton: 11, ChatFilters: 20, PublicChat: 34, Walk: 39,
     CloseInterface: 42, DisplayMode: 58, KeepAlive: 83, ResumeString: 82, ResumeName: 40, Keys: 19,
     ItemOnItem: 70, /** widget target on widget */
-    Drag: 46, Command: 56, ChatType: 72,
+    Drag: 46, Command: 56, ChatType: 72, WorldMapClick: 57,
 } as const;
 /** IF_BUTTON1..10 opcodes by zero-based option slot. */
 export const IF_BUTTON_OPS: readonly number[] = [13, 22, 23, 43, 4, 2, 37, 78, 12, 0];
@@ -24,7 +24,7 @@ for (let i = 0; i < 10; i++) ClientOpName.set(IF_BUTTON_OPS[i], `IfButton${i + 1
 /** Fixed (>=0) / variable (-1 byte, -2 short) body sizes of the opcodes above (client packet-sizes table). */
 export const CLIENT_SIZES: Readonly<Record<number, number>> = {
     0: 8, 2: 8, 4: 8, 12: 8, 13: 8, 22: 8, 23: 8, 37: 8, 43: 8, 78: 8,
-    1: 2, 3: 4, 11: 6, 19: -1, 20: 3, 40: -1, 34: -1, 39: 5, 42: 0, 46: 16, 56: -1, 58: 6, 70: 16, 72: 1, 82: -1, 83: 0,
+    1: 2, 3: 4, 57: 4, 11: 6, 19: -1, 20: 3, 40: -1, 34: -1, 39: 5, 42: 0, 46: 16, 56: -1, 58: 6, 70: 16, 72: 1, 82: -1, 83: 0,
 };
 
 export type Rs623Transport = (opcode: number, body: Uint8Array) => void;
@@ -69,6 +69,8 @@ export class Rs623Outgoing {
         this.send(ClientOp.Drag, new Writer().i32(sourceHash).u16(targetItem & 0xffff).u16(targetSlot & 0xffff)
             .addLe16(sourceSlot & 0xffff).le16(sourceItem & 0xffff).le32(targetHash).finish());
     }
+    /** uba.a: the clicked world-map tile as plane << 28 | x << 14 | y (un.b(byte,int), middle-endian) */
+    worldMapClick(packed: number) { this.send(ClientOp.WorldMapClick, new Writer().middle32(packed).finish()); }
     chatFilters(publicChat: number, privateChat: number, trade: number) { this.send(ClientOp.ChatFilters, Uint8Array.of(publicChat, privateChat, trade)); }
     /** Walk: u8 ctrl-run, add16 x, u16 y (absolute tile). */
     walk(x: number, y: number, ctrl = false) { this.send(ClientOp.Walk, new Writer().u8(ctrl ? 1 : 0).add16(x).u16(y).finish()); }

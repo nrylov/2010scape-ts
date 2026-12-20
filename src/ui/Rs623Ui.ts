@@ -24,9 +24,10 @@ import { Rs623Input, JK, type InputHost } from "./input";
 import type { WidgetModelRenderer } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
 import { minimapClickTile } from "./minimapClick";
+import { WorldMap } from "../worldmap/WorldMap";
 
 /** Game-side providers for what the cache widgets draw from live state (models, minimap). */
-export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource }
+export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource; /** local player world tile (world map centre, current area) */ player?: () => { x: number; y: number; plane: number } | null }
 
 export const FIXED_WIDTH = 765;
 export const FIXED_HEIGHT = 503;
@@ -47,6 +48,9 @@ export class Rs623Ui {
     readonly canvas = document.createElement("canvas");
     readonly runtime: NativeInterfaces;
     readonly painter: Painter;
+    /** World map (content types 1400/1401 of interface 755). */
+    readonly worldMap: WorldMap;
+    private wmDrag: { x: number; y: number; w: number; h: number; overview: boolean } | null = null;
     readonly commands: HostCommands;
     private readonly ctx: CanvasRenderingContext2D;
     private readonly inventories = new Map<number, Item[]>();
@@ -155,7 +159,22 @@ export class Rs623Ui {
         this.commands.onChatType = (t) => this.out.chatType(t);
         this.cacheSystem = cacheSystem;
         const icons = this.icons = new Rs623ItemIcons(getItemIconRenderer, () => { this.dirty = true; });
+        this.worldMap = new WorldMap({
+            files: (a, g) => cacheSystem.files(a, g),
+            table: (a) => (cacheSystem as unknown as { table(a: number): Promise<import("../cache/reference.ts").ReferenceTable> }).table(a),
+            varp: (id) => this.runtime.varps.get(id) ?? 0,
+            varbitDef: (id) => this.runtime.configs.varbit(id),
+            sprites: () => this.painter.sprites as never,
+            player: () => providers.player?.() ?? null,
+            invalidate: () => { this.dirty = true; },
+            members: () => this.membersWorld(),
+            sendClick: (packed) => this.out.worldMapClick(packed),
+        });
+        this.commands.client.worldMap = this.worldMap;
+        // the area list ("details") is loaded with the client in the original (cr.java:280), so scripts can name areas the moment the map opens
+        if (options.gamePackets !== false) void this.worldMap.init().catch(() => {});
         this.painter = new Painter({
+            worldMap: this.worldMap,
             assets: this.runtime.assets,
             state: this.runtime.state,
             items: icons,
@@ -290,6 +309,8 @@ export class Rs623Ui {
         if (back.width !== this.canvas.width || back.height !== this.canvas.height) { back.width = this.canvas.width; back.height = this.canvas.height; }
         const ctx = this.backCtx ??= back.getContext("2d")!;
         this.painter.paint(ctx, back.width, back.height);
+        // fg.a: the world map's data is dropped when its interface is no longer on screen
+        if (this.worldMap.area || this.worldMap.progress) { if (!this.painter.hits.some((h) => h.widget.contentType === 1400)) this.worldMap.close(); }
         if (!this.stackedPointer) {
             if (!this.menu.open) this.refreshHover();
             this.drawOverlay(ctx);
@@ -414,6 +435,7 @@ export class Rs623Ui {
         const swallow = (ev: Event) => { ev.stopPropagation(); ev.preventDefault(); };
         const onMove = (ev: Event) => {
             const p = this.toLogical(ev as MouseEvent); this.input.move(p.x, p.y);
+            if (this.wmDrag) { const r = this.wmDrag; if (r.overview) this.worldMap.overviewClick(p.x - r.x, p.y - r.y, r.w, r.h); else this.worldMap.pointerMove(p.x - r.x, p.y - r.y); this.dirty = true; swallow(ev); return; }
             if (!this.menu.open) this.refreshHover();
             else if (this.menu.outside(p.x, p.y)) this.menu.close();
             this.dirty = true;
@@ -439,6 +461,14 @@ export class Rs623Ui {
             this.input.press(p.x, p.y);
             if (!over) { return; }
             swallow(ev);
+            const wmHit = this.painter.hits.filter((h) => (h.widget.contentType === 1400 || h.widget.contentType === 1401) && p.x >= h.clip[0] && p.y >= h.clip[1] && p.x < h.clip[2] && p.y < h.clip[3]).pop();
+            if (wmHit) {
+                // client.java:1775 / 1830: the map view pans by dragging, the overview jumps to the pressed spot
+                const overview = wmHit.widget.contentType === 1401;
+                this.wmDrag = { x: wmHit.x, y: wmHit.y, w: wmHit.w, h: wmHit.h, overview };
+                if (overview) this.worldMap.overviewClick(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h); else this.worldMap.pointerDown(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h);
+                this.dirty = true; return;
+            }
             const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
             if (mt) { this.onMinimapWalk!(mt.x, mt.y, mt.yaw, mt.fineX, mt.fineY); return; }
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
@@ -450,6 +480,7 @@ export class Rs623Ui {
         const onUp = (ev: Event) => {
             const me = ev as MouseEvent; const p = this.toLogical(me);
             if (me.button !== 0) { if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation(); return; }
+            if (this.wmDrag) { this.wmDrag = null; this.worldMap.pointerUp(); this.input.release(p.x, p.y); swallow(ev); this.dirty = true; return; }
             this.input.release(p.x, p.y);
             if (this.input.drag) { swallow(ev); this.input.endPress(p.x, p.y); this.dirty = true; }
             else if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation();

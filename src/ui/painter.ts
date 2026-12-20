@@ -13,6 +13,7 @@ import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
 import { minimapToScreen } from "./minimapClick";
 import { outlineFrame } from "./spriteOutline";
+import type { WorldMap, WorldMapUi } from "../worldmap/WorldMap";
 
 export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
 
@@ -119,6 +120,8 @@ export interface PainterServices {
     models?: WidgetModelRenderer;
     /** Live minimap data (content type 1338) and compass yaw (1339). */
     minimap?: MinimapSource;
+    /** World map (content types 1400 view / 1401 overview), src/worldmap. */
+    worldMap?: WorldMap;
     /** Interface group attached inside a component, if any. */
     attachment(widgetId: number): number | undefined;
 }
@@ -194,6 +197,11 @@ export class Painter {
         const lx = w.type === 9 ? 1 : 0;
         const cx1 = Math.min(clip[2], x + ww + lx), cy1 = Math.min(clip[3], y + hh + lx);
         const visible = cx1 > cx0 && cy1 > cy0;
+        if (visible && w.type === 0 && this.s.worldMap && (w.contentType === 1400 || w.contentType === 1401)) {
+            ctx.save(); ctx.beginPath(); ctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0); ctx.clip();
+            this.paintWorldMap(ctx, w.contentType === 1401, x, y, ww, hh);
+            ctx.restore();
+        }
         if (visible && w.type !== 0) {
             ctx.save();
             // Type-6 models and type-4 text draw into the parent clip, not the widget bounds (a doll may overflow its component; ei.java
@@ -204,7 +212,9 @@ export class Painter {
             ctx.restore();
         }
         if (visible) this.hits.push({ widget: w, x, y, w: ww, h: hh, clip: [cx0, cy0, cx1, cy1] });
-        const children: WidgetInstance[] = [...(by.get(w.id) ?? []), ...w.children.filter((c): c is WidgetInstance => !!c)];
+        // Dynamic (cc_create) children carry their parent's id plus a child index: they come from `w.children`, never from the parent index
+        // (indexing them there painted every one of them again inside each sibling, at the sibling's offset).
+        const children: WidgetInstance[] = [...(w.childIndex >= 0 ? [] : (by.get(w.id) ?? []).filter((c) => c.childIndex < 0)), ...w.children.filter((c): c is WidgetInstance => !!c)];
         const attached = this.s.attachment(w.id);
         if (w.type === 0 || children.length || attached !== undefined) {
             const nclip: [number, number, number, number] = w.type === 0 ? [cx0, cy0, cx1, cy1] : clip;
@@ -477,6 +487,62 @@ export class Painter {
             }
             c.fillStyle = "#fff"; c.fillRect(Math.round(cx) - 1, Math.round(cy) - 1, 3, 3); // local player
         });
+    }
+
+    private wmCtx?: CanvasRenderingContext2D;
+    private readonly wmGlyphs = new Map<string, HTMLCanvasElement>();
+    /** One aliased glyph of the map label font (Helvetica bold, `size` px) in a solid colour. */
+    private mapGlyph(size: number, ch: string, rgb: number): HTMLCanvasElement {
+        const key = `${size}|${ch}|${rgb}`; let g = this.wmGlyphs.get(key); if (g) return g;
+        if (this.wmGlyphs.size > 4000) this.wmGlyphs.clear();
+        const w = Math.max(1, Math.ceil(this.worldMapUi().textWidth(size, ch)) + 2), h = Math.ceil(size * 1.4);
+        g = document.createElement("canvas"); g.width = w; g.height = h;
+        const c = g.getContext("2d", { willReadFrequently: true })!;
+        c.font = `bold ${size}px Helvetica, Arial, sans-serif`; c.textBaseline = "top"; c.fillStyle = "#fff"; c.fillText(ch, 0, 0);
+        const img = c.getImageData(0, 0, w, h), d = img.data, r = (rgb >> 16) & 255, gg = (rgb >> 8) & 255, b = rgb & 255;
+        for (let i = 0; i < d.length; i += 4) { const on = d[i + 3] >= 110; d[i] = r; d[i + 1] = gg; d[i + 2] = b; d[i + 3] = on ? 255 : 0; }
+        c.putImageData(img, 0, 0);
+        this.wmGlyphs.set(key, g); return g;
+    }
+    private readonly wmFontWidths = new Map<string, number>();
+    private wmUi?: WorldMapUi;
+    /** Services the world map draws with: sprites, tinting, interface-font text and the client's Helvetica-bold map labels (kb.java). */
+    private worldMapUi(): WorldMapUi {
+        return this.wmUi ??= {
+            sprites: () => this.sprites as unknown as ReturnType<WorldMapUi["sprites"]>,
+            tint: (img, rgb) => { const t = this.tintScratch; t.width = img.width; t.height = img.height; const tc = t.getContext("2d")!; tc.globalCompositeOperation = "source-over"; tc.clearRect(0, 0, t.width, t.height); tc.drawImage(img, 0, 0); tc.globalCompositeOperation = "source-in"; tc.fillStyle = "#" + rgb.toString(16).padStart(6, "0"); tc.fillRect(0, 0, t.width, t.height); return t; },
+            text: (fontId, s, x, y, rgb, centred) => {
+                const font = this.fonts.get(fontId); if (!font || !this.wmCtx) { this.loading = true; return; }
+                const wd = measureText(font.metrics, s, (n) => this.nameIconWidth(n));
+                this.drawLine(this.wmCtx, font, s, centred ? x - Math.trunc(wd / 2) : x, y, { c: rgb, shadow: 0, base: rgb, under: -1, strike: -1 });
+            },
+            mapText: (size, s, x, y, rgb, shadow) => {
+                const c = this.wmCtx; if (!c) return;
+                // kb.java renders every glyph without anti-aliasing (white on black, any lit pixel kept), tinted when drawn, with a black
+                // copy one pixel down-right as the shadow.
+                let pen = x - Math.trunc(this.worldMapUi().textWidth(size, s) / 2);
+                const rgbKey = rgb & 0xffffff;
+                for (const ch of s) {
+                    const g = this.mapGlyph(size, ch, rgbKey), sh = shadow ? this.mapGlyph(size, ch, 0) : undefined;
+                    if (sh) c.drawImage(sh, pen + 1, y + 1);
+                    c.drawImage(g, pen, y);
+                    pen += this.worldMapUi().textWidth(size, ch);
+                }
+            },
+            textWidth: (size, s) => {
+                const c = this.wmCtx ?? this.maskScratch.getContext("2d")!;
+                c.font = `bold ${size}px Helvetica, Arial, sans-serif`;
+                let w = 0; for (const ch of s) { const k = size + ch; let v = this.wmFontWidths.get(k); if (v === undefined) { v = Math.round(c.measureText(ch).width); this.wmFontWidths.set(k, v); } w += v; }
+                return w;
+            },
+            lineHeight: (size) => Math.round(size * 1.15) - 1,
+            ascent: (size) => Math.round(size * 0.74), // kb.c(): ascent of the tallest lit glyph row
+        };
+    }
+    private paintWorldMap(ctx: CanvasRenderingContext2D, overview: boolean, x: number, y: number, ww: number, hh: number) {
+        const wm = this.s.worldMap!; this.wmCtx = ctx;
+        if (overview) wm.paintOverview(ctx, x, y, ww, hh, this.worldMapUi()); else wm.paint(ctx, x, y, ww, hh, this.worldMapUi());
+        if (wm.animating) this.animating = true;
     }
 
     private paintCompass(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {

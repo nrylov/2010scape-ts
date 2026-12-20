@@ -84,11 +84,14 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [5071, qry("si", [0], "waa.a(0, n == 1, string): quick chat search, count lca.x")],
     [5072, qry("", [-1], "jv.h[aj.h++] & 65535 (next search result) or -1")],
     [5200, req("i", "gj.b(115, n): camera/mode request")],
+    [5201, qry("", [100], "ni.b(): world map zoom percent (rj.n)")],
     [5205, req("i", "np.a(-1, n, false, -52, -1): world map goto")],
     [5206, qry("i", [-1], "rj.b(x,y).N: world map zone for packed coord else -1")],
     [5207, qry("i", [""], "rj.b(n).v: world map area name else empty")],
     [5208, qry("", [0, 0], "ab.M, dd.P: world map position")],
     [5209, qry("", [0, 0], "uda.H + rj.L, sj.a + rj.O: world map top-left")],
+    [5210, qry("i", [0, 0], "rj.b(n).E: area default centre x, y")],
+    [5211, qry("i", [0, 0], "rj.b(n): area width, height in tiles")],
     [5212, qry("", [-1, -1], "le.a(): current world-map flag: n, packed coord")],
     [5213, qry("", [-1, -1], "eq.a(): current world-map flag (alt): n, packed coord")],
     [5214, req("i", "world map: move to packed coord")],
@@ -96,12 +99,22 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [5218, qry("i", [-1], "rj.b(n).P else -1")],
     [5220, qry("", [0], "lv.L == 100 (world map loaded)")],
     [5221, req("i", "oaa.b(x, y): world map centre")],
-    [5224, qry("i", [-1, -1], "world map: screen position of coord else -1,-1")],
+    [5222, qry("", [-1, -1], "oo.b().a(map centre): world x, y of the map centre else -1,-1")],
+    [5223, req("ii", "np.a(..): world map goto area, packed coord")],
+    [5224, qry("i", [-1, -1], "world map: map position of coord else -1,-1")],
+    [5225, qry("i", [-1, -1], "oo.b().a(map coord): world x, y else -1,-1")],
+    [5226, req("i", "ov.a(n): flash map element type n")],
+    [5228, req("i", "kf.b = n == 1")],
     [5227, req("ii", "np.a(..): world map goto with zoom")],
     [5229, qry("", [0], "kf.b (boolean)")],
     [5230, req("i", "ap.b(n)")],
     [5231, req("ii", "kn.eb: world-map element visibility toggle")],
+    [5232, qry("i", [0], "kn.eb.a(n) != null: element group shown")],
+    [5233, req("ii", "rt.j: element type visibility toggle")],
+    [5234, qry("i", [0], "rt.j.a(n) != null")],
     [5235, qry("", [-1], "rj.f.N else -1: current world map id")],
+    [5236, qry("ii", [-1], "un.a(x, area, y, 128): world map area search result")],
+    [5237, req("", "nda.a(): world map release")],
     [5300, qry("ii", [0], "ds.a(a, 3, false, b): request display mode; 1 when aga.a != null")],
     [5302, qry("", [0], "ve.f().length: number of display modes")],
     [5305, qry("", [-1], "index of current display mode")],
@@ -173,6 +186,8 @@ export function clientCoverage(op: number): "real" | "seam" | undefined {
 
 export class ClientCommands {
     host: ClientHost = {};
+    /** The world map (src/worldmap) answers 5200-5237 ahead of the host seam. */
+    worldMap?: { query(op: number, args: readonly (number | string)[]): readonly (number | string)[] | undefined; request(op: number, args: readonly (number | string)[]): boolean };
     /** Opcode -> times its backing state was not provided (stack effect honoured, nothing else happened). */
     readonly unsupported = new Map<number, number>();
     private readonly prefs = new Map<number, number>();
@@ -240,7 +255,12 @@ export class ClientCommands {
         const args: (number | string)[] = new Array(spec.sig.length);
         for (let i = spec.sig.length - 1; i >= 0; i--) args[i] = (spec.sig[i] as Arg) === "s" ? ps() : pi();
         let results: readonly (number | string)[] | undefined;
-        if (spec.kind === "query") results = this.host.query?.(opcode, args);
+        if (opcode >= 5200 && opcode <= 5237 && this.worldMap) {
+            if (spec.kind === "query") results = this.worldMap.query(opcode, args);
+            else results = this.worldMap.request(opcode, args) ? [] : undefined;
+        }
+        if (results !== undefined) { /* answered by the world map */ }
+        else if (spec.kind === "query") results = this.host.query?.(opcode, args);
         else if (this.host.request?.(opcode, args) !== true) results = undefined; else results = [];
         if (results === undefined) { this.note(opcode, spec.note); results = spec.results; }
         for (const r of results) typeof r === "string" ? s.pushString(r) : s.pushInt(r);
