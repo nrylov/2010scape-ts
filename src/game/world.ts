@@ -560,6 +560,8 @@ export class ClientWorld {
       const dx = (bits.read(5) << 27) >> 27;
       bits.read(1);
       const id = bits.read(14);
+      // An index the client already tracks is replaced, never listed twice (a duplicate slot would draw the NPC twice and shift every later bit).
+      if (this.npcs.has(index)) { const at = kept.indexOf(index); if (at >= 0) kept.splice(at, 1); this.npcAnimations.delete(index); }
       this.npcs.set(index, { index, id, x: this.x + dx, y: this.y + dy, plane });
       kept.push(index);
     }
