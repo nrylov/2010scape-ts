@@ -61,7 +61,6 @@ export class GameView {
       if (this.typing && this.plugins.hasKeyHooks()) { const rt = this.ui.runtime; rt.varcStrings.set(1, ''); void rt.script({ script: 1558, ints: [0] }); }
       this.typing = false; this.gateSync(); return;
     }
-    if (e.code === 'Escape') { this.typing = false; return; }
     if (e.code.startsWith('Arrow') && !this.typing) { this.arrows.add(e.code); }
     if (this.plugins.keyDown(this.keyInfo(e))) { e.preventDefault(); e.stopImmediatePropagation(); }
   };
@@ -106,8 +105,8 @@ export class GameView {
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;
     this.initSettings();
-    this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
+    this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
     this.social = new SocialClient({
       chat: this.ui.commands.chat, huffman: () => this.huffman, localName: () => this.session.world.name || this.username, rights: () => this.session.world.rights,
@@ -272,6 +271,7 @@ export class GameView {
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene;
     this.sceneCanvas.style.display = '';
+    this.showLoading();
     this.layout();
     scene.setFollow(() => { const p = scene.actors.positionOf('self'); return p ? { x: p.x + 0.5, y: p.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }; });
     scene.onFrame = dt => this.frame(dt);
@@ -302,6 +302,32 @@ export class GameView {
     this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
+    await this.revealWhenReady();
+  }
+  // ---- loading screen (original: 'Loading - please wait.' on black until the map region's scene is built) ----
+  private loadingEl?: HTMLDivElement; private loadingSeen: unknown; private loadingToken = 0;
+  private showLoading() {
+    if (!this.loadingEl) {
+      const d = this.loadingEl = document.createElement('div');
+      Object.assign(d.style, { position: 'absolute', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#000', color: '#fff', font: 'bold 13px sans-serif', zIndex: '1', pointerEvents: 'none' });
+      d.innerHTML = '<div>Loading - please wait.</div><div style="margin-top:6px;width:150px;height:18px;border:1px solid #8c1111"><div style="width:100%;height:100%;background:#8c1111"></div></div>';
+      this.stage.appendChild(d);
+    }
+    this.loadingEl.style.display = 'flex'; this.loadingSeen = this.session.world.lastRebuild; this.placeLoading();
+  }
+  private placeLoading() {
+    const d = this.loadingEl, v = this.viewport, f = this.frameLayout; if (!d || !v || !f) return;
+    Object.assign(d.style, { left: `${f.left + v.x * f.scale}px`, top: `${f.top + v.y * f.scale}px`, width: `${v.width * f.scale}px`, height: `${v.height * f.scale}px` });
+  }
+  /** Hides the loading screen once the window's meshes are built and a frame has been drawn (a new region packet shows it again). */
+  private async revealWhenReady() {
+    const token = ++this.loadingToken, stream = this.stream; if (!stream) return;
+    // the squares around the player (the visible part of the window) are enough; the rest keeps streaming behind the revealed view
+    const w = this.session.world, scene = this.scene, t0 = performance.now(), px = w.x >> 6, py = w.y >> 6;
+    let done = false; void stream.settled().then(() => { done = true; });
+    while (!done && scene && token === this.loadingToken && performance.now() - t0 < 20000 && !scene.hasSquare(px, py)) await new Promise<void>(r => requestAnimationFrame(() => r()));
+    await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    if (token === this.loadingToken && this.loadingEl) this.loadingEl.style.display = 'none';
   }
   private off2?: () => void;
   private minimapPlane = 0;
@@ -318,11 +344,13 @@ export class GameView {
     const w = this.session.world;
     if (!this.scene || !this.stream) return;
     if (w.plane !== this.minimapPlane) { this.minimapPlane = w.plane; this.minimapTiles.clear(); this.minimapIcons.clear(); this.minimapIconRev++; this.scene.setPlane(w.plane); for (const sq of this.scene.loadedSquares()) void this.buildMinimapSquare(sq >> 8, sq & 255); }
+    if (this.session.world.lastRebuild !== this.loadingSeen) { this.showLoading(); this.stream.sync(); void this.revealWhenReady(); return; }
     this.stream.sync();
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {
     this.frameDt = dt;
+    this.gateSync();
     this.hitsplats.frame(performance.now());
     this.overhead.frame(performance.now());
     this.cross.frame(performance.now());
@@ -413,6 +441,7 @@ export class GameView {
     if (v && this.scene) {
       const sc = this.sceneCanvas.style;
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
+      this.placeLoading();
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
