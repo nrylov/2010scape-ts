@@ -36,7 +36,7 @@ export class MediaTextures implements TextureLoader {
     private readonly defs = new Map<number, Definition | null>();
     private readonly sprites = new Map<number, IndexedSprite>();
     private readonly generator = new TextureGenerator(id => this.sprites.get(id), this);
-    private readonly pixelsById = new Map<number, Promise<Int32Array | null>>();
+    private readonly pixelsById = new Map<string, Promise<Int32Array | null>>();
     constructor(private readonly cache: Files) {}
 
     getTextureIds(): number[] { return []; }
@@ -110,12 +110,13 @@ export class MediaTextures implements TextureLoader {
     }
 
     /** 128x128 ARGB pixels of material `id` (null when it cannot be generated). */
-    pixels(id: number): Promise<Int32Array | null> {
-        let p = this.pixelsById.get(id);
+    pixels(id: number, brightness = 1.0): Promise<Int32Array | null> {
+        const key = `${id}:${brightness}`;
+        let p = this.pixelsById.get(key);
         if (!p) {
-            p = this.load(id).then(d => { if (!d) return null; try { return this.getPixelsArgb(id, TEX_SIZE, false, 1.0); } catch { return null; } });
+            p = this.load(id).then(d => { if (!d) return null; try { return this.getPixelsArgb(id, TEX_SIZE, false, brightness); } catch { return null; } });
             if (this.pixelsById.size > 96) this.pixelsById.delete(this.pixelsById.keys().next().value!);
-            this.pixelsById.set(id, p);
+            this.pixelsById.set(key, p);
         }
         return p;
     }

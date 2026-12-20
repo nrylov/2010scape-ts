@@ -115,7 +115,7 @@ export class MediaDefs {
         const ids = new Set<number>();
         for (let i = 0; i < m.textures.length; i++) if (m.textures[i] >= 0) ids.add(m.textures[i]);
         for (const id of ids) {
-            const px = await this.textures.pixels(id);
+            const px = await this.textures.pixels(id, Math.fround(0.7)); // GL toolkit model textures: brightness 0.7f (tfa.a)
             // textures that are mostly transparent are sheen overlays on the face colour (e.g. the rune stone); the face keeps its colour
             if (px) { let opaque = 0; for (let i = 0; i < px.length; i++) if ((px[i] >>> 24) >= 128) opaque++; if (opaque * 2 >= px.length) out.set(id, px); }
         }
