@@ -257,7 +257,15 @@ export class Painter {
         ctx.imageSmoothingEnabled = false;
         if (w.tiled) {
             ctx.save(); ctx.beginPath(); ctx.rect(x, y, ww, hh); ctx.clip();
-            for (let ty = y; ty < y + hh; ty += sheet.height) for (let tx = x; tx < x + ww; tx += sheet.width) ctx.drawImage(fc, tx + f.offsetX, ty + f.offsetY);
+            const fh = w.flipHorizontal, fv = w.flipVertical;
+            for (let ty = y; ty < y + hh; ty += sheet.height) for (let tx = x; tx < x + ww; tx += sheet.width) {
+                if (!fh && !fv) { ctx.drawImage(fc, tx + f.offsetX, ty + f.offsetY); continue; }
+                // Each tile is mirrored inside its own sheet-sized cell (trimmed frames keep their padding on the opposite side).
+                ctx.save();
+                ctx.translate(tx + (fh ? sheet.width : 0), ty + (fv ? sheet.height : 0)); ctx.scale(fh ? -1 : 1, fv ? -1 : 1);
+                ctx.drawImage(fc, f.offsetX, f.offsetY);
+                ctx.restore();
+            }
             ctx.restore();
         } else {
             const sx = sheet.width ? ww / sheet.width : 1, sy = sheet.height ? hh / sheet.height : 1;
