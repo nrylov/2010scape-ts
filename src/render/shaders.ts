@@ -98,6 +98,9 @@ vec2 g_dx, g_dy; // screen derivatives of v_uv, taken in uniform control flow at
 vec4 sampleMat(vec2 uv, int layer) {
   int f = int(texelFetch(u_params, ivec2(layer, 1), 0).z + 0.5);
   float size = (f & 4) != 0 ? 64.0 : 128.0, lo = 0.5 / size;
+  // kga.java:4371 texture-matrix scroll: (ms % (size * 50)) * (animU, animV) / (size * 50), animU/animV = params row 1 xy (ah.b / ah.f)
+  float period = size * 0.05;
+  uv += texelFetch(u_params, ivec2(layer, 1), 0).xy * (mod(u_time, period) / period);
   if ((f & 1) != 0) uv.x = clamp(uv.x, lo, 1.0 - lo);
   if ((f & 2) != 0) uv.y = clamp(uv.y, lo, 1.0 - lo);
   vec3 p = vec3(uv, float(layer));

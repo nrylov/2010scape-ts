@@ -258,7 +258,8 @@ export class TextureAtlas implements TextureLoader {
         for (let i = 0; i < argb.length; i++) { const p = argb[i]; if ((p >>> 24) >= 128) { mr += (p >> 16) & 255; mg += (p >> 8) & 255; mb += p & 255; n++; } }
         const q = n ? 1 / (255 * n) : 1;
         this.params.set([Math.max(mr * q, 0.04), Math.max(mg * q, 0.04), Math.max(mb * q, 0.04), 1], layer * 4);
-        this.params.set([def.animU, def.animV, materialSampling(md), 0], LAYERS * 4 + layer * 4);
+        // texture scroll per 623 material (archive 26 ah.b / ah.f), else the texture definition's legacy fields
+        this.params.set([md ? md.animU : def.animU, md ? md.animV : def.animV, materialSampling(md), 0], LAYERS * 4 + layer * 4);
         gl.bindTexture(gl.TEXTURE_2D, this.paramsTexture);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 0, 1, 1, gl.RGBA, gl.FLOAT, this.params, layer * 4);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 1, 1, 1, gl.RGBA, gl.FLOAT, this.params, LAYERS * 4 + layer * 4);

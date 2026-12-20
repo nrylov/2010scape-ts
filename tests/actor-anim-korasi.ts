@@ -77,6 +77,10 @@ check('fire cape: facing kept (non-zero yaw)', Math.abs(yaw0) > 0.5 && yaws.ever
 check('fire cape: cape model (texture 40) in the player model', (cape?.tex40 ?? 0) > 0, cape);
 await p.evaluate(() => { (window as any).__view.camera && 0; });
 await p.screenshot({ path: 'local/fire-cape-equipped.png' });
+// cape scroll: face north (back to the default camera) and capture 1 s apart; compare with tests/cape-scroll.py
+await p.evaluate(() => { const w = (window as any).__session.world; (window as any).__session.walk(w.x, w.y + 1, false); });
+await p.waitForTimeout(2500);
+for (let i = 0; i < 3; i++) { await p.screenshot({ path: `local/cape-scroll-${i}.png` }); await p.waitForTimeout(1000); }
 check('no page errors / actor load warnings', errors.length === 0, errors.slice(0, 5));
 await b.close();
 process.exit(failed ? 1 : 0);
