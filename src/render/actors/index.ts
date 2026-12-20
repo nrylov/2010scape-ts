@@ -12,7 +12,7 @@ import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
-import { Animations, actionFrameAt, poseModel, replayStart, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
+import { Animations, actionFrameAt, faceLabelsOf, frameHasAlpha, poseModel, replayStart, seqFrameAt, skinLabels, type AlphaPose, type Bas, type Seq } from './anim.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
 
@@ -47,6 +47,11 @@ export interface ActorInput {
 interface Gpu {
   mesh: DecodedModel; lit: LocMesh; data: Uint8Array; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; vertexCount: number; opaqueCount: number;
   labels: number[][]; pose: { x: Int32Array; y: Int32Array; z: Int32Array }; posedKey: number;
+  /** face drawn at each corner triple (opaque faces first, then blended) */
+  faceOf: Int32Array;
+  /** face transparency animated by the current frame (client daa.a type 5: teleports fade the player out, NPC spawn / despawn fades); while set,
+   *  the whole face range is drawn in both passes (the world shader keeps alpha >= 0.999 in pass 0 only and the rest in pass 1) */
+  ap?: AlphaPose; alphaLive?: boolean;
 }
 
 interface Entry {
@@ -233,7 +238,7 @@ export class ActorSystem {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    return { mesh, lit, data, vao, vbo, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1 };
+    return { mesh, lit, data, vao, vbo, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
   }
 
   /** NPC stand/walk/run sequences: the BAS from NPC opcode 127 (623 stores them there), else the legacy stand/walk seq opcodes. */
@@ -372,10 +377,17 @@ export class ActorSystem {
       const fr = this.anims.frame(seq.frameIds[frame]);
       const gl = this.gl;
       if (fr && gpu.labels.length) {
-        poseModel(gpu.mesh, fr, gpu.labels, gpu.pose);
+        const alphaFrame = frameHasAlpha(fr) && !!gpu.mesh.faceSkins;
+        if (alphaFrame && !gpu.ap) { const n = gpu.mesh.a.length, base = new Uint8Array(n); if (gpu.mesh.alphas) for (let i = 0; i < n; i++) base[i] = gpu.mesh.alphas[i] & 255; gpu.ap = { base, faceLabels: faceLabelsOf(gpu.mesh), alpha: new Uint8Array(n) }; }
+        poseModel(gpu.mesh, fr, gpu.labels, gpu.pose, alphaFrame ? gpu.ap : undefined);
         gpu.posedKey = fk;
         const f32 = new Float32Array(gpu.data.buffer, gpu.data.byteOffset, gpu.data.byteLength >> 2), corner = gpu.lit.corner;
         for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 9; f32[w] = gpu.pose.x[v]; f32[w + 1] = -gpu.pose.y[v]; f32[w + 2] = -gpu.pose.z[v]; }
+        if (alphaFrame || gpu.alphaLive) { // vertex alpha byte (offset 19): 255 = opaque, from the model's transparency byte (0 = opaque)
+          const src = alphaFrame ? gpu.ap!.alpha : gpu.ap!.base, fo = gpu.faceOf, d = gpu.data;
+          for (let o = 0; o < fo.length; o++) { const tr = src[fo[o]], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) d[(o * 3 + k) * VERTEX_STRIDE + 19] = a; }
+          gpu.alphaLive = alphaFrame;
+        }
         gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.data);
         this.stats.uploads++;
       }
@@ -396,7 +408,8 @@ export class ActorSystem {
       setModel(wx, ground, -wz, e.yaw);
       gl.bindVertexArray(g.vao);
       const op = g.opaqueCount;
-      if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
+      if (g.alphaLive) gl.drawArrays(gl.TRIANGLES, 0, g.vertexCount);
+      else if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
       else if (pass === 1 && g.vertexCount > op) gl.drawArrays(gl.TRIANGLES, op, g.vertexCount - op);
     }
     gl.bindVertexArray(null);
