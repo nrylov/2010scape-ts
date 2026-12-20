@@ -58,6 +58,7 @@ export type ToWorker =
   | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
   | { t: 'evict'; client: number; sx: number; sy: number }
   | { t: 'dispose'; client: number }
+  | { t: 'forget'; client: number; keys: string[] }
   | { t: 'recycle'; buf: ArrayBuffer }
   | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }
   | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
@@ -73,7 +74,7 @@ export function wireContour(c: ContourSpec | null, hp: number, bed: boolean): Wi
 }
 
 /** Main thread: installs a worker build's side outputs into `data` (what buildSquare writes on the main thread). */
-export function installBuild(data: SceneData, w: WireBuild) {
+export function installBuild(data: SceneData, w: WireBuild, limbo?: ReadonlyMap<string, LocMesh>) {
   const k = (w.level << 16) | (w.sx << 8) | w.sy;
   const contour = (c: WireContour | null): ContourSpec | null => c ? { type: c.type, param: c.param, px: c.px, py: c.py, pz: c.pz, heights: (c.bed ? data.bedScene() : data).contourHeights(c.hp) } : null;
   data.locDeps.set(k, w.deps);
@@ -81,7 +82,7 @@ export function installBuild(data: SceneData, w: WireBuild) {
     if (w.anim) data.animLocs.set(k, w.anim.map(a => ({ ...a, contour: contour(a.contour) }) as AnimLoc)); else data.animLocs.delete(k);
     data.animRev++;
   }
-  const n = w.pick.length / 10, list: PickLocRaw[] = new Array(n), cont = new Map(w.pickContours), meshes = w.pickKeys.map(key => data.locMeshByKey(key));
+  const n = w.pick.length / 10, list: PickLocRaw[] = new Array(n), cont = new Map(w.pickContours), meshes = w.pickKeys.map(key => { let m = data.locMeshByKey(key); if (!m && (m = limbo?.get(key))) data.adoptLocMesh(key, m); return m; });
   let j = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 10, mesh = meshes[w.pick[o + 9]]; if (!mesh) continue;

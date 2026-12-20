@@ -41,6 +41,10 @@ export class ScenePool {
   /** A renderer's id in the workers; `onMesh` receives the loc meshes its picking entries reference. */
   client(onMesh: (key: string, mesh: LocMesh) => void): number { const id = ++this.nextClient; this.meshSinks.set(id, onMesh); return id; }
   dispose(client: number) { this.meshSinks.delete(client); this.broadcast({ t: 'dispose', client }); }
+  /** The main thread dropped these loc meshes: the workers send them again when a build needs them. */
+  forget(client: number, keys: string[]) { if (keys.length) this.broadcast({ t: 'forget', client, keys }); }
+  /** Resolves once every build that is in flight now has answered (later builds were dispatched after any message posted before this call). */
+  inflightDone(): Promise<void> { const ids = [...this.waits.keys()]; return new Promise(r => { const check = () => (ids.some(id => this.waits.has(id)) ? setTimeout(check, 50) : r()); check(); }); }
   evict(client: number, sx: number, sy: number) { this.broadcast({ t: 'evict', client, sx, sy }); }
   private broadcast(m: ToWorker) { for (const s of this.slots) if (!s.broken) s.w.postMessage(m); }
 

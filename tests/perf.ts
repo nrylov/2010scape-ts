@@ -115,4 +115,17 @@ if (only.includes('walk')) {
   const end = await p.evaluate(() => { const w = (window as any).__session.world; return { x: w.x, y: w.y }; });
   await report(`walk west 30 tiles (${pos.x},${pos.y} -> ${end.x},${end.y}; border at x=3200)`);
 }
+if (only.includes('soak')) {
+  // memory soak (SOAK_MIN minutes, default 5): teleport loop over distant places + short walks; GPU batches / caches must stay bounded
+  const places = [[3222, 3218], [3213, 3424], [3093, 3248], [2964, 3378], [3165, 3487], [2757, 3477], [3293, 3174]];
+  const end = Date.now() + Number(process.env.SOAK_MIN ?? 5) * 60000, samples: string[] = [];
+  for (let i = 0; Date.now() < end; i++) {
+    const [x, y] = places[i % places.length];
+    await p.evaluate(([x, y]) => (window as any).__session.command(`tele ${x} ${y}`), [x, y]);
+    await p.waitForTimeout(6000);
+    await p.evaluate(([x, y]) => (window as any).__session.walk(x + 12, y), [x, y]); await p.waitForTimeout(4000);
+    const m = await p.evaluate(() => { const s = (window as any).__scene, m = s.memory(); return { ...m, vertexMB: Math.round(m.vertexBytes / 1e6), js5Groups: (window as any).__js5?.groups?.size, heapMB: (performance as any).memory ? Math.round((performance as any).memory.usedJSHeapSize / 1e6) : undefined }; });
+    samples.push(`${i}: ${JSON.stringify(m)}`); console.log(`  soak ${i} @${places[i % places.length]}: ${JSON.stringify(m)}`);
+  }
+}
 await b.close();

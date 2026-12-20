@@ -213,7 +213,7 @@ export class SceneRenderer {
     const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);
     const t1 = performance.now(), ws = this.workerStats; ws.builds++; ws.buildMs += t1 - t0; ws.workerMs += r.ms; ws.ioMs += r.ioMs ?? 0;
     if (r.anim?.some(a => a.contour?.bed)) { const bed = d.bedScene(); await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy); }
-    time('pool.install', () => installBuild(d, r));
+    time('pool.install', () => installBuild(d, r, this.meshLimbo));
     if (!r.mesh) { this.dropBatch(key); return false; }
     const mesh: SquareMesh = { ...r.mesh };
     await this.textures.prepareIds(r.wanted ?? [], key);
@@ -221,6 +221,20 @@ export class SceneRenderer {
     await this.uploadCells(mesh, r.mesh.data, r.cells!, r.triTags, buf => this.pool!.recycle(slot, buf));
     ws.uploadMs += performance.now() - t2;
     return true;
+  }
+  /**
+   * Loc meshes the main thread dropped (pruneLocMeshes) while worker builds that may still reference them were in flight; released once
+   * those builds answered (the workers were told to resend them before any later build).
+   */
+  private meshLimbo = new Map<string, import('../scene/region.ts').LocMesh>();
+  /** main-thread loc meshes kept for picking before unreferenced ones are dropped (worker builds; a main-thread build recreates them) */
+  static meshCacheLimit = 6000;
+  private pruneMeshes() {
+    const pool = this.pool; if (!pool || this.data.cachedMeshes <= SceneRenderer.meshCacheLimit || this.meshLimbo.size) return;
+    const dropped = this.data.pruneLocMeshes(); if (!dropped.size) return;
+    for (const [k, m] of dropped) this.meshLimbo.set(k, m);
+    pool.forget(this.poolClient, [...dropped.keys()]);
+    void pool.inflightDone().then(() => { for (const k of dropped.keys()) this.meshLimbo.delete(k); });
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
   /** Radial draw reach of the current quality/view settings in tiles (the far plane + 512 units; cells beyond it are never drawn). */
@@ -232,6 +246,7 @@ export class SceneRenderer {
     for (let level = 0; level < 4; level++) this.dropBatch(batchKey(level, sx, sy));
     this.shadows.remove((sx << 8) | sy);
     this.data.evictSquare(sx, sy);
+    this.pruneMeshes();
   }
   private dropBatch(key: number, release = true) {
     const b = this.batches.get(key); if (!b) return;
@@ -272,7 +287,8 @@ export class SceneRenderer {
   memory() {
     let vertexBytes = 0, indexBytes = 0, vertices = 0;
     for (const b of this.batches.values()) { vertexBytes += b.vboBytes; indexBytes += b.eboBytes; vertices += b.mesh.totalVertices; }
-    return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats() };
+    return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats(), meshLimbo: this.meshLimbo.size,
+      atlasLayers: this.textures.layerOf.size, pickLevels: this.data.pickLocs.size, animLevels: this.data.animLocs.size, workers: this.pool?.size ?? 0 };
   }
   /** Drops all loaded squares (e.g. before loading a different area). */
   clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); this.shadows.clear(); }

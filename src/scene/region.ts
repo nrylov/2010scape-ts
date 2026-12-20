@@ -898,6 +898,24 @@ export class SceneData {
   /** A loc mesh by cache key (worker builds send each mesh once; the main thread keeps them for picking). */
   locMeshByKey(key: string): LocMesh | undefined { return this.locMeshes.get(key) ?? undefined; }
   adoptLocMesh(key: string, mesh: LocMesh) { this.locMeshes.set(key, mesh); this.locMeshKeys.set(mesh, key); }
+  /** Number of cached loc meshes / decoded models (memory bounds, diagnostics). */
+  get cachedMeshes() { return this.locMeshes.size; }
+  get cachedModels() { return this.models.size; }
+  /**
+   * Drops the loc meshes no picking entry of a built level references (main thread, memory bound); returns them by key. Their content is a
+   * pure function of the cache, so a later build simply recreates the same mesh.
+   */
+  pruneLocMeshes(): Map<string, LocMesh> {
+    const keep = new Set<LocMesh>(); for (const list of this.pickLocs.values()) for (const r of list) keep.add(r.mesh);
+    const out = new Map<string, LocMesh>();
+    for (const [k, m] of this.locMeshes) if (m && !keep.has(m)) { out.set(k, m); this.locMeshes.delete(k); }
+    return out;
+  }
+  /** Bounds the model / loc-mesh decode caches (scene workers, between builds): past either limit both are dropped wholesale. */
+  trimCaches(maxModels = 6000, maxMeshes = 12000): boolean {
+    if (this.models.size <= maxModels && this.locMeshes.size <= maxMeshes) return false;
+    this.models.clear(); this.modelSync?.clear(); this.locMeshes.clear(); return true;
+  }
 
   // ---- worker builds (src/workers): main-thread state a build reads, and the side outputs it writes ------------------
   /** Live loc overrides of a square in insertion order (`plane:x:y:class` keyed, as setLive stores them). */

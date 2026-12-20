@@ -100,6 +100,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
     out.mesh = { ...rest, data }; out.cells = cells; out.triTags = triTags; out.wanted = wanted;
     transfer.push(data.buffer); if (triTags) transfer.push(triTags.buffer); if (mesh.shadow) transfer.push(mesh.shadow.buffer);
   } else recycleVertexBuffer(mesh.data.buffer);
+  d.trimCaches(); // keeps `sent`: the main thread still holds what it was sent (it tells us when it drops meshes, 'forget')
   out.ms = performance.now() - t0; out.ioMs = tIo - t0; out.prof = { ...prof };
   post({ t: 'built', id: m.id, result: out }, transfer);
 }
@@ -132,6 +133,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case 'raw': { const w = rawWait.get(m.id); rawWait.delete(m.id); if (!w) break; if (m.raw) w.resolve(m.raw); else w.reject(new Error(m.err ?? 'raw request failed')); break; }
     case 'build': queue = queue.then(() => build(m)).catch(err => post({ t: 'built', id: m.id, err: String((err as Error)?.stack ?? err) })); break;
     case 'evict': queue = queue.then(() => { const c = clients.get(m.client); if (!c) return; c.data.evictSquare(m.sx, m.sy); c.data.bedScene().evictSquare(m.sx, m.sy); c.keys.delete((m.sx << 8) | m.sy); }); break;
+    case 'forget': { const c = clients.get(m.client); if (c) for (const k of m.keys) c.sent.delete(k); break; }
     case 'dispose': queue = queue.then(() => { clients.delete(m.client); }); break;
     case 'recycle': recycleVertexBuffer(m.buf); break;
     case 'tex': void texture(m); break;

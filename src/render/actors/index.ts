@@ -278,6 +278,8 @@ export class ActorSystem {
   /** Advances movement + animation and uploads re-posed vertices. Call once per rendered frame. */
   update(now: number) {
     if (!this.lastNow) this.lastNow = now;
+    // exponential approach of the facing: 0.192 of the remaining angle per 16 ms, scaled to the real frame interval
+    const turnBlend = 1 - Math.pow(1 - 0.012 * 16, Math.max(0, now - this.lastNow) / 16);
     let ready = 0;
     for (const e of this.entries.values()) {
       // movement
@@ -303,7 +305,7 @@ export class ActorSystem {
       let d = e.targetYaw - e.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       const nt = e.input.kind === 'npc' ? e.models?.turn ?? 0 : 0;
       if (nt > 0) { const step = (nt << 3) * (Math.PI * 2 / 16384) * Math.max(0, now - this.lastNow) / 20; e.yaw += Math.max(-step, Math.min(step, d)); } // client: def turn speed << 3 units (of 16384) per 20 ms tick
-      else e.yaw += d * Math.min(1, 0.012 * 16);
+      else e.yaw += d * turnBlend; // frame-rate independent (was 0.192 of the rest per frame: twice as fast at 120 Hz as at 60 Hz)
       if (!e.ready || !e.baseGpu) continue;
       ready++;
       const m = e.models!;
