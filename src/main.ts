@@ -20,6 +20,7 @@ import { mobileActive } from './mobile/mode.ts';
 import { setLayoutFill } from './layout/display.ts';
 import { MobileShell } from './mobile/shell.ts';
 import { installKeyGuard } from './mobile/keyboard.ts';
+import { overlaySprites } from './cache/overlaySprites.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -30,6 +31,7 @@ const params = new URLSearchParams(location.search);
 const mobile = mobileActive();
 setLayoutFill(mobile);
 if (mobile) installKeyGuard(); // before any game key listener (src/mobile/keyboard.ts)
+(window as any).__overlay = overlaySprites; void overlaySprites.load(); // optional ignored icon pack (sprite ids >= 4000); absent -> code-drawn fallbacks
 
 async function boot() {
   // The original boot sequence (cr.a stages, see src/loading): the loading overlay covers the stage until the login screen and its

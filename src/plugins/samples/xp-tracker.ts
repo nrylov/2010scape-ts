@@ -38,7 +38,7 @@ export class XpTrackerPlugin implements Plugin {
       r.gained += e.gained; r.level = e.level; r.xp = e.xp; r.actions++; r.last = now; this.rows.set(e.skill, r);
     });
     ctx.on('logout', () => this.rows.clear());
-    ctx.ui.addPanel({ id: 'panel', icon: () => ctx.ui.sprite(SKILL_SPRITES[0]), tooltip: 'XP Tracker', priority: 10, mount: el => this.mount(el), refresh: el => this.renderPanel(el) });
+    ctx.ui.addPanel({ id: 'panel', icon: () => ctx.ui.sprite(SKILL_SPRITES[0]), packIcon: 'plugin-xp-overall', tooltip: 'XP Tracker', priority: 10, mount: el => this.mount(el), refresh: el => this.renderPanel(el) });
   }
   stop() { this.rows.clear(); }
   reset(skill?: number) { if (skill === undefined) this.rows.clear(); else this.rows.delete(skill); }

@@ -5,6 +5,8 @@
 import { decodeSprites, type SpriteSheet } from './sprite';
 import type { ScriptCache } from './script';
 import { decodeFontMetrics, type NativeFontMetrics } from './font';
+import { overlaySprites } from '../cache/overlaySprites';
+import { OVERLAY_MIN_ID } from '../cache/overlayManifest';
 export interface NativeFont { id: number; metrics: NativeFontMetrics; glyphs: SpriteSheet; }
 export class InterfaceAssets {
   private readonly sprites = new Map<number,Promise<SpriteSheet>>();
@@ -12,9 +14,12 @@ export class InterfaceAssets {
   constructor(private readonly cache: ScriptCache) {}
   sprite(id: number): Promise<SpriteSheet> {
     let value = this.sprites.get(id); if (value) return value;
-    value = this.cache.files(8,id).then(files => { const bytes = files.get(0); if (!bytes) throw new Error(`Sprite ${id} is absent`); return decodeSprites(bytes); });
+    value = id >= OVERLAY_MIN_ID ? overlaySprites.ready.then(ok => ok && overlaySprites.has(id) ? overlaySprites.sheet(id) : this.cacheSprite(id)) : this.cacheSprite(id);
     if (this.sprites.size >= 256) this.sprites.delete(this.sprites.keys().next().value!);
     this.sprites.set(id,value); value.catch(() => { if (this.sprites.get(id) === value) this.sprites.delete(id); }); return value;
+  }
+  private cacheSprite(id: number): Promise<SpriteSheet> {
+    return this.cache.files(8,id).then(files => { const bytes = files.get(0); if (!bytes) throw new Error(`Sprite ${id} is absent`); return decodeSprites(bytes); });
   }
   font(id: number): Promise<NativeFont> {
     let value = this.fonts.get(id); if (value) return value;

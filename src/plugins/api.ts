@@ -202,6 +202,8 @@ export interface SidebarPanelSpec {
   id: string;
   /** Toolbar icon: a short text/emoji, or a function returning an image (e.g. an original sprite via ctx.ui.sprite). */
   icon: string | (() => CanvasImageSource | undefined);
+  /** Optional overlay-pack icon name (e.g. 'skill-attack', 'plugin-notes'; see docs/MOBILE-PLAN.md section 9). Used instead of `icon` while the pack is present. */
+  packIcon?: string;
   tooltip: string;
   /** Lower sorts first (the plugin configuration button is always first). */
   priority?: number;

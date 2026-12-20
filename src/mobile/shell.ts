@@ -13,11 +13,21 @@ import { computeMobileLayout, fitInto, unmagnify, STONE_ORDER, type Insets, type
 import { TouchInput, SHELL_ATTR, type TouchSurface } from './touch.ts';
 import { VirtualKeyboard, pressKey } from './keyboard.ts';
 import { drawGlyph, type Glyph, STONE_BG, STONE_EDGE, STONE_HI, GOLD, PARCH } from './icons.ts';
+import { overlaySprites } from '../cache/overlaySprites.ts';
 import { storeChoice, storedChoice, type MobileChoice } from './mode.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
 interface UiPrefs { collapsed: boolean; magnify: boolean | null; chat: boolean; invertX: boolean; invertY: boolean; drag: boolean }
 const PREFS_KEY = 'rs623-mobile-ui';
+/** Overlay-pack icon for a hotkey glyph (docs/MOBILE-PLAN.md section 9): the dedicated hotkey sprite, else a generic pack icon; undefined -> the code-drawn glyph. */
+const PACK_FALLBACK: Partial<Record<Glyph, string>> = { plugins: 'plugin-config', panel: 'plugin-search' };
+/** The original stone widget (the clickable one) shows a highlight sprite only while its panel is open (746:36..51 in the cache: sprite -1 idle, 1836 open). */
+export function selectedStones(list: { name: string; sprite: number }[]): Set<string> {
+  return new Set(list.filter(s => s.sprite > 0).map(s => s.name));
+}
+export function packGlyph(g: Glyph): HTMLCanvasElement | undefined {
+  return overlaySprites.canvas(`hotkey-${g}`) ?? (overlaySprites.hasName(`hotkey-${g}`) || !PACK_FALLBACK[g] ? undefined : overlaySprites.canvas(PACK_FALLBACK[g]!));
+}
 type Hit = { widget: { id: number; childIndex: number; parent: number; options: readonly (string | null)[]; listeners: Map<number, unknown[]> }; x: number; y: number; w: number; h: number; clip: [number, number, number, number] };
 
 const CSS = `
@@ -72,6 +82,7 @@ export class MobileShell {
     for (const m of this.mags.keys()) this.touch.setRemap(m, () => this.mapper(m));
     d.sidebar.setDrawer(true);
     this.buildHotkeys(); this.buildStones(); this.buildMore();
+    this.offs.push(overlaySprites.onChange(() => this.paintHotkeys())); // the optional icon pack arrives after the shell is built
     const onResize = () => this.apply();
     window.addEventListener('resize', onResize); window.addEventListener('orientationchange', onResize);
     this.offs.push(() => { window.removeEventListener('resize', onResize); window.removeEventListener('orientationchange', onResize); });
@@ -178,7 +189,10 @@ export class MobileShell {
     for (const [k, b] of this.hot) {
       const c = b.firstChild as HTMLCanvasElement, g = (b as unknown as { glyph: Glyph }).glyph;
       c.width = c.height = Math.round(size * dpr); c.style.width = c.style.height = `${size}px`;
-      const x = c.getContext('2d')!; x.setTransform(dpr, 0, 0, dpr, 0, 0); drawGlyph(x, k === 'collapse' && this.prefs.collapsed ? 'expand' : g, size, on[k]);
+      const x = c.getContext('2d')!; x.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const glyph = k === 'collapse' && this.prefs.collapsed ? 'expand' : g, pack = packGlyph(glyph);
+      if (pack) { x.clearRect(0, 0, size, size); x.imageSmoothingEnabled = pack.width * 2 > size * dpr; const s = Math.min(size / pack.width, size / pack.height, Math.max(1, Math.floor(size / Math.max(pack.width, pack.height)))), w = pack.width * s, h = pack.height * s; x.drawImage(pack, (size - w) / 2, (size - h) / 2, w, h); }
+      else drawGlyph(x, glyph, size, on[k]);
       b.setAttribute('aria-pressed', String(!!on[k]));
     }
   }
@@ -210,6 +224,7 @@ export class MobileShell {
   /** Copies the original stone pixels (background, selection highlight and icon) into the rail buttons. */
   private refreshStones(ui: Rs623Ui) {
     const top = ui.runtime.state.top, hits = ui.painter.hits as unknown as Hit[];
+    const selected = selectedStones(this.stones.map(st => ({ name: st.name, sprite: (hits.find(q => q.widget.id >>> 16 === top && q.widget.childIndex < 0 && q.widget.options?.[0] === st.name)?.widget as { sprite?: number } | undefined)?.sprite ?? -1 })));
     for (const st of this.stones) {
       const h = hits.find(q => q.widget.id >>> 16 === top && q.widget.childIndex < 0 && q.widget.options?.[0] === st.name);
       st.rect = h ? { x: h.x, y: h.y, w: h.w, h: h.h } : undefined;
@@ -219,8 +234,21 @@ export class MobileShell {
       if (c.width !== h.w || c.height !== h.h) { c.width = h.w; c.height = h.h; }
       const fit = Math.max(1, Math.min((L.stoneW - 2) / h.w, (L.stoneH - 2) / h.h));
       c.style.width = `${Math.floor(h.w * fit)}px`; c.style.height = `${Math.floor(h.h * fit)}px`;
+      const bg = overlaySprites.canvas(selected.has(st.name) && overlaySprites.hasName('stone-bg-selected') ? 'stone-bg-selected' : 'stone-bg');
+      if (bg) { this.paintPackStone(ui, st.canvas, bg, h, hits); continue; }
       const x = c.getContext('2d')!; x.clearRect(0, 0, c.width, c.height); x.drawImage(ui.canvas, h.x, h.y, h.w, h.h, 0, 0, h.w, h.h);
     }
+  }
+
+  /** Pack stone: the pack's stone background (selected variant for the open panel) with the original stone's icon drawn centred on it. */
+  private paintPackStone(ui: Rs623Ui, c: HTMLCanvasElement, bg: HTMLCanvasElement, stone: Hit, hits: Hit[]) {
+    if (c.width !== bg.width || c.height !== bg.height) { c.width = bg.width; c.height = bg.height; }
+    const L = this.layout!, fit = Math.max(1, Math.min((L.stoneW - 2) / bg.width, (L.stoneH - 2) / bg.height));
+    c.style.width = `${Math.floor(bg.width * fit)}px`; c.style.height = `${Math.floor(bg.height * fit)}px`;
+    const x = c.getContext('2d')!; x.clearRect(0, 0, c.width, c.height); x.drawImage(bg, 0, 0);
+    // the stone's icon is the sprite widget wholly inside the stone rectangle (746:20..35 in the cache), not the stone itself
+    const icon = hits.find(q => q.widget !== stone.widget && q.w < stone.w && q.h < stone.h && q.x >= stone.x && q.y >= stone.y && q.x + q.w <= stone.x + stone.w && q.y + q.h <= stone.y + stone.h && ((q.widget as { sprite?: number }).sprite ?? 0) > 0);
+    if (icon) { const s = Math.max(1, Math.floor(Math.min(bg.width / stone.w, bg.height / stone.h))); x.imageSmoothingEnabled = false; x.drawImage(ui.canvas, icon.x, icon.y, icon.w, icon.h, Math.round((bg.width - icon.w * s) / 2), Math.round((bg.height - icon.h * s) / 2), icon.w * s, icon.h * s); }
   }
 
   // ---- magnifiers (original panel / chat pixels, touches mapped back) ----

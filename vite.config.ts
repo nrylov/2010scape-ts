@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import { existsSync, readFileSync } from 'node:fs';
+import { resolve, basename } from 'node:path';
 import { homedir } from 'node:os';
 const relay = `127.0.0.1:${process.env.RELAY_PORT ?? 59320}`;
 
@@ -17,9 +18,23 @@ function devKeys(): Plugin {
   };
 }
 
+/** Dev/preview only (never part of dist/): serves the optional ignored overlay sprite pack under /mobile-assets/ (src/cache/overlaySprites.ts).
+ *  MOBILE_ASSETS_DIR overrides local/mobile-assets; a missing directory or file is a plain 404 so the client keeps its code-drawn icons. */
+function mobileAssets(): Plugin {
+  const dir = () => resolve(process.env.MOBILE_ASSETS_DIR ?? 'local/mobile-assets');
+  const handler = (req: { url?: string }, res: { statusCode: number; setHeader(k: string, v: string): void; end(b?: Buffer | string): void }) => {
+    const name = basename(decodeURIComponent((req.url ?? '').split('?')[0]));
+    const file = resolve(dir(), name);
+    if (!name || name.startsWith('.') || !file.startsWith(dir() + '/') || !existsSync(file)) { res.statusCode = 404; res.end('no pack'); return; }
+    res.setHeader('content-type', name.endsWith('.json') ? 'application/json' : name.endsWith('.png') ? 'image/png' : 'application/octet-stream');
+    res.setHeader('cache-control', 'no-cache'); res.end(readFileSync(file));
+  };
+  return { name: 'mobile-assets', configureServer: s => { s.middlewares.use('/mobile-assets', handler); }, configurePreviewServer: s => { s.middlewares.use('/mobile-assets', handler); } };
+}
+
 const proxy = { '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` };
 export default defineConfig({
-  plugins: [devKeys()],
+  plugins: [devKeys(), mobileAssets()],
   server: { host: '127.0.0.1', port: Number(process.env.WEB_PORT ?? 59330), proxy: {
     '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` } },
   preview: { host: process.env.PREVIEW_HOST ?? '127.0.0.1', port: Number(process.env.PREVIEW_PORT ?? 59331), proxy },

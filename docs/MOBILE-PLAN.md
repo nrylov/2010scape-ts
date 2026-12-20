@@ -120,15 +120,34 @@ primary pointer with touch points (phones/tablets). Mobile forces the resizable 
 
 ## 9. Assets
 Committed parts draw nothing Jagex-made: stone buttons copy the live original stone pixels from the interface canvas; hotkey glyphs
-are drawn in TS on canvas in the 623 stone palette. An optional overlay pack can be dropped in ignored `local/mobile-assets/`
-(served at `/local-assets/mobile/` by nothing yet: deferred) with ideal extra sprites:
-- hotkey icons: keyboard, chat bubble, magnifier/expand, hand/drag, plugin gear, more/ellipsis, collapse arrow, fullscreen (OSRS
-  Mobile style 32x32 stone buttons);
-- a mobile stone background (larger 44x54 stone frame) so stones do not need to be up-scaled;
-- a long-press progress ring and a tap marker;
-- PWA icons (192/512 px) from the 623 logo.
-In the cache these would ideally live as extra sprite groups in archive 8 (ids >= 4000, unused in 623) so the interface painter
-could use them; never commit them.
+are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite pack** replaces/extends them when present (never committed):
+
+- **Where**: `local/mobile-assets/` (git-ignored via `local/`): flat PNG files + `manifest.json`
+  `{version:1, sprites:{name:{file,w,h,id}}}`. The dev/preview server serves it at `/mobile-assets/` (vite plugin in `vite.config.ts`;
+  `MOBILE_ASSETS_DIR` overrides the directory; never copied into `dist/`). Absent pack = 404 = every code-drawn fallback stays.
+- **Import**: `bun tools/import-mobile-assets.ts <sourceDir> [--only <regex>] [--map aliases.json] [--clean] [--dry]` copies PNGs (read-only
+  source, size-sniffed, max 1024 px), names them (alias table for RuneLite/Scorpia file names, else the file's own canonical name, else
+  `import-<name>`), assigns ids and writes the manifest. Re-running adds to the pack and keeps ids. Output outside `local/` is refused.
+- **Ids** (`src/cache/overlayManifest.ts`; ids >= 4000 are unused by the 623 cache): 4000-4011 `hotkey-{keyboard,chat,panel,drag,plugins,more,
+  collapse,expand,fullscreen,settings,logout,world-switch}`; 4020-4025 `stone-bg`, `stone-bg-selected`, `tap-marker`, `long-press-ring`,
+  `app-icon-192/512`; 4030-4040 `plugin-{config,config-edit,notes,search,hide,star,switcher,menu-swapper,tile-packs,open-rs,xp-overall}`;
+  4100-4124 `skill-<name>` (623 skill order); everything else from 4300 up (stable across re-imports).
+- **Lookup**: `src/cache/overlaySprites.ts`. `InterfaceAssets.sprite(id)` answers ids >= 4000 from the pack (one-frame `SpriteSheet`), so the
+  UI painter, `ctx.ui.sprite(id)` and plugin overlays use the same path as cache sprites; `overlaySprites.canvas(name)` serves DOM code.
+- **Wired**: mobile hotkeys (`hotkey-<glyph>`, fallbacks `plugin-config` for Plugins and `plugin-search` for the magnifier), side stones
+  (`stone-bg`/`stone-bg-selected` backgrounds with the original stone icon centred; selected = the open panel's stone), plugin sidebar
+  (configuration and hide buttons, `SidebarPanelSpec.packIcon` for panel buttons; the XP tracker uses `plugin-xp-overall`).
+  Not wired yet: `tap-marker`, `long-press-ring`, `hotkey-fullscreen/settings/logout/world-switch`, `app-icon-*` (PWA manifest).
+- **Sources searched (Dec 2026, read only)**: `~/Repositories/newserver/packages/client-web` (Scorpia web client: `public/runelite/` RuneLite sidebar
+  + 24 skill icons incl. sailing, `build/gameframe317/` 317-era frame pieces, `mode-icons/` chat crowns), `~/Repositories/tsps/client/public/runelite`
+  (same plus Quest Helper icons), `scorpia-web` (site logo/favicon/banners only), `2010scape-client-mobile-osrs` (PWA icons 192/512, docs
+  screenshots), `rs2011-ts` (docs screenshots only). **None contains OSRS-Mobile hotkey icons, mobile stone frames, tap/long-press art, or
+  prayer/status/potion icons as files**: the Scorpia client reads OSRS-Mobile art (sprite ids such as `OSM_*` 1615-1621, `KEYBOARD_KEY_*`
+  1612-1614, in `runelite/api/gameval/SpriteID.ts`) at run time from the Jagex OSRS cache in `newserver/caches/`. Extracting those means decoding
+  OSRS cache archive 8 into PNGs and dropping them into a source dir under the names above; not done here.
+- **Licence**: RuneLite icons are BSD-2-Clause (RuneLite contributors), but the art they depict (skills, notes, config) follows Jagex's look;
+  OSRS cache sprites, `gameframe317` and all Jagex-derived art are Jagex property. Nothing from the pack is committed; each operator imports their
+  own copy locally. Keep the RuneLite `LICENSE.md` next to any redistributed copy of those files. Our own PWA icons are project art.
 
 ## 10. Status (Phase 2, 2026-12-20)
 Implemented: `src/mobile/{mode,gestures,touch,keyboard,icons,shell}.ts`, `src/layout/mobile.ts`, fill rule in `src/layout/display.ts`,
@@ -151,4 +170,4 @@ physical iPhone/Android device (safe-area values, real soft keyboards, browser c
 Phase 2 (this change): mode/toggle, gestures, touch dispatch, camera nudge, mobile layout + fill scaling, rails with original stones,
 panel/chat magnifier, keyboard bridge, sidebar drawer, viewport/PWA meta, unit tests, WebKit emulation screenshots.
 Deferred: single-tap mode and tap-to-drop hotkeys, configurable hotkeys/loadouts, minimap collapse/zoom, haptics, landscape lock
-prompt, orientation-change resume checks on real devices, asset overlay loader, real iOS/Android verification.
+prompt, orientation-change resume checks on real devices, real iOS/Android verification. Phase 3 added the overlay sprite loader (section 9).

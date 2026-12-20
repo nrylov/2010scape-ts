@@ -1,6 +1,7 @@
 import type { PluginManager } from './manager.ts';
 import { PluginPanel } from './panel.ts';
 import type { PanelItem } from './ui-hub.ts';
+import { overlaySprites } from '../cache/overlaySprites.ts';
 
 /** Toolbar strip and panel widths (CSS px). RuneLite: a ~25 px navigation strip and a 225 px plugin panel. */
 export const TOOLBAR_W = 30, PANEL_W = 250;
@@ -48,6 +49,7 @@ export class PluginSidebar {
   private readonly timer: number;
   private readonly offs: (() => void)[] = [];
   private lastRight = -1;
+  private hideButton!: HTMLButtonElement;
   /** Mobile mode (docs/MOBILE-PLAN.md section 6): no reserved width, the toolbar and panel open as an overlay drawer on demand. */
   private drawer = false;
   private drawerShown = false;
@@ -67,7 +69,9 @@ export class PluginSidebar {
     this.config.button.title = 'Plugin configuration (Alt+P)';
     const grow = document.createElement('div'); grow.className = 'rsb-grow';
     const hide = document.createElement('button'); hide.type = 'button'; hide.textContent = '»'; hide.title = 'Hide the sidebar (Alt+Shift+P)'; hide.className = 'rsb-hide'; hide.onclick = () => this.setHidden(true);
+    this.hideButton = hide;
     this.tools.append(grow, hide);
+    this.offs.push(overlaySprites.onChange(() => this.packTools())); this.packTools();
     this.offs.push(plugins.ui.onChange(w => { if (w === 'panels') this.syncPanels(); }));
     plugins.ui.openPanel = key => this.activate(key);
     const onKey = (e: KeyboardEvent) => { if (e.type === 'keydown' && e.altKey && e.shiftKey && e.code === 'KeyP') { this.setHidden(!this.state.hidden); e.preventDefault(); e.stopImmediatePropagation(); } };
@@ -135,7 +139,23 @@ export class PluginSidebar {
     }
     this.apply();
   }
+  /** A copy of an overlay-pack icon for a toolbar button, or undefined when the pack (or that icon) is not there. */
+  private packNode(name: string | undefined): HTMLCanvasElement | undefined {
+    const src = name ? overlaySprites.canvas(name) : undefined; if (!src) return undefined;
+    const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; c.className = 'rsb-pack'; c.getContext('2d')!.drawImage(src, 0, 0); return c;
+  }
+  /** Swaps the fixed toolbar buttons (plugin configuration, hide) to pack icons once the pack is loaded; the text/gear fallbacks stay otherwise. */
+  private packTools() {
+    for (const [btn, name] of [[this.config.button, 'plugin-config'], [this.hideButton, 'plugin-hide']] as const) {
+      if (btn.dataset.pack === name) continue; const n = this.packNode(name); if (!n) continue;
+      btn.replaceChildren(n); btn.dataset.pack = name;
+    }
+    for (const v of this.panes.values()) this.icon(v);
+  }
   private icon(v: { item: PanelItem; button: HTMLButtonElement; iconKey: string }) {
+    const pk = v.item.spec.packIcon;
+    if (pk) { if (v.iconKey === `pack:${pk}`) return; const n = this.packNode(pk); if (n) { v.button.replaceChildren(n); v.iconKey = `pack:${pk}`; return; } }
+    if (v.iconKey.startsWith('pack:')) v.iconKey = '';
     const ic = v.item.spec.icon;
     if (typeof ic === 'string') { if (v.iconKey !== ic) { v.button.textContent = ic; v.iconKey = ic; } return; }
     if (v.iconKey === 'img') return;
@@ -146,7 +166,7 @@ export class PluginSidebar {
   }
   private refresh() {
     for (const v of this.panes.values()) {
-      if (v.iconKey !== 'img' && typeof v.item.spec.icon !== 'string') this.icon(v);
+      if (v.item.spec.packIcon ? v.iconKey !== `pack:${v.item.spec.packIcon}` : v.iconKey !== 'img' && typeof v.item.spec.icon !== 'string') this.icon(v);
       if (this.state.active === v.item.key && v.mounted && v.item.spec.refresh) this.plugins.guard(v.item.plugin, 'panel refresh', () => v.item.spec.refresh!(v.body));
     }
   }
