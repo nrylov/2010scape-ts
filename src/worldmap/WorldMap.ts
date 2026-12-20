@@ -64,7 +64,7 @@ export class WorldMap {
   private buf: HTMLCanvasElement | null = null; private bufKey = '';
   private overview: HTMLCanvasElement | null = null; private overviewKey = '';
   /** drag state: ei.d 0 idle / 1 pressed / 2 dragging */
-  private drag = { state: 0, sx: 0, sy: 0, cx: 0, cy: 0, moved: false };
+  private drag = { state: 0, sx: 0, sy: 0, px: 0, py: 0, cx: 0, cy: 0, moved: false, pending: false, w: 0, h: 0 };
   /** element under the pointer (label hit test) */
   hover: Ff | null = null;
   errors: string[] = [];
@@ -225,6 +225,7 @@ export class WorldMap {
       if (dx === 0 && dy === 0) this.panX = this.panY = -1;
       this.clampCentre();
     }
+    this.dragCycle();
     if (this.flashCount > 0 && --this.flashTimer === 0) { this.flashTimer = 100; this.flashCount--; }
   }
   private clampCentre() {
@@ -245,22 +246,31 @@ export class WorldMap {
     const t = mapToWorld(a, this.cx + dx + m.originX, this.cy + dy + m.originY);
     return t ? { x: t.x, y: t.y } : null;
   }
+  /** A press is acted on by the next 20 ms cycle, at the pointer position of that cycle (client.java:1775 reads the live mouse). */
   pointerDown(px: number, py: number, w: number, h: number) {
-    if (this.progress < 100) return;
-    const m = this.map, a = this.area; if (!m || !a) return;
-    const dx = Math.trunc(((px - w / 2) * 2) / this.zoom), dy = Math.trunc(-(((py - h / 2) * 2) / this.zoom));
+    if (this.progress < 100 || !this.map || !this.area) return;
+    this.drag = { state: 1, sx: px, sy: py, px, py, cx: this.cx, cy: this.cy, moved: false, pending: true, w, h };
+    this.host.invalidate();
+  }
+  private pressCycle() {
+    const d = this.drag, m = this.map, a = this.area; d.pending = false;
+    if (!m || !a) return;
+    d.sx = d.px; d.sy = d.py; d.cx = this.cx; d.cy = this.cy;
+    const dx = Math.trunc(((d.px - d.w / 2) * 2) / this.zoom), dy = Math.trunc(-(((d.py - d.h / 2) * 2) / this.zoom));
     const t = mapToWorld(a, this.cx + dx + m.originX, this.cy + dy + m.originY);
     if (t) this.host.sendClick((t.plane << 28) | (t.x << 14) | t.y);
-    this.drag = { state: 1, sx: px, sy: py, cx: this.cx, cy: this.cy, moved: false };
   }
-  pointerMove(px: number, py: number) {
+  /** The client samples the held pointer once per 20 ms cycle (client.java:1795): moves only record the position, `cycle()` pans. */
+  pointerMove(px: number, py: number) { const d = this.drag; if (d.state === 0) return; d.px = px; d.py = py; this.host.invalidate(); }
+  private dragCycle() {
     const d = this.drag; if (d.state === 0) return;
-    if (d.state === 1 && (px !== d.sx || py !== d.sy)) d.state = 2;
+    if (d.pending) this.pressCycle();
+    if (d.state === 1 && (d.px !== d.sx || d.py !== d.sy)) { d.state = 2; d.cx = this.cx; d.cy = this.cy; }
     if (d.state === 2) {
       d.moved = true; this.panX = this.panY = -1;
-      this.cx = d.cx + Math.trunc(((d.sx - px) * 2) / this.zoomTarget);
-      this.cy = d.cy - Math.trunc(((d.sy - py) * 2) / this.zoomTarget);
-      this.clampCentre(); this.host.invalidate();
+      this.cx = d.cx + Math.trunc(((d.sx - d.px) * 2) / this.zoomTarget);
+      this.cy = d.cy - Math.trunc(((d.sy - d.py) * 2) / this.zoomTarget);
+      this.clampCentre();
     }
   }
   pointerUp() { this.drag.state = 0; }

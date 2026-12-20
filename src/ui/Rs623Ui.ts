@@ -459,16 +459,17 @@ export class Rs623Ui {
             }
             if (me.button !== 0) { if (over) ev.stopPropagation(); return; }
             this.input.press(p.x, p.y);
-            if (!over) { return; }
-            swallow(ev);
             const wmHit = this.painter.hits.filter((h) => (h.widget.contentType === 1400 || h.widget.contentType === 1401) && p.x >= h.clip[0] && p.y >= h.clip[1] && p.x < h.clip[2] && p.y < h.clip[3]).pop();
             if (wmHit) {
                 // client.java:1775 / 1830: the map view pans by dragging, the overview jumps to the pressed spot
                 const overview = wmHit.widget.contentType === 1401;
                 this.wmDrag = { x: wmHit.x, y: wmHit.y, w: wmHit.w, h: wmHit.h, overview };
                 if (overview) this.worldMap.overviewClick(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h); else this.worldMap.pointerDown(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h);
-                this.dirty = true; return;
+                swallow(ev); this.dirty = true; return;
             }
+            if (!over) { return; }
+            swallow(ev);
+
             const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
             if (mt) { this.onMinimapWalk!(mt.x, mt.y, mt.yaw, mt.fineX, mt.fineY); return; }
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
