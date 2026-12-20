@@ -607,7 +607,7 @@ export class SceneRenderer {
     gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1);
     gl.uniform1f(u.u_shadowSize, 0); gl.uniform1i(u.u_shadow, 2); gl.uniform1f(u.u_time, 0); gl.uniform1f(u.u_yaw, 0);
     const useTex = this.textures.ready;
-    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 0); gl.uniform1i(u.u_alphaCoverage, 0); gl.uniform1i(u.u_waterFx, 0);
+    gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 6); gl.uniform1i(u.u_alphaCoverage, 0); gl.uniform1i(u.u_waterFx, 0);
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.mapTexture); gl.uniform1i(u.u_layerMap, 3); }

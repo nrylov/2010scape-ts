@@ -382,6 +382,29 @@ export class Painter {
         const r = rows[my]; return mx >= r.x0 && mx <= r.x1;
     }
 
+    private readonly tintScratch = document.createElement("canvas");
+    /** g.java: a map-scene sprite sits on the loc's footprint (left edge, top row) and rotates with the minimap texture. */
+    private paintMapScene(c: CanvasRenderingContext2D, i: import("./minimapHost").MinimapIconRef, wx: number, wy: number, Z: number) {
+        const sc = i.scene!, s = this.sprites.get(i.spriteId), f = s?.sheet.frames[0], fc = s?.frames[0];
+        if (!s || !f || !fc) return;
+        const k = Z / 4, natW = s.sheet.width, natH = s.sheet.height, odd = (sc.rot & 1) === 1;
+        // box on the map (after rotation) and the sprite's own drawn size (before rotation), in 1/4-tile units
+        const bw = sc.scaled ? 4 * sc.tilesW : odd ? natH : natW, bh = sc.scaled ? 4 * sc.tilesH : odd ? natW : natH;
+        const dw = (odd ? bh : bw) * k, dh = (odd ? bw : bh) * k, mx = dw / natW, my = dh / natH;
+        const left = (i.x - wx) * Z, top = (wy - i.y - 1) * Z - (sc.tilesH - 1) * Z;
+        c.save();
+        c.imageSmoothingEnabled = sc.scaled;
+        c.translate(left + (bw * k) / 2, top + (bh * k) / 2); c.rotate((sc.rot * Math.PI) / 2);
+        let img: CanvasImageSource = fc;
+        if (sc.colour) {
+            const t = this.tintScratch; t.width = fc.width; t.height = fc.height;
+            const tc = t.getContext("2d")!; tc.globalCompositeOperation = "source-over"; tc.clearRect(0, 0, t.width, t.height);
+            tc.drawImage(fc, 0, 0); tc.globalCompositeOperation = "source-in"; tc.fillStyle = "#" + sc.colour.toString(16).padStart(6, "0"); tc.fillRect(0, 0, t.width, t.height); img = t;
+        }
+        c.drawImage(img, -dw / 2 + f.offsetX * mx, -dh / 2 + f.offsetY * my, fc.width * mx, fc.height * my);
+        c.restore();
+    }
+
     private paintMinimap(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
         this.animating = true;
         const snap = this.s.minimap!.snapshot();
@@ -397,6 +420,7 @@ export class Painter {
                 const img = t.canvas ?? this.image(t.url);
                 if (img) c.drawImage(img, (t.baseX - snap.worldX) * Z, (snap.worldY - t.baseY - t.size) * Z, t.size * Z, t.size * Z);
             }
+            for (const i of snap.icons) if (i.scene) this.paintMapScene(c, i, snap.worldX, snap.worldY, Z);
             c.restore();
             // Upright sprites placed on rotated positions (function icons, dots).
             const place = (tx: number, ty: number) => {
@@ -405,6 +429,7 @@ export class Painter {
             };
             const radius = Math.min(mw, mh) / 2 + 8;
             for (const i of snap.icons) {
+                if (i.scene) continue;
                 const p = place(i.x, i.y);
                 if ((p.x - cx) ** 2 + (p.y - cy) ** 2 > radius * radius) continue;
                 const s = this.sprites.get(i.spriteId);

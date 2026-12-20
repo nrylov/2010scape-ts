@@ -123,6 +123,7 @@ void main() {
   float occ = 1.0;
   vec3 n = normalize(v_normal);
   int flags = int(v_flags + 0.5);
+  if (u_debug == 6 && (flags & 4) == 0) discard; // minimap top-down: terrain only (the original draws loc shapes as lines/icons)
   bool water = (flags & 1) != 0;
   if (water) { shoreDepth = alpha * 4.0; alpha = 1.0; } // water vertices carry the distance to the shore (tiles / 4) in their alpha byte
   vec3 tc = vec3(1.0);

@@ -155,7 +155,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true, mapFunction: -1 };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true, mapFunction: -1, mapScene: -1, mapSceneRotates: false, mapSceneRotation: 0 };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -171,6 +171,8 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 14) t.sizeX = r.u8(); else if (op === 15) t.sizeY = r.u8();
     else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) t.interactType = r.u8(); if (op === 17) t.solid = false; }
     else if (op === 21) { t.contourType = 1; }
+  /** fga.pb (opcode 102): map-scene id drawn on the minimap instead of wall lines, -1 = none; fga.Sb (opcode 97) rotates it by fga.k (opcode 101). */
+  mapScene: number; mapSceneRotates: boolean; mapSceneRotation: number;
     else if (op === 22) t.mergeNormals = true;
     else if (op === 23) { /* model clipped */ }
     else if (op === 24) { t.seqId = u16(); if (t.seqId === 65535) t.seqId = -1; }
@@ -207,10 +209,11 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 93) { t.contourType = 3; t.contourParam = r.u16(); } // fga.V = u16: footprint/clamp bytes of the tilt contour
     else if (op === 94) t.contourType = 4;
     else if (op === 95) { t.contourType = 5; t.contourParam = r.i16(); }
+    else if (op === 97) t.mapSceneRotates = true;
     else if (op === 99 || op === 100) r.take(3);
-    else if (op === 101 || op === 104) r.u8();
+    else if (op === 101) t.mapSceneRotation = r.u8(); else if (op === 104) r.u8();
     else if (op === 107) { t.mapFunction = r.u16(); if (t.mapFunction === 65535) t.mapFunction = -1; }
-    else if (op === 102) r.u16();
+    else if (op === 102) { t.mapScene = r.u16(); if (t.mapScene === 65535) t.mapScene = -1; }
     else if (op === 106) r.take(r.u8() * 3);
     else if (op === 160) r.take(r.u8() * 2);
     else if (op === 162) { t.contourType = 3; t.contourParam = r.i32(); }
