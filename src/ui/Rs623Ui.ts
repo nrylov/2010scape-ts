@@ -305,11 +305,11 @@ export class Rs623Ui {
             this.onViewportChange?.(rect);
         }
     }
+    get viewportRect() { return this.viewport; }
     /** Receives type-99 server messages (developer console lines). */
     onConsoleMessage?: (text: string) => void;
     /** Requests a repaint (host-driven widget changes). */
     repaint() { this.dirty = true; }
-    get viewportRect() { return this.viewport; }
     get isActive() { return this.runtime.state.top >= 0; }
 
     // ---- input ----
