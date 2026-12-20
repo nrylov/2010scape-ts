@@ -55,9 +55,37 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Minimap: underlay/overlay colours at light 96 with the 0.95 minimap palette, overlay shapes, wall lines.
 - Picking: ray vs terrain height field (bisection), inverse of the last frame's view-projection.
 
+## W10 fidelity pass 2 (2026-12-19; tests: `bun tests/w10-ref.ts` reference captures, harness poses via `tests/render-shot.ts`)
+- Sky / fog: the 623 GL path draws NO sky backdrop; the clear colour is the fog colour (kga.ja). A region without a lighting record, or a record without
+  the fog flag, uses the default fog 0xC8C0A8 (`gba` / `wj.O`). The lighting record changes linearly over 5000 ms when the player crosses into another
+  square (`uba.a`, `ii.b(5000, ..)`; `SceneRenderer.setEnvironment`). The six sky materials of a record (`gba.l`, kga.a(IIIIII) -> hg/sa) only form the
+  reflection cube of water and environment-mapped materials; the cache's sky sprites 1734-1739 are byte-identical, so the cube is one texture on all faces.
+- Ground (`SceneData.emitTile`, tables in `scene/tiletables.ts`, decompiled `ks`): the HD tile builder: 13 local points, the ring/priority/source-mask
+  blend logic (`buildRing`), simple / fan / fan-blend triangle tables with side-split triangles and corner-cut shapes 13/14, plain-tile diagonal chosen from
+  the surrounding underlay ids, vertex material = the texture of the tile owning the corner / quadrant, base = smallest (scale, texture) key drawn opaque
+  and one blend layer weighted per vertex. Limits: the original allows 3 materials per triangle, the vertex layout keeps 2 (2.9 % of the ground
+  triangles in the Lumbridge window have 3; the third falls back to the base); the blend layer uses the base layer's texture scale; the claim that
+  the original only blends where neighbouring tiles share the exact colour was not found in `ks` (blending is gated by the overlay blend flag, shape
+  coverage and priority, never by colour equality).
+- Atlas paging (`render/textures.ts`): vertices carry the global material id (+1); an R32F map texture (`u_layerMap`) resolves id -> layer in the shader.
+  512 layers, per-batch pins (`prepare(data, batchKey)` / `release`), least-recently-prepared unpinned layers are evicted when a new material needs one,
+  a full atlas of pinned layers leaves the material untextured (counter `overflow`). Generation stays time-sliced through the atlas queue.
+- Water (high preset; `render/water.ts`, `waterGpu.ts`, shader `u_waterFx`): the client's 128x128x16 noise volume (fg seed 419684, 8 octaves, 0.6
+  persistence) is generated in the browser and is byte-identical to the original's (80 ms); normal volume = or.a's relief shader on the CPU; surface =
+  dca fragment shader (reflect view ray on the animated normal, sky cube lookup, fresnel * shore alpha, sun specular, fog). Vertex alpha carries the
+  distance to the shore in tiles (the original's per-vertex bed depth needs bed heights the builder does not model); the shore ramp (1.5 tiles), the
+  volume scale (8 tiles per repeat) and the 40 s period are not derived (em/dca texture-matrix inputs unknown). Shader 4 water (em: waves/foam) and
+  fountain water (shader 2 param 3, `mea` environment mapping) are not done; the default sky cube for regions without a sky record is the title set 682-687.
+- Particles (`render/particles`): emitter types (archive 27 group 0), forces (group 1), emitters attached to model faces (Type 1 model footer flag 2,
+  `scene/model.ts`; 152 emitter models used to fail to decode), spawned per 20 ms tick at random points of the face, normal +- yaw/pitch window, constant
+  forces (gravity 8, wind 9), colour/alpha/size/speed ramps, billboards sorted far to near, SRC_ALPHA, no depth write, scene fog; high preset only. Not
+  done: positional fields, drag, scene collision / kill-below-ground, particles of spot animations / NPCs / interfaces, the Particles A/B counter,
+  detail-level gating. Lumbridge's courtyard fountain (loc 36781) has no emitter: its models carry none; test cases are Falador 3038,3353 and Varrock 3212,3428.
+- Bloom / post effects: none in the 623 GL path (searched `kga`, `dda`, the shader sources dca/em/mea/or): no HDR or post-processing pass exists.
+
 ## Known gaps / unverified
-- Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). No sky box (clear colour = fog colour, or a stand-in blue when the fog colour is black), no bloom, no particles; ground blending keeps 2 of up to 4 materials per triangle and skips the original's extra corner triangles (np.z/blArray); the title scene (`loadRegion`, ground level only) still shows roofless huts.
-- Water is a flat tint + shimmer, not the original shader; material animation (animU/animV, fountain scroll) and material blanch/brightness are not applied. Overlay opcode 14/13 (depth/underwater colour) unused.
+- Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
+- Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.
 - Actors: no face priorities (possible z-fighting between layered clothing), no interleaved/masked animations (e.g. attack while walking), no equipment animation offsets, actor normals are from the rest pose, no head icons/hit splats/names, projectiles/spot animations missing, NPC multi-form transforms not resolved.
 - Locs: animated locs (seq) are drawn in rest pose; contour types 2-5 ignored; multi-state locs and live loc changes: see W07 above; neighbour squares' large objects overhanging into a square are drawn by the owning square only.
 - Minimap: no map-scene icons (trees, etc.), no dots; black where terrain is not loaded.
