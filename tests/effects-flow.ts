@@ -2,6 +2,7 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
 import { mkdirSync } from 'node:fs';
+import { enterWorld } from './helpers/login.ts';
 mkdirSync('local/w09', { recursive: true });
 const phases = (process.argv[3] ?? 'spell,ground,locs').split(',');
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
@@ -11,8 +12,7 @@ p.on('pageerror', e => errors.push(String(e))); p.on('console', m => (m.type() =
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForFunction(() => (window as any).__titleScene?.ready, null, { timeout: 90000 }); await p.waitForTimeout(3000);
-await p.mouse.click(512, 308); await p.keyboard.type('e' + Math.floor(Math.random() * 1e5)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 401);
+await enterWorld(p, 'e' + Math.floor(Math.random() * 1e5));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(3000);

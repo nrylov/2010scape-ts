@@ -4,6 +4,7 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
 import { mkdirSync } from 'node:fs';
+import { enterWorld } from './helpers/login.ts';
 const OURS = process.env.OURS_URL ?? 'http://127.0.0.1:59331/';
 const tag = process.argv[2] ?? 'default', holds = process.argv.slice(3);
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -13,8 +14,7 @@ const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 p.on('pageerror', e => console.log('pageerror', String(e).slice(0, 200)));
 await p.goto(OURS + '?debug');
 await p.waitForFunction(() => (window as any).__titleScene?.ready, null, { timeout: 90000 });
-await p.mouse.click(512, 438); await p.keyboard.type('camqa' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'camqa' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await sleep(6000);
 for (const h of holds) { const [k, ms] = h.split(':'); await p.keyboard.down(k); await sleep(Number(ms)); await p.keyboard.up(k); }

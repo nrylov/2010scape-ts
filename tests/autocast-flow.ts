@@ -2,6 +2,7 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { enterWorld } from './helpers/login.ts';
 const name = 'acq' + Math.floor(Math.random() * 1e5);
 { const d = JSON.parse(readFileSync('local/data/players/menutgt.json', 'utf8')); d.name = name; d.rights = 2; d.x = 3231; d.y = 3292; d.plane = 0; writeFileSync(`local/data/players/${name}.json`, JSON.stringify(d)); }
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
@@ -9,8 +10,7 @@ const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = []; p.on('pageerror', e => errors.push(String(e)));
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready'); await p.waitForTimeout(800);
-await p.mouse.click(512, 308); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 401);
+await enterWorld(p, name);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(4000);
 await p.evaluate(() => { const s = (window as any).__session, o = s.send.bind(s); (window as any).__sent = []; s.send = (op: number, body?: Uint8Array) => { (window as any).__sent.push({ op, body: [...(body ?? [])] }); return o(op, body); }; });

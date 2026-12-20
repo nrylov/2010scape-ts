@@ -6,7 +6,7 @@ import { PluginManager } from '../src/plugins/manager.ts';
 
 function make(plugins: PluginManager) {
   const sent: [number, number[]][] = [];
-  const world = { index: 1, x: 5, y: 6, plane: 0, name: 'Me', combat: 3, combatTotal: 3, npcs: new Map(), players: new Map(), groundItems: [] };
+  const world = { index: 1, x: 5, y: 6, plane: 0, name: 'Me', combat: 3, combatTotal: 3, npcs: new Map(), players: new Map(), groundItems: [], misc: { playerOptionsFlag: false, walkOption: { cursor: -1 } } };
   const menu = new SceneMenu({
     session: { world, send: (o: number, b: Uint8Array) => sent.push([o, [...b]]) } as never,
     picker: { pick: () => [], defs: { npc: () => null, loc: () => null, item: () => null } } as never,

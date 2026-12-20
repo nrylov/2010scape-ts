@@ -1,6 +1,7 @@
 /** Shared WebKit harness for the W05 interaction flows (scratch server 59310 / preview 59331). Patches a copy of the rights-2 save so the console can spawn items. */
 import { webkit, type Page } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld, clickFrame } from './helpers/login.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 export async function start(name: string, base = process.argv[2] ?? 'http://127.0.0.1:59331/', pos?: { x: number; y: number }) {
@@ -17,17 +18,8 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   await p.goto(base + '?debug&directlogin=1');
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
-  await p.waitForTimeout(7000);
-  await p.mouse.click(512, 308); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-  await p.mouse.click(512, 401);
-  // The lobby (W11) sits between login and world: press "Click Here To Play" until the world is entered.
-  for (let i = 0; i < 12; i++) {
-    if (await p.evaluate(() => document.getElementById('status')!.textContent === 'in world')) break;
-    await p.waitForTimeout(2500); await p.mouse.click(450, 593);
-  }
-  await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
-  await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
-  await p.waitForTimeout(3000);
+  await enterWorld(p, name);
+  await p.waitForTimeout(1500); await clickFrame(p, 656, 186); await p.waitForTimeout(800);   // inventory tab (the default side tab after login is Combat)
   // record every packet the client sends
   await p.evaluate(() => { const s = (window as any).__session, o = s.send.bind(s); (window as any).__sent = []; s.send = (op: number, body?: Uint8Array) => { (window as any).__sent.push({ op, body: [...(body ?? [])] }); return o(op, body); }; });
   await p.evaluate(() => { const w = window as any; w.__recv = []; w.__session.onPacket((op: number, body: Uint8Array) => { if (op !== 4 && op !== 5) w.__recv.push({ op, body: [...body].slice(0, 40) }); if (w.__recv.length > 400) w.__recv.shift(); }); });
@@ -53,6 +45,7 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
         const hover: string = await p.evaluate(() => (window as any).__view.ui.hoverText ?? '');
         if (!hover.startsWith(verb)) continue;
         await p.mouse.click(h.x, h.y); await p.waitForTimeout(2500);
+        if (verb === 'Talk-to') for (let w = 0; w < 12 && (await api.dialogue()).group < 0; w++) await p.waitForTimeout(500);   // the chat interface opens after the walk + server reply (slow under load)
         return true;
       }
       return false;

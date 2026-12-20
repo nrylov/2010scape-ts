@@ -2,14 +2,14 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
 import { mkdirSync } from 'node:fs';
+import { enterWorld } from './helpers/login.ts';
 const OUT = 'local/npc-facing'; mkdirSync(OUT, { recursive: true });
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 await p.goto('http://127.0.0.1:59331/?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 308); await p.keyboard.type('ofac' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 401);
+await enterWorld(p, 'ofac' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(3000);
 await p.evaluate(() => (window as any).__session.walk(3238, 3215)); await p.waitForTimeout(9000);

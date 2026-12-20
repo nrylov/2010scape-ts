@@ -2,6 +2,7 @@
  *  A adds B as friend, B logs in/out (notice), PMs both ways, ignore, public chat with overhead text, clan chat via CS2/JS API. */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 const base = (process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const errors: string[] = [];
@@ -14,8 +15,7 @@ async function login(name: string) {
   await p.goto(base);
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
   await p.waitForTimeout(800);
-  await p.mouse.click(512, 438); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-  await p.mouse.click(512, 533);
+  await enterWorld(p, name);
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
   await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
   await p.waitForTimeout(2500);

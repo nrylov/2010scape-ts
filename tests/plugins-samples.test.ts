@@ -12,7 +12,7 @@ beforeEach(resetStorage);
 
 function menuActions(plugins: PluginManager, def: ReturnType<typeof npcDef>) { return menuBuild(plugins, def).map(e => e.action).reverse(); }
 function menuBuild(plugins: PluginManager, def: ReturnType<typeof npcDef>) {
-  const world = { index: 1, x: 5, y: 6, plane: 0, name: 'Me', combat: 3, combatTotal: 3, npcs: new Map([[5, { index: 5, id: def.id, x: 5, y: 7, plane: 0 }]]), players: new Map(), groundItems: [] };
+  const world = { index: 1, x: 5, y: 6, plane: 0, name: 'Me', combat: 3, combatTotal: 3, npcs: new Map([[5, { index: 5, id: def.id, x: 5, y: 7, plane: 0 }]]), players: new Map(), groundItems: [], misc: { playerOptionsFlag: false, walkOption: { cursor: -1 } } };
   const menu = new SceneMenu({
     session: { world, send() {} } as never,
     picker: { pick: () => [{ kind: 'npc', index: 5 }], defs: { npc: () => def, loc: () => null, item: () => null } } as never,

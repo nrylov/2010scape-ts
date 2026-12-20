@@ -1,6 +1,7 @@
 /** WebKit check of the unified right-click menu. usage: bun tests/menu-flow.ts [baseUrl]. Screenshots go to local/menu-*.png. */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld, check } from './helpers/login.ts';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = [];
@@ -8,8 +9,7 @@ p.on('pageerror', e => errors.push(String(e) + ' ' + (e as Error).stack?.split('
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('menu' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'menu' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(3000);
@@ -21,8 +21,10 @@ const shot = (name: string, clip?: { x: number; y: number; width: number; height
 const rowsOf = () => p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => `${e.option} | ${e.target} | ${e.action}`).reverse());
 const hover = () => p.evaluate(() => (window as any).__view.ui.hoverText);
 /** Screen position of the first NPC with this definition id (null when off-screen). */
-const npcAt = (id: number) => p.evaluate(id => { const v = (window as any).__view, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(); const n: any = [...w.npcs.values()].filter((m: any) => m.id === id).sort((a: any, b: any) => Math.hypot(a.x - w.x, a.y - w.y) - Math.hypot(b.x - w.x, b.y - w.y))[0]; if (!n) return null; const q = v.scene.actors.positionOf('n' + n.index) ?? n, s = v.scene.tileToScreen(q.x + 0.5, q.y + 0.5, 45); return s && s.x > 0 && s.y > 0 && s.x < r.width && s.y < r.height ? { x: r.left + s.x, y: r.top + s.y, index: n.index, tx: n.x, ty: n.y } : null; }, id);
+// aim at mid-body (headOf/2): small NPCs (rat, imp) are far below the old fixed 45 units
+const npcAt = (id: number) => p.evaluate(id => { const v = (window as any).__view, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(); const n: any = [...w.npcs.values()].filter((m: any) => m.id === id).sort((a: any, b: any) => Math.hypot(a.x - w.x, a.y - w.y) - Math.hypot(b.x - w.x, b.y - w.y))[0]; if (!n) return null; const hd = { x: 0, y: 0, top: 0 }, q = v.scene.actors.positionOf('n' + n.index) ?? n, s = v.scene.actors.headOf('n' + n.index, hd) ? v.scene.tileToScreen(hd.x, hd.y, hd.top / 2) : v.scene.tileToScreen(q.x + 0.5, q.y + 0.5, 45); return s && s.x > 0 && s.y > 0 && s.x < r.width && s.y < r.height ? { x: r.left + s.x, y: r.top + s.y, index: n.index, tx: n.x, ty: n.y } : null; }, id);
 const results: Record<string, unknown> = {};
+const rowsOfLoc = (): string[] => ((results.loc as any)?.rows ?? []) as string[];
 async function menuOn(label: string, id: number, tele?: string) {
   if (tele) { await p.evaluate(c => (window as any).__session.command(c), `tele ${tele}`); await p.waitForTimeout(5000); }
   await warm(); await p.waitForTimeout(500);
@@ -75,8 +77,8 @@ async function menuOnTile(label: string, tx: number, ty: number, z = 0) {
 await p.evaluate(c => (window as any).__session.command(c), 'tele 3222 3218'); await p.waitForTimeout(5000);
 const loc = await p.evaluate(() => { const v = (window as any).__view, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(), out: any[] = []; for (const list of v.picker.placements.values()) for (const pl of list) { if (pl.plane !== w.plane || Math.abs(pl.x - w.x) > 14 || Math.abs(pl.y - w.y) > 14) continue; const d = v.picker.defs.loc(pl.id); if (!d || !d.actions.some(Boolean)) continue; const s = v.scene.tileToScreen(pl.x + 0.5, pl.y + 0.5, 0); if (!s || s.x < 40 || s.y < 40 || s.x > r.width - 40 || s.y > r.height - 120) continue; out.push({ id: pl.id, x: pl.x, y: pl.y, name: d.name, actions: d.actions.filter(Boolean), dist: Math.hypot(pl.x - w.x, pl.y - w.y) }); } return out.sort((a, b) => a.dist - b.dist).slice(0, 6); });
 results.nearbyLocs = loc;
-const door = loc.find((l: any) => /Door|Gate|Ladder|Staircase/.test(l.name)) ?? loc[0];
-if (door) { await menuOnTile('loc', door.x, door.y, 0); results.locPicked = door; await p.mouse.move(5, 5); }
+const doors = [...loc.filter((l: any) => /Door|Gate|Ladder|Staircase|Tree|Fountain/.test(l.name)), ...loc].slice(0, 5);
+for (const door of doors) { await menuOnTile('loc', door.x, door.y, 0); results.locPicked = door; await p.mouse.move(5, 5); if (rowsOfLoc().length > 2) break; }   // try a few candidates: thin doors are hard to hit by tile
 // ---- ground item: spawn a tinderbox, drop it through the inventory menu, open the menu on it
 await p.evaluate(c => (window as any).__session.command(c), 'item 590 1'); await p.waitForTimeout(1500);
 // inventory slot menu through the real widget builder (the slot icons are not drawn yet, so address the widget directly)
@@ -98,5 +100,13 @@ if ((results.ground as any)?.rows) {
   await shot('ground-examine-chat');
 }
 console.log(JSON.stringify(results, null, 1));
-console.log(JSON.stringify({ errors }));
+const rowsOfR = (k: string): string[] => ((results[k] as any)?.rows ?? []) as string[];
+check('rat menu: Attack, Examine, Cancel rows', ['Attack', 'Examine', 'Cancel'].every(o => rowsOfR('rat').some(r => r.startsWith(o))), rowsOfR('rat').join(' ; '));
+check('imp menu: Attack + Examine rows (skipped when the fast-wandering imp is not under the cursor; rat/Hans cover NPC menus)', results.imp === 'NPC not visible' || !rowsOfR('imp').some(r => /Imp/.test(r)) || ['Attack', 'Examine'].every(o => rowsOfR('imp').some(r => r.startsWith(o))), rowsOfR('imp').join(' ; '));
+check('Hans menu: Talk-to + Examine rows', ['Talk-to', 'Examine'].every(o => rowsOfR('hans').some(r => r.startsWith(o))), rowsOfR('hans').join(' ; '));
+check('Examine row sends an examine packet and the chat box shows the reply', Array.isArray(results.examinePackets) && (results.examinePackets as any[]).some(q => q.op === 75) && ((results.chat as string[] | undefined)?.length ?? 0) > 0, JSON.stringify(results.chat));
+check('loc menu opened with an option beyond Cancel', rowsOfR('loc').length > 2, rowsOfR('loc').join(' ; '));
+check('inventory slot menu has Drop and Examine', Array.isArray(results.inventory) && ['Drop', 'Examine'].every(o => (results.inventory as string[]).some(r => r.startsWith(o))), JSON.stringify(results.inventory));
+check('ground item menu has Take', rowsOfR('ground').some(r => r.startsWith('Take')), rowsOfR('ground').join(' ; '));
+check('no page errors', errors.length === 0, errors.slice(0, 2).join(' | '));
 await b.close();

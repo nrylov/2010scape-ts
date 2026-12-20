@@ -6,6 +6,7 @@
  */
 import { webkit, type Page } from 'playwright-core';
 import { homedir } from 'node:os';
+import { loginUi } from './helpers/login.ts';
 const base = process.argv[2] ?? 'http://127.0.0.1:59331/';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
@@ -26,8 +27,7 @@ const mark = (n: string) => p.evaluate(n2 => (window as any).__rec.push({ mark: 
 const user = 'lt' + Math.floor(Math.random() * 1e5);
 const waitState = (n: number, ms = 20000) => p.waitForFunction(s => (window as any).__login.session.state === s, n, { timeout: ms });
 await mark('login-click');
-await p.mouse.click(512, 308); await p.keyboard.type(user); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 401);
+await loginUi(p, user);
 await waitState(7); await p.waitForTimeout(3000);
 await mark('enter-world'); await p.mouse.click(450, 461);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });

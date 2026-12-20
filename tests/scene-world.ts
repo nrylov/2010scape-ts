@@ -5,6 +5,7 @@
  */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld, check } from './helpers/login.ts';
 const phases = (process.argv[3] ?? 'load,stairs,walk,door').split(',');
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
@@ -19,15 +20,14 @@ await p.addInitScript(() => {
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('w07' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'w07' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 const settle = () => p.evaluate(() => (window as any).__stream.settled());
 const shot = (n: string) => p.screenshot({ path: `local/w07/${n}.png` });
 const state = () => p.evaluate(() => { const w = (window as any).__session.world, s = (window as any).__scene, st = (window as any).__stream; return { pos: [w.x, w.y, w.plane], batches: s.batches.size, mem: s.memory(), roof: s.stats.hiddenRoofTiles, stream: { ...st.stats, window: st.stats.window.length }, errors: s.data.diagnostics.slice(-3) }; });
 const tele = async (x: number, y: number, plane = 0) => { await p.evaluate(c => (window as any).__session.command(c), `tele ${x} ${y} ${plane}`); await p.waitForTimeout(2500); await settle(); await p.waitForTimeout(500); };
-const log = async (label: string) => console.log(label, JSON.stringify(await state()));
+const log = async (label: string) => { const st = await state(); console.log(label, JSON.stringify(st)); check(`${label}: scene built (batches) without diagnostics`, st.batches > 0 && st.errors.length === 0, JSON.stringify({ batches: st.batches, errors: st.errors })); };
 await settle();
 if (phases.includes('load')) { await log('load'); await shot('w07-load'); }
 if (phases.includes('stairs')) {

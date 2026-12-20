@@ -2,6 +2,7 @@
  *  usage: bun tests/roofs-flow.ts [baseUrl]. Shots: local/roofs-*.png (1024x768, fixed mode: frame at x 129). */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 const base = process.argv[2] ?? 'http://127.0.0.1:59331/';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await (await b.newContext({ viewport: { width: 1024, height: 768 } })).newPage();
@@ -11,7 +12,7 @@ let failures = 0; const check = (l: string, ok: boolean, i?: unknown) => { if (!
 async function enter() {
   await p.goto(`${base}?directlogin=1&mode=fixed`);
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready'); await p.waitForTimeout(4000);
-  await p.mouse.click(512, 308); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12'); await p.mouse.click(512, 401);
+  await enterWorld(p, name);
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }).catch(async e => { await p.screenshot({ path: 'local/roofs-fail.png' }); throw e; });
   await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 }); await p.waitForTimeout(3000);
 }

@@ -149,8 +149,8 @@ const sections: Record<string, () => Promise<void>> = {
     await t.sent(true);
     await p.mouse.move(sw.x, sw.y); await p.mouse.down();
     for (let i = 1; i <= 8; i++) { await p.mouse.move(sw.x + (lg.x - sw.x) * i / 8, sw.y + (lg.y - sw.y) * i / 8); await p.waitForTimeout(40); }
-    await t.shot('inventory-dragging'); await p.mouse.up(); await p.waitForTimeout(300);
-    const local = await slotsNow(); await t.shot('inventory-dropped');
+    await t.shot('inventory-dragging'); await p.mouse.up();
+    let local = await slotsNow(); for (let i = 0; i < 12 && JSON.stringify(local) !== JSON.stringify([1511, 1277]); i++) { await p.waitForTimeout(100); local = await slotsNow(); }   // the CS2 swap runs on the next frame(s), tolerate load await t.shot('inventory-dropped');
     await p.waitForTimeout(1500);
     const drag = bytes(await t.sent(true), 46);
     check('drag sent packet 46 with the exact layout (149:0 slot0 item1277 -> target 149:0 slot29 item-1)', JSON.stringify(drag) === JSON.stringify([[0, 149, 0, 0, 255, 255, 0, 29, 128, 0, 253, 4, 0, 0, 149, 0]]), drag);

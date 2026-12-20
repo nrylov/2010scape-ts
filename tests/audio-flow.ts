@@ -3,27 +3,22 @@
  * (peak measured on the PCM handed to WebAudio and on an AnalyserNode tap of the graph).
  * usage: bun tests/audio-flow.ts [baseUrl]
  */
-import { webkit } from 'playwright-core';
-import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-const root = `${homedir()}/Library/Caches/ms-playwright`;
-const dir = readdirSync(root).filter(d => d.startsWith('webkit-')).sort().pop()!;
-const exe = ['pw_run.sh', 'Playwright.app/Contents/MacOS/Playwright'].map(p => `${root}/${dir}/${p}`).find(existsSync);
-const b = await webkit.launch({ executablePath: exe });
-const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
-const errors: string[] = [];
-p.on('pageerror', e => errors.push(String(e))); p.on('console', m => (m.type() === 'error') && errors.push(m.text()));
-await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
-await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready', null, { timeout: 60000 });
-const stats = () => p.evaluate(() => (window as any).__audio?.stats());
-console.log('before gesture', JSON.stringify(await stats()));
-await p.mouse.click(512, 438);                       // first user gesture: username field
-await p.waitForTimeout(6000);
-console.log('title music', JSON.stringify(await stats()));
-await p.keyboard.type('audio' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
-await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 40000 });
-await p.waitForTimeout(8000);
-console.log('in world', JSON.stringify(await stats()));
-console.log(JSON.stringify({ errors: [...new Set(errors)] }));
-await b.close();
+import { openGame, enterWorld, frameOrigin, check, main, launch } from './helpers/login.ts';
+await main(async () => {
+  const b = await launch();
+  const p = await openGame(b);
+  const stats = () => p.evaluate(() => (window as any).__audio?.stats());
+  const before = await stats(); console.log('before gesture', JSON.stringify(before));
+  const o = await frameOrigin(p);
+  await p.mouse.click(o.x + o.w / 2, o.y + o.h / 2 + 56);          // first user gesture: username field
+  await p.waitForTimeout(6000);
+  const title = await stats(); console.log('title music', JSON.stringify(title));
+  check('no audio context before the first gesture', before?.context !== 'running');
+  check('title music: context running after the first click, music started, non-silent PCM', title?.context === 'running' && title.playing && title.musicStarted >= 1 && title.pcmPeak > 0 && title.analyserPeak > 0, JSON.stringify(title));
+  await enterWorld(p, 'audio' + Math.floor(Math.random() * 1e4));
+  await p.waitForTimeout(8000);
+  const world = await stats(); console.log('in world', JSON.stringify(world));
+  check('in world: context running, audio failure empty, frames advancing', world?.context === 'running' && !world.failure && world.frames > title.frames, JSON.stringify(world));
+  check('in world: PCM non-silent', world?.pcmPeak > 0, `peak ${world?.pcmPeak}`);
+  return b;
+}, 150000);

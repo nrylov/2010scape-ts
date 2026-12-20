@@ -3,6 +3,7 @@
  *  usage: bun tests/view-distance-flow.ts [baseUrl]. Screenshots: local/view-distance-*.png. Exits 1 on any failed check. */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = [];
@@ -10,8 +11,7 @@ p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() ==
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 308); await p.keyboard.type('vd' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 401);
+await enterWorld(p, 'vd' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(3000);

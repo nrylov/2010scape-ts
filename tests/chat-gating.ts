@@ -1,6 +1,7 @@
 /** WebKit: chat placeholder gating with the WASD plugin enabled. usage: bun tests/chat-gating.ts [baseUrl] */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = []; let failed = 0;
@@ -9,8 +10,7 @@ const check = (name: string, ok: boolean, info = '') => { console.log(ok ? 'PASS
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('cg' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'cg' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(4000);
 const line = () => p.evaluate(() => { const rt = (window as any).__view.ui.runtime; const f = (c: number) => rt.state.all().find((w: any) => w.alive && w.id === ((137 << 16) | c)); return { text: f(55).text as string, caretHidden: f(56).hidden as boolean, typed: rt.varcStrings.get(1) ?? '' }; });

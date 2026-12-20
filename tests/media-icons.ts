@@ -2,6 +2,7 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { enterWorld } from './helpers/login.ts';
 mkdirSync('local/w04', { recursive: true });
 const user = process.argv[2] ?? 'media' + Math.floor(Math.random() * 1e4);
 /** Fresh account save with a fixed set of items (the console `item` command does not run on the scratch server, so the save is edited before login). */
@@ -26,7 +27,7 @@ if (process.env.LK) await p.addInitScript(`globalThis.__lightK=${process.env.LK}
 await p.goto((process.argv[3] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type(user); await p.keyboard.press('Tab'); await p.keyboard.type('secret12'); await p.mouse.click(512, 533);
+await enterWorld(p, user);
 for (let i = 0; i < 12 && (await p.evaluate(() => document.getElementById('status')!.textContent)) !== 'in world'; i++) { await p.waitForTimeout(2500); await p.mouse.click(450, 593); } // lobby: Click Here To Play
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(3000);

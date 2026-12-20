@@ -1,13 +1,13 @@
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 /** WebKit check: fresh account fights a lone NPC; measures drawn world positions of player and target (must never share a tile / overlap) and that the target keeps the NPC (not player) model size. usage: bun tests/fight-positions.ts */
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 await p.goto('http://127.0.0.1:59331/?directlogin=1&mode=fixed');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('cl' + Math.floor(Math.random() * 1e5)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'cl' + Math.floor(Math.random() * 1e5));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(5000);
 console.log(JSON.stringify(await p.evaluate(() => { const w = (window as any).__session.world; return { me: [w.index, w.x, w.y], players: [...w.players.values()].map((q: any) => `${q.index}@${q.x},${q.y}`), npcs: [...w.npcs.values()].filter((n: any) => [1,2,3,4,5,6,7].includes(n.id)).map((n: any) => `${n.index}:${n.id}@${n.x},${n.y}`) }; })));

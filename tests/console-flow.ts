@@ -1,6 +1,7 @@
 /** WebKit: developer console (backquote) flow. usage: bun tests/console-flow.ts [baseUrl] */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { enterWorld } from './helpers/login.ts';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = []; let failed = 0;
@@ -9,8 +10,7 @@ const check = (name: string, ok: boolean, info = '') => { console.log(ok ? 'PASS
 await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
-await p.mouse.click(512, 438); await p.keyboard.type('con' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(512, 533);
+await enterWorld(p, 'con' + Math.floor(Math.random() * 1e4));
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
 await p.waitForTimeout(4000);
 const st = () => p.evaluate(() => { const v = (window as any).__view; const c = v.devConsole; const rt = v.ui.runtime; return { open: c.open, input: c.input, lines: c.lines.slice(0, 6), chatTyped: rt.varcStrings.get(1) ?? '', rights: v.session.world.rights, x: v.session.world.x, y: v.session.world.y, typing: v.plugins.camera !== undefined && v.typing }; });

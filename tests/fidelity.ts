@@ -9,6 +9,7 @@ import { webkit, type Browser, type Page } from 'playwright-core';
 import { homedir } from 'node:os';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
+import { enterWorld } from './helpers/login.ts';
 
 const OURS = process.env.OURS_URL ?? 'http://127.0.0.1:59331/';
 const REF = process.env.REF_URL ?? 'http://127.0.0.1:59340/play?ip=127.0.0.1&port=59310';
@@ -35,8 +36,7 @@ async function ours(b: Browser) {
   await p.goto(OURS + '?debug');
   await p.waitForFunction(() => (window as any).__titleScene?.ready, null, { timeout: 90000 });
   for (let i = 0; i < 3; i++) { if (i) await sleep(4000); await p.screenshot({ path: file('ours', `title-${i}`) }); }
-  await p.mouse.click(512, 438); await p.keyboard.type('fidqa' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-  await p.mouse.click(512, 533);
+  await enterWorld(p, 'fidqa' + Math.floor(Math.random() * 1e4));
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
   await sleep(6000); await p.screenshot({ path: file('ours', 'world') });
   await p.close();
