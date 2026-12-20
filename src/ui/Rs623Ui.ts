@@ -323,7 +323,8 @@ export class Rs623Ui {
         if (!this.input.pointer.inside) { this.hoverText = undefined; return; }
         const m = this.input.buildMenu(this.hoverMenu, x, y);
         if (!this.pointerOverUi(x, y)) this.addSceneEntries(m);
-        this.hoverText = mouseOverText(m);
+        const t = this.input.target; // R31: idle target-mode text when nothing but Cancel is under the pointer (eh.a:18)
+        this.hoverText = t && m.count < 2 ? `${t.verb} ${t.name} ->` : mouseOverText(m);
     }
     /** Right-click in the 3D view: the widget entries under the pointer plus the scene entries, opened as the original menu. */
     openSceneMenu(ev: MouseEvent) {
@@ -372,7 +373,7 @@ export class Rs623Ui {
                 swallow(ev);
                 // R13/R14: only a left click acts (the menu closes whatever it hits); right/middle clicks leave it open.
                 if (me.button === 0) { const row = this.menu.rowAt(p.x, p.y); const e = row >= 0 ? this.menu.entries[row] : undefined; this.menu.close(); if (e) this.input.perform(e); }
-                this.dirty = true; return;
+                this.refreshHover(); this.dirty = true; return;
             }
             if (me.button === 2) {
                 if (!over) return; // the scene opens its own menu (mirrored below)
@@ -390,7 +391,7 @@ export class Rs623Ui {
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
             if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click
             else if (top) this.input.perform(top); else this.input.cancelTarget();
-            this.dirty = true;
+            this.refreshHover(); this.dirty = true;
         };
         const onUp = (ev: Event) => {
             const me = ev as MouseEvent; const p = this.toLogical(me);

@@ -31,10 +31,12 @@ export class Rs623Menu {
     open = false;
     x = 0; y = 0; w = 0; h = 0;
     skinned = true;
+    /** hba.b: cursor of entries added with -1 (the selected target's own cursor while target mode is active), oca.a:10. */
+    defaultCursor = -1;
     /** Pointer-held row index at open time is unused; highlight follows the pointer. */
-    reset() { this.entries = [cancelEntry()]; }
+    reset() { this.entries = []; this.add(cancelEntry()); }
     /** oca.a: refused at 500 entries. */
-    add(e: MenuEntry) { if (this.entries.length < MAX_ENTRIES) this.entries.push(e); }
+    add(e: MenuEntry) { if (this.entries.length < MAX_ENTRIES) this.entries.push(e.cursor === -1 && this.defaultCursor !== -1 ? { ...e, cursor: this.defaultCursor } : e); }
     /** vd.h:94-112: the final reorder, once per cycle after every builder ran. Idempotent. */
     finalize() { this.entries = finalizeMenu(this.entries); }
     get count() { return this.entries.length; }

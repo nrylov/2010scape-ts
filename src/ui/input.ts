@@ -33,7 +33,8 @@ const POINTER_HOOKS = [1400, 1401, 1402, 1403, 1404, 1411, 1412, 1417] as const;
 interface WState { armed: boolean; over: boolean }
 interface Pending { widget: WidgetInstance; command: number; ctx: { mouseX?: number; mouseY?: number; operation?: number; keyCode?: number; keyChar?: number }; over?: WState }
 
-export interface TargetSource { hash: number; slot: number; item: number; verb: string; name: string; mask: number; widget: WidgetInstance }
+/** Selected item/spell component (R70): `cursor` = pe.j (target cursor), `leaveCursor` = hba.b (default cursor of every entry while active). */
+export interface TargetSource { hash: number; slot: number; item: number; verb: string; name: string; mask: number; widget: WidgetInstance; cursor: number; leaveCursor: number }
 export interface DragState { source: WidgetInstance; startX: number; startY: number; frames: number; active: boolean; x: number; y: number }
 
 export interface InputHost {
@@ -91,7 +92,7 @@ export class Rs623Input {
     opsOf(w: WidgetInstance): [number, string][] {
         const settings = this.host.runtime.settings(w), out: [number, string][] = [];
         for (let n = 0; n < 10; n++) {
-            if (!((settings >>> (n + 1)) & 1)) continue;
+            if (!((settings >>> (n + 1)) & 1) && !this.hasHook(w, 1409)) continue; // saa.a: events bit or an onOp hook (R62)
             const text = w.options[n];
             if (text && text.trim() !== "") out.push([n + 1, text]);
         }
@@ -108,19 +109,23 @@ export class Rs623Input {
     addWidgetEntries(menu: Rs623Menu, w: WidgetInstance) {
         const q = w.childIndex, item = w.itemId, s = w.id, base = { widget: w, q, s, item };
         const e = (option: string, target: string, action: number, key = 0) => menu.add(makeEntry({ option, target, action, key, ...base }));
-        if (this.target && this.isUseTarget(w) && (this.target.mask & 0x20) !== 0) e(this.target.verb, `${this.target.name} -> ${w.opBase}`, MenuOp.UseOnWidget);
+        const cursorOf = (n: number) => w.cursors.get(n - 1) ?? -1;
+        if (this.target && this.isUseTarget(w) && (this.target.mask & 0x20) !== 0)
+            menu.add(makeEntry({ option: this.target.verb, target: `${this.target.name} -> ${w.opBase}`, action: MenuOp.UseOnWidget, cursor: this.target.cursor, ...base }));
         const ops = this.opsOf(w);
-        for (let n = 10; n >= 6; n--) { const op = ops.find((o) => o[0] === n); if (op) e(op[1], w.opBase, MenuOp.IfOpLow, n); }
-        // R61c requires a non-blank target verb (Xc); the inventory slots built by our CS2 runtime carry none yet, so "Use" stays the fallback (F62 todo).
-        if (this.targetMask(w) !== 0) e(w.targetVerb?.trim() ? w.targetVerb : "Use", w.opBase, MenuOp.Use);
-        for (let n = 5; n >= 1; n--) { const op = ops.find((o) => o[0] === n); if (op) e(op[1], w.opBase, MenuOp.IfOp, n); }
-        if ((this.host.runtime.settings(w) & 1) !== 0) e("Continue", "", MenuOp.Continue);
+        for (let n = 10; n >= 6; n--) { const op = ops.find((o) => o[0] === n); if (op) menu.add(makeEntry({ option: op[1], target: w.opBase, action: MenuOp.IfOpLow, key: n, cursor: cursorOf(n), ...base })); }
+        // R61c: the "Use" entry needs a target mask AND a non-blank target verb Xc (cache or CS2 cc_settargetverb); there is no fallback.
+        if (this.targetMask(w) !== 0 && w.targetVerb.trim() !== "") menu.add(makeEntry({ option: w.targetVerb, target: w.opBase, action: MenuOp.Use, cursor: w.pauseCursor, ...base }));
+        for (let n = 5; n >= 1; n--) { const op = ops.find((o) => o[0] === n); if (op) menu.add(makeEntry({ option: op[1], target: w.opBase, action: MenuOp.IfOp, key: n, cursor: cursorOf(n), ...base })); }
+        if ((this.host.runtime.settings(w) & 1) !== 0) e(w.pauseText ?? "Continue", "", MenuOp.Continue);
     }
 
     /** Rebuilds the menu list for the pointer position (everything under it, parents first), then reorders it (R5). */
     buildMenu(menu: Rs623Menu = this.host.menu, x = this.pointer.x, y = this.pointer.y): Rs623Menu {
+        menu.defaultCursor = this.target?.leaveCursor ?? -1; // hba.b is only kept while a target is active (uba.a:497)
         menu.reset();
         for (const h of this.hitsAt(x, y)) {
+            if (h.widget.noClickThrough) { menu.reset(); } // R4 (client.java:1408-1429): a click-blocking component wipes everything below it
             this.addWidgetEntries(menu, h.widget);
         }
         menu.finalize();
@@ -157,7 +162,8 @@ export class Rs623Input {
     }
     /** wa.a + ml.a: the widget becomes the "use" source. */
     selectTarget(w: WidgetInstance) {
-        this.target = { hash: w.id, slot: w.childIndex, item: w.itemId, verb: w.targetVerb || "Use", name: `${w.opBase}<col=ffffff>`, mask: this.targetMask(w), widget: w };
+        this.cancelTarget(); // uba.a:674 clears a previous selection first (qd.a)
+        this.target = { hash: w.id, slot: w.childIndex, item: w.itemId, verb: w.targetVerb.trim() !== "" ? w.targetVerb : "Null", name: `${w.opBase}<col=ffffff>`, mask: this.targetMask(w), widget: w, cursor: w.targetOverCursor, leaveCursor: w.targetLeaveCursor };
         // Target-mode cursor/verb come from the widget; onTargetEnter (1416) hooks run on it.
         const enter = w.listeners.get(1416);
         if (enter && enter[0] !== -1) this.fire({ widget: w, command: 1416, ctx: {} });
@@ -271,6 +277,7 @@ export class Rs623Input {
     endPress(x: number, y: number): boolean {
         const d = this.drag; this.drag = null;
         if (!d) return false;
+        if (d.active) this.cancelTarget(); // rm.a:83 leaves target mode when a drag completes
         if (!d.active) {
             // No drag happened: the click performs the default entry (deferred from the press).
             const menu = this.buildMenu(this.host.menu, x, y);

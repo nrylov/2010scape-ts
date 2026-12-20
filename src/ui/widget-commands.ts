@@ -139,11 +139,11 @@ export class WidgetCommands {
       case 1301: { const [id,child] = args(2); widget.dragParent = id === -1 && child === -1 ? null : await this.state.find(id,child); break; }
       case 1302: { const value = pop(); if (value >= 0 && value <= 2) widget.dragRenderBehavior = value; break; }
       case 1303: widget.dragDeadZone = pop(); break; case 1304: widget.dragDeadTime = pop(); break;
-      case 1305: widget.opBase = text(); break; case 1306: widget.targetName = text(); break;
+      case 1305: widget.opBase = text(); break; case 1306: widget.targetVerb = text(); break;
       case 1307: widget.options = []; break;
       case 1308: [widget.targetOverCursor,widget.targetLeaveCursor] = args(2); break;
       case 1309: { const [index,cursor] = args(2); if (index >= 1 && index <= 10) widget.cursors.set(index - 1,cursor); break; }
-      case 1310: widget.targetVerb = text(); break; case 1311: widget.pauseCursor = pop(); break;
+      case 1310: widget.pauseText = text(); break; case 1311: widget.pauseCursor = pop(); break;
       case 1312: case 1313: {
         const [slot,modifier,rate] = opcode === 1312 ? args(3) : [11,...args(2)];
         if (slot < 1 || slot > 11) throw new Error('Invalid widget keyboard slot');

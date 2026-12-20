@@ -199,13 +199,11 @@ test('NPC definition decoder reads level, ops, priority and cursors (client rb.a
   expect(decodeNpcDef(1, m, true).options[0]).toBe('A'); expect(decodeNpcDef(1, m, false).options[0]).toBeNull();
 });
 
-test.todo('R3 widget builders ordering across layers is covered by the widget builder tests in M5');
-test.todo('R4 click-blocking components wipe lower entries (F69) - widget pipeline, M5');
 test.todo('R44 co-located actors are added before the primary actor (F24/F25) - needs M3 model picking');
 test.todo('R43 hit list order by draw depth - needs M3 model picking');
 test.todo('R48 loc ops 150-154 only on members worlds - src/scene/defs.ts decodes them unconditionally');
 test.todo('R50 NPC J default for non-RuneScape games - not applicable in 623 RuneScape');
 test.todo('R55 greyed other-plane player line - unreachable in game=0 (R43)');
 test.todo('R58 minimap entries (F71/F72) - minimap walk still handled in src/ui/Rs623Ui.ts via onMinimapWalk');
-test.todo('R71 target param check - needs the selected component param id (M4)');
-test.todo('R61c/F62 widget Use entry needs a non-blank target verb - runtime inventory slots have none, see src/ui/input.ts');
+test.todo('R71 target param check (NPC/loc/item/widget params vs the param type default) - needs param-type defaults and loc/NPC param decoding');
+// R3/R4/R61c/F62-F70 widget builders: tests/menu-widget.test.ts

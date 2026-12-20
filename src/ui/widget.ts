@@ -22,8 +22,8 @@ export interface WidgetDefinition {
   font: number; text: string; lineHeight: number; textAlignX: number; textAlignY: number; textShadow: boolean; maxLines: number;
   lineWidth: number; lineDirection: boolean;
   settings: number; keyBindings: Map<number, { key: number; modifier: number; rate: number }>;
-  opBase: string; options: string[]; cursors: Map<number, number>; targetVerb: string | null;
-  dragDeadZone: number; dragDeadTime: number; dragRenderBehavior: number; targetName: string;
+  opBase: string; options: string[]; cursors: Map<number, number>; /** Client `K`: text of the Continue (pause) entry; null = default "Continue". */ pauseText: string | null;
+  dragDeadZone: number; dragDeadTime: number; dragRenderBehavior: number; /** Client `Xc`: verb of the target-mode ("Use") entry; blank = no entry (R61c). */ targetVerb: string;
   targetId: number; targetOverCursor: number; targetLeaveCursor: number; mouseOverCursor: number;
   params: Map<number, number | string>;
   /** Slots follow the native binary order; names for the last slots require dispatch verification. */
@@ -48,8 +48,8 @@ export function createWidgetDefinition(id: number, type: number): WidgetDefiniti
     animation: -1, modelWidth: 0, modelHeight: 0,
     font: -1, text: '', lineHeight: 0, textAlignX: 0, textAlignY: 0, textShadow: false, maxLines: 0,
     lineWidth: 1, lineDirection: false,
-    settings: 0, keyBindings: new Map(), opBase: '', options: [], cursors: new Map(), targetVerb: null,
-    dragDeadZone: 0, dragDeadTime: 0, dragRenderBehavior: 0, targetName: '', targetId: -1, targetOverCursor: -1, targetLeaveCursor: -1, mouseOverCursor: -1,
+    settings: 0, keyBindings: new Map(), opBase: '', options: [], cursors: new Map(), pauseText: null,
+    dragDeadZone: 0, dragDeadTime: 0, dragRenderBehavior: 0, targetVerb: '', targetId: -1, targetOverCursor: -1, targetLeaveCursor: -1, mouseOverCursor: -1,
     params: new Map(), hooks: [], triggers: [],
   };
 }
@@ -109,8 +109,8 @@ export function decodeWidget(group: number, file: number, data: Uint8Array): Wid
   for (let count = ops & 15; count; count--) w.options.push(r.text());
   if (cursorCount > 2) throw new Error('Unsupported widget cursor bank');
   for (let count = 0; count < cursorCount; count++) w.cursors.set(r.u8(), r.u16());
-  w.targetVerb = r.text() || null;
-  w.dragDeadZone = r.u8(); w.dragDeadTime = r.u8(); w.dragRenderBehavior = r.u8(); w.targetName = r.text();
+  w.pauseText = r.text() || null;
+  w.dragDeadZone = r.u8(); w.dragDeadTime = r.u8(); w.dragRenderBehavior = r.u8(); w.targetVerb = r.text();
   if ((w.settings >>> 11 & 127) !== 0) { w.targetId = nullable16(r); w.targetOverCursor = nullable16(r); w.targetLeaveCursor = nullable16(r); }
   if (w.version >= 0) {
     w.mouseOverCursor = nullable16(r);
