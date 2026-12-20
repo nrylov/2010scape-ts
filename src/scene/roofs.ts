@@ -77,6 +77,11 @@ function firstFlaggedOnLine(cx: number, cy: number, px: number, py: number, flag
   return undefined;
 }
 
+/** Host visibility of a loc-attached particle emitter: hidden with its host tile when it lies on a plane above the viewer's inside a removed roof region. */
+export function hostHidden(hostLevel: number, plane: number, tile: number | undefined, hidden: ReadonlySet<number> | undefined): boolean {
+  return !!hidden && hostLevel > plane && tile !== undefined && hidden.has(tile);
+}
+
 /** Cheap equality of two hidden sets (size and membership). */
 export function sameTiles(a: Set<number> | undefined, b: Set<number> | undefined): boolean {
   if (a === b) return true;

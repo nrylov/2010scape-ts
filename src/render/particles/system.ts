@@ -7,6 +7,7 @@
  */
 import type { SceneCache } from '../../scene/region.ts';
 import type { TextureAtlas } from '../textures.ts';
+import { hostHidden } from '../../scene/roofs.ts';
 import { decodeEmitter, decodeForce, type EmitterDef, type ForceDef } from './defs.ts';
 
 const TICK_MS = 20, MAX_PARTICLES = 4096, ACTIVE_RANGE = 40 * 128;
@@ -14,7 +15,7 @@ const SPEED_K = 1 / (2097152 * 16384), SIZE_K = 1 / 16384;
 const TWO_PI_16384 = (2 * Math.PI) / 16384;
 
 interface Particle { x: number; y: number; z: number; dx: number; dy: number; dz: number; speed: number; life: number; age: number; size: number; r: number; g: number; b: number; a: number; sr: number; sg: number; sb: number; sa: number; }
-interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; }
+interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; level: number; tile?: number; hidden: boolean; }
 
 const VERT = `#version 300 es
 precision highp float;
@@ -75,7 +76,7 @@ export class ParticleSystem {
 
   private forces = new Map<number, ForceDef>();
   /** Registers the emitters of a map square batch (replacing the previous set of the same `owner`). */
-  async setSquare(owner: number, list: readonly { type: number; tri: number[] }[] | undefined) {
+  async setSquare(owner: number, list: readonly { type: number; tri: number[]; tile?: number }[] | undefined, level = 0) {
     this.removeSquare(owner);
     if (!list?.length) return;
     const { emitters, forces } = await this.load(); this.forces = forces;
@@ -83,7 +84,7 @@ export class ParticleSystem {
     for (const e of list) {
       const def = emitters.get(e.type); if (!def) continue;
       const t = e.tri;
-      const em: Emitter = { def, tri: t, acc: Math.random() * 64, ticks: 0, particles: [], cx: (t[0] + t[3] + t[6]) / 3, cy: (t[1] + t[4] + t[7]) / 3, cz: (t[2] + t[5] + t[8]) / 3, owner };
+      const em: Emitter = { def, tri: t, acc: Math.random() * 64, ticks: 0, particles: [], cx: (t[0] + t[3] + t[6]) / 3, cy: (t[1] + t[4] + t[7]) / 3, cz: (t[2] + t[5] + t[8]) / 3, owner, level, tile: e.tile, hidden: false };
       for (let i = 0; i < Math.min(def.warmup, 600); i++) this.stepEmitter(em);
       this.emitters.push(em);
       if (def.texture >= 0) ids.push(def.texture);
@@ -92,6 +93,17 @@ export class ParticleSystem {
   }
   removeSquare(owner: number) { this.emitters = this.emitters.filter(e => e.owner !== owner); this.atlas.release('particles:' + owner); }
   clear() { for (const o of new Set(this.emitters.map(e => e.owner))) this.atlas.release('particles:' + o); this.emitters = []; }
+
+  /** Host visibility (roof removal): an emitter of a plane above `plane` on a hidden roof tile is dropped with its live particles and restarts (warm-up) when the roof returns. */
+  setRoofState(plane: number, hiddenTiles: ReadonlySet<number> | undefined) {
+    for (const em of this.emitters) {
+      const hide = hostHidden(em.level, plane, em.tile, hiddenTiles);
+      if (hide === em.hidden) continue;
+      em.hidden = hide;
+      if (hide) { this.total -= em.particles.length; em.particles = []; }
+      else { em.acc = Math.random() * 64; em.ticks = 0; for (let i = 0; i < Math.min(em.def.warmup, 600); i++) this.stepEmitter(em); }
+    }
+  }
 
   private spawn(em: Emitter, n: number) {
     const d = em.def, t = em.tri;
@@ -154,7 +166,7 @@ export class ParticleSystem {
     if (steps <= 0) return;
     const ex = eye[0], ez = -eye[2];
     for (const em of this.emitters) {
-      if (Math.hypot(em.cx - ex, em.cz - ez) > ACTIVE_RANGE) continue;
+      if (em.hidden || Math.hypot(em.cx - ex, em.cz - ez) > ACTIVE_RANGE) continue;
       for (let s = 0; s < steps; s++) this.stepEmitter(em);
     }
   }
