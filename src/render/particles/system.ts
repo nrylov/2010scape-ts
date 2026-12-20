@@ -15,7 +15,9 @@ const SPEED_K = 1 / (2097152 * 16384), SIZE_K = 1 / 16384;
 const TWO_PI_16384 = (2 * Math.PI) / 16384;
 
 interface Particle { x: number; y: number; z: number; dx: number; dy: number; dz: number; speed: number; life: number; age: number; size: number; r: number; g: number; b: number; a: number; sr: number; sg: number; sb: number; sa: number; }
-interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; level: number; tile?: number; hidden: boolean; }
+interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; level: number; tile?: number; hidden: boolean;
+  /** moving emitters (client wh of an au owned by an actor / spot animation / projectile): the triangle at the previous tick (wh.C) and the frame it was last refreshed */
+  prev?: number[]; seen?: number; stopped?: boolean; }
 
 const VERT = `#version 300 es
 precision highp float;
@@ -76,6 +78,35 @@ export class ParticleSystem {
   }
 
   private forces = new Map<number, ForceDef>();
+  private loaded?: { emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> };
+  private readonly moving = new Map<string, Emitter>();
+  private frame = 0;
+
+  /**
+   * Moving emitters of animated models (client `au` systems of actors `ec`, projectiles `kh`, tile graphics `vr`): the owner calls this every
+   * rendered frame with the emitter face of its posed, placed model in scene coordinates; `key` identifies the emitter (owner + emitter index).
+   * A new key starts an emitter without warm-up (wh constructor); an emitter that is not refreshed in a frame stops spawning (wh.q) and is dropped
+   * once its live particles have died (au.a: wh.t == 0). Spawn points lie between the previous tick's and the current triangle (wh.C / wh.n).
+   */
+  moveEmitter(key: string, type: number, tri: number[]) {
+    const defs = this.loaded; if (!defs) { void this.load().then(d => { this.loaded = d; this.forces = d.forces; }); return; }
+    let em = this.moving.get(key);
+    if (!em || em.def !== defs.emitters.get(type)) {
+      const def = defs.emitters.get(type); if (!def) return;
+      if (em) this.total -= em.particles.length;
+      em = { def, tri: tri.slice(), prev: tri.slice(), acc: Math.random() * 64, ticks: 0, particles: [], cx: 0, cy: 0, cz: 0, owner: -1, level: 0, hidden: false };
+      this.moving.set(key, em); this.emitters.push(em);
+      if (def.texture >= 0) void this.atlas.prepareIds([def.texture], 'particles:moving');
+    }
+    for (let i = 0; i < 9; i++) em.tri[i] = tri[i];
+    em.cx = (tri[0] + tri[3] + tri[6]) / 3; em.cy = (tri[1] + tri[4] + tri[7]) / 3; em.cz = (tri[2] + tri[5] + tri[8]) / 3;
+    em.seen = this.frame; em.stopped = false;
+  }
+  /** Ends a frame of moveEmitter calls: emitters not refreshed since the previous call stop spawning. */
+  endMovingFrame() {
+    for (const [k, em] of this.moving) if (em.seen !== this.frame) { em.stopped = true; if (!em.particles.length) { this.moving.delete(k); const i = this.emitters.indexOf(em); if (i >= 0) this.emitters.splice(i, 1); } }
+    this.frame++;
+  }
   /** Registers the emitters of a map square batch (replacing the previous set of the same `owner`). */
   async setSquare(owner: number, list: readonly { type: number; tri: number[]; tile?: number }[] | undefined, level = 0) {
     this.removeSquare(owner);
@@ -93,7 +124,7 @@ export class ParticleSystem {
     if (ids.length) void this.atlas.prepareIds(ids, 'particles:' + owner);
   }
   removeSquare(owner: number) { this.emitters = this.emitters.filter(e => e.owner !== owner); this.atlas.release('particles:' + owner); }
-  clear() { for (const o of new Set(this.emitters.map(e => e.owner))) this.atlas.release('particles:' + o); this.emitters = []; }
+  clear() { for (const o of new Set(this.emitters.map(e => e.owner))) this.atlas.release('particles:' + o); this.emitters = []; this.moving.clear(); }
 
   /** Host visibility (roof removal): an emitter of a plane above `plane` on a hidden roof tile is dropped with its live particles and restarts (warm-up) when the roof returns. */
   setRoofState(plane: number, hiddenTiles: ReadonlySet<number> | undefined) {
@@ -110,7 +141,12 @@ export class ParticleSystem {
     const d = em.def, t = em.tri;
     for (let k = 0; k < n && this.total < MAX_PARTICLES; k++) {
       let f2 = Math.random(), f3 = Math.random(); if (f2 + f3 > 1) { f2 = 1 - f2; f3 = 1 - f3; }
-      const x = t[0] + f2 * (t[3] - t[0]) + f3 * (t[6] - t[0]), y = t[1] + f2 * (t[4] - t[1]) + f3 * (t[7] - t[1]), z = t[2] + f2 * (t[5] - t[2]) + f3 * (t[8] - t[2]);
+      let x = t[0] + f2 * (t[3] - t[0]) + f3 * (t[6] - t[0]), y = t[1] + f2 * (t[4] - t[1]) + f3 * (t[7] - t[1]), z = t[2] + f2 * (t[5] - t[2]) + f3 * (t[8] - t[2]);
+      const q = em.prev;
+      if (q) { // wh: per axis a random point between the same barycentric point of the previous tick's triangle and the current one
+        const qx = q[0] + f2 * (q[3] - q[0]) + f3 * (q[6] - q[0]), qy = q[1] + f2 * (q[4] - q[1]) + f3 * (q[7] - q[1]), qz = q[2] + f2 * (q[5] - q[2]) + f3 * (q[8] - q[2]);
+        x = qx + Math.random() * (x - qx); y = qy + Math.random() * (y - qy); z = qz + Math.random() * (z - qz);
+      }
       // face normal (halved into range, then normalised to 32767)
       let nx = (t[4] - t[1]) * (t[8] - t[2]) - (t[7] - t[1]) * (t[5] - t[2]), ny = (t[5] - t[2]) * (t[6] - t[0]) - (t[8] - t[2]) * (t[3] - t[0]), nz = (t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1]);
       const nl = Math.hypot(nx, ny, nz) || 1; nx = nx / nl * 32767; ny = ny / nl * 32767; nz = nz / nl * 32767;
@@ -133,8 +169,8 @@ export class ParticleSystem {
 
   private stepEmitter(em: Emitter) {
     const d = em.def, ticks = em.ticks++;
-    let on = true;
-    if (d.window) { const w = d.window; let t = ticks; if (w.period !== 65535 && w.period !== -1) { if (w.repeat || w.period >= t) t %= Math.max(1, w.period); else on = false; } if (on) on = w.active ? t < w.from : t >= w.from; }
+    let on = !em.stopped;
+    if (on && d.window) { const w = d.window; let t = ticks; if (w.period !== 65535 && w.period !== -1) { if (w.repeat || w.period >= t) t %= Math.max(1, w.period); else on = false; } if (on) on = w.active ? t < w.from : t >= w.from; }
     if (on) {
       em.acc += Math.trunc(Math.random() * (d.rateMax - d.rateMin) + d.rateMin);
       if (em.acc > 63) { const n = em.acc >> 6; em.acc &= 63; this.spawn(em, n); }
@@ -157,6 +193,7 @@ export class ParticleSystem {
       list[w++] = p;
     }
     list.length = w;
+    if (em.prev) for (let i = 0; i < 9; i++) em.prev[i] = em.tri[i];
   }
 
   /** Advances the simulation to `timeMs` (20 ms ticks); emitters farther than 40 tiles from the eye are paused. */

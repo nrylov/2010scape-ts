@@ -7,7 +7,7 @@
  *  - animated locs and ObjectAnim (16): see locs.ts.
  * Hint arrows are a 2D overlay (hintarrow.ts).
  */
-import type { SceneRenderer } from '../render/index.ts';
+import { QUALITY, type SceneRenderer } from '../render/index.ts';
 import type { SceneCache } from '../scene/region.ts';
 import type { ClientWorld, ProjectileEvent } from '../game/world.ts';
 import { poseModel, type AlphaPose } from '../render/actors/anim.ts';
@@ -18,12 +18,12 @@ import { AnimatedLocs } from './locs.ts';
 
 type Pose = { x: Int32Array; y: Int32Array; z: Int32Array };
 type SetModel = (x: number, y: number, z: number, yaw: number) => void;
-interface Placed { inst: ModelInstance; x: number; y: number; z: number; yaw: number }
+interface Placed { inst: ModelInstance; x: number; y: number; z: number; yaw: number; /** particle emitter owner key, posed vertices (rest pose when absent) and GL-axis rotation of the instance */ key?: string; pose?: Pose; mat?: ArrayLike<number> }
 /** transparency pose state of a template whose sequence animates face alpha */
 function alphaPoseOf(t: { faceLabels?: number[][]; baseAlpha?: Uint8Array }): AlphaPose | undefined { return t.faceLabels && t.baseAlpha ? { base: t.baseAlpha, faceLabels: t.faceLabels, alpha: new Uint8Array(t.baseAlpha.length) } : undefined; }
 
 /** posed copy of a spot-animation model */
-interface Spot { model?: SpotModel; inst?: ModelInstance; pose?: Pose; ap?: AlphaPose; lastFrame: number; failed: boolean }
+interface Spot { model?: SpotModel; inst?: ModelInstance; pose?: Pose; ap?: AlphaPose; lastFrame: number; failed: boolean; /** pose holds the current frame (else the rest pose is drawn) */ posed?: boolean; mat?: ArrayLike<number>; key?: string }
 
 interface ActorGraphic extends Spot { key: string; actorId: string; id: number; height: number; rotation: number; start: number; absentSince: number }
 interface TileGraphic extends Spot { id: number; x: number; y: number; plane: number; height: number; rotation: number; start: number }
@@ -42,6 +42,8 @@ export class EffectSystem {
   private readonly locs: AnimatedLocs;
   private placed: Placed[] = [];
   private tmp = { x: 0, z: 0, ground: 0, yaw: 0 };
+  private serial = 0;
+  private readonly tri = new Array<number>(9).fill(0);
   private head = { x: 0, y: 0, top: 0 };
   stats = { actorGraphics: 0, tileGraphics: 0, projectiles: 0, piles: 0, drawn: 0, locs: { entities: 0, ready: 0, drawn: 0 } };
 
@@ -120,7 +122,7 @@ export class EffectSystem {
       if (now < g.start || !g.model) continue;
       const alive = this.poseSpot(g, now, true);
       if (alive === 'done') { g.inst?.free(); this.actorGraphics.delete(key); continue; }
-      if (g.inst) placed.push({ inst: g.inst, x: this.tmp.x, y: this.tmp.ground + g.height, z: -this.tmp.z, yaw: this.tmp.yaw - g.rotation * Math.PI / 4 });
+      if (g.inst) placed.push({ inst: g.inst, x: this.tmp.x, y: this.tmp.ground + g.height, z: -this.tmp.z, yaw: this.tmp.yaw - g.rotation * Math.PI / 4, key: g.key, pose: g.posed ? g.pose : undefined });
     }
     // tile graphics
     this.tileGraphics = this.tileGraphics.filter(g => {
@@ -129,7 +131,7 @@ export class EffectSystem {
       if (g.model.def.seq < 0) { g.inst?.free(); return false; } // client vr: no sequence = finished at once
       const alive = this.poseSpot(g, now, true);
       if (alive === 'done') { g.inst?.free(); return false; }
-      if (g.plane === plane && g.inst) { const wx = g.x * 128 + 64, wz = g.y * 128 + 64; placed.push({ inst: g.inst, x: wx, y: ground(wx, wz) + g.height / 4, z: -wz, yaw: -g.rotation * Math.PI / 4 }); }
+      if (g.plane === plane && g.inst) { const wx = g.x * 128 + 64, wz = g.y * 128 + 64; placed.push({ inst: g.inst, x: wx, y: ground(wx, wz) + g.height / 4, z: -wz, yaw: -g.rotation * Math.PI / 4, key: g.key ??= `t${this.serial++}`, pose: g.posed ? g.pose : undefined }); }
       return true;
     });
     // projectiles
@@ -148,7 +150,7 @@ export class EffectSystem {
       s.last = cyc; s.started = true;
       if (!s.model) return true;
       this.poseShot(s, now);
-      if (s.inst && s.plane === plane) placed.push({ inst: s.inst, x: f.x, y: f.h, z: -f.z, yaw: f.yaw });
+      if (s.inst && s.plane === plane) placed.push({ inst: s.inst, x: f.x, y: f.h, z: -f.z, yaw: f.yaw, key: s.key ??= `s${this.serial++}`, pose: s.posed ? s.pose : undefined, mat: s.mat });
       return true;
     });
     this.updatePiles(now, plane);
@@ -157,7 +159,35 @@ export class EffectSystem {
     const fc = scene.freeCamera;
     this.locs.update(now, plane, fc ? { x: fc.x, z: fc.z } : undefined);
     void lib;
+    this.emitParticles(placed);
     this.stats = { actorGraphics: this.actorGraphics.size, tileGraphics: this.tileGraphics.length, projectiles: this.shots.length, piles: this.piles.size, drawn: placed.length, locs: this.locs.stats };
+  }
+
+  /**
+   * Particle emitters on spot-animation / projectile models (87 spot animations in the 623 cache: skill-cape emotes 812-835, the elemental
+   * spells 2701-2736, strykewyrm attacks, ...): like the client's `au` of `ec` / `kh` / `vr` the emitter face of the posed, placed model is handed
+   * to the scene particle system every frame in scene coordinates; emitters of models that are no longer drawn stop spawning.
+   */
+  private emitParticles(placed: Placed[]) {
+    const ps = this.scene.particles;
+    if (QUALITY[this.scene.quality].particles) for (const p of placed) {
+      const base = p.inst.tpl.base, em = base.emitters; if (!em || !p.key) continue;
+      const X = p.pose?.x ?? base.x, Y = p.pose?.y ?? base.y, Z = p.pose?.z ?? base.z, m = p.mat, c = Math.cos(p.yaw), s = Math.sin(p.yaw), t = this.tri;
+      for (let i = 0; i < em.length; i++) {
+        const f = em[i].face; if (f >= base.a.length) continue;
+        const vs = [base.a[f], base.b[f], base.c[f]];
+        for (let k = 0; k < 3; k++) {
+          const v = vs[k];
+          // ModelInstance.upload: GL axes (x, -y, -z), optional rotation, then the world shader's yaw and the placement origin; back to scene axes
+          let x = X[v], y = -Y[v], z = -Z[v];
+          if (m) { const nx = m[0] * x + m[1] * y + m[2] * z, ny = m[3] * x + m[4] * y + m[5] * z, nz = m[6] * x + m[7] * y + m[8] * z; x = nx; y = ny; z = nz; }
+          const gx = x * c + z * s + p.x, gz = -x * s + z * c + p.z, gy = y + p.y;
+          t[k * 3] = gx; t[k * 3 + 1] = -gy; t[k * 3 + 2] = -gz;
+        }
+        ps.moveEmitter(`${p.key}:${i}`, em[i].type, t);
+      }
+    }
+    ps.endMovingFrame();
   }
 
   /** Advances a spot animation once through its sequence; 'done' after the last frame. Allocates its GPU copy on first use. */
@@ -175,7 +205,7 @@ export class EffectSystem {
     if (frame !== g.lastFrame) {
       g.lastFrame = frame;
       const fr = seq ? this.lib.anims.frame(seq.frameIds[frame]) : undefined;
-      if (fr && (m.tpl.labels.length || g.ap)) { poseModel(m.tpl.base, fr, m.tpl.labels, g.pose!, g.ap); g.inst.upload(g.pose!, undefined, undefined, g.ap?.alpha); } else g.inst.upload(undefined, undefined, undefined, g.ap?.alpha);
+      if (fr && (m.tpl.labels.length || g.ap)) { poseModel(m.tpl.base, fr, m.tpl.labels, g.pose!, g.ap); g.inst.upload(g.pose!, undefined, undefined, g.ap?.alpha); g.posed = true; } else { g.inst.upload(undefined, undefined, undefined, g.ap?.alpha); g.posed = false; }
     }
     return 'live';
   }
@@ -188,7 +218,8 @@ export class EffectSystem {
     const fr = seq ? this.lib.anims.frame(seq.frameIds[frame]) : undefined;
     let pose: Pose | undefined;
     if (fr && (m.tpl.labels.length || s.ap)) { poseModel(m.tpl.base, fr, m.tpl.labels, s.pose!, s.ap); pose = s.pose; }
-    s.inst.upload(pose, pitchMatrix(s.flight.pitch), undefined, s.ap?.alpha);
+    s.posed = !!pose; s.mat = pitchMatrix(s.flight.pitch);
+    s.inst.upload(pose, s.mat, undefined, s.ap?.alpha);
   }
 
   // ---- ground items ----------------------------------------------------------------------------------------------
