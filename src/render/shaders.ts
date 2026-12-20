@@ -109,7 +109,10 @@ uniform vec3 u_sunColor;
 uniform float u_ambient, u_sun, u_back;
 uniform vec3 u_fogColor;
 uniform float u_fogNear, u_fogFar;
+uniform int u_fogCurve;      // 0 linear (the original), 1 smoothstep, 2 exponential falloff (plugin fog options)
+uniform int u_fogSmooth;     // 1: plugin smooth/edge fog (water keeps the general ramp instead of the original pulled-in band)
 uniform float u_time;
+float fogShape(float t) { return u_fogCurve == 1 ? t * t * (3.0 - 2.0 * t) : u_fogCurve == 2 ? (1.0 - exp(-4.0 * t)) / (1.0 - exp(-4.0)) : t; }
 uniform int u_pass;          // 0 opaque, 1 blended
 uniform sampler2DArray u_tex;
 uniform sampler2D u_params;
@@ -223,7 +226,7 @@ void main() {
       rgb = mix(rgb, wcol, clamp(2.0 * wf - 0.5, 0.0, 1.0));
     }
     float band = max(u_fogFar - u_fogNear, 1.0);
-    float f = clamp((v_depth - u_fogNear) / band, 0.0, 1.0);
+    float f = fogShape(clamp((v_depth - u_fogNear) / band, 0.0, 1.0));
     if (water) {
       if (u_waterFx == 1 && (flags & 16384) != 0) {
         // nn (material shader 2): the vertex program perturbs the material texcoords per vertex (turbulence 0.025/0.05/0.1 x a
@@ -244,8 +247,7 @@ void main() {
         rgb = clamp(2.0 * (rgb + la.r), 0.0, 1.0);
         alpha = clamp(la.g + clamp((v_depth - u_fogNear) / band, 0.0, 1.0), 0.0, 1.0);
         if (alpha <= 0.0) discard; // kga alpha test GREATER 0
-        float wEnd = u_fogFar - band;
-        f = clamp((v_depth - (wEnd - 0.5 * band)) / (0.5 * band), 0.0, 1.0);
+        if (u_fogSmooth == 0) { float wEnd = u_fogFar - band; f = clamp((v_depth - (wEnd - 0.5 * band)) / (0.5 * band), 0.0, 1.0); }
       } else {
         float w = sin(v_world.x * 0.0207087 + u_time * 1.3) * sin(v_world.z * 0.0168739 - u_time * 1.1);
         rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);

@@ -14,6 +14,7 @@ import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
 import { VERTEX_STRIDE, bucketIntoCells, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
+import { FOG_DEFAULTS, fogRange, type FogOptions } from './fog.ts';
 import { time } from '../scene/prof.ts';
 import { scenePool, type ScenePool } from '../workers/pool.ts';
 import { installBuild, type BuildState } from '../workers/scene-wire.ts';
@@ -39,7 +40,7 @@ export const GL_FAR = (((34.46 * 104) | 0) << 2) / 4 + 128;
 /** Loaded scene extent (tiles): nothing beyond it exists, so the draw distance is capped here. */
 export const SCENE_TILES = 104;
 /** Optional overrides of the preset's draw/fog distance (plugin render settings); undefined/1 = the original behaviour. */
-export interface ViewSettings { /** draw distance in tiles (far plane) */ drawDistanceTiles?: number; /** multiplies the fog start and end distances */ fogScale: number; /** forces fog on/off, undefined = the preset */ fog?: boolean }
+export interface ViewSettings { /** draw distance in tiles (far plane) */ drawDistanceTiles?: number; /** multiplies the fog start and end distances */ fogScale: number; /** forces fog on/off, undefined = the preset */ fog?: boolean; /** fog mode / curve / colour options (render/fog.ts); the defaults are the original fog */ fogOptions?: FogOptions }
 const ENV_BLEND_MS = 5000;
 /** Largest 3D backbuffer in device pixels (about 2560x1760). */
 export const MAX_BACKBUFFER_PIXELS = 4_500_000;
@@ -393,7 +394,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -521,7 +522,8 @@ export class SceneRenderer {
     const env = this.env;
     // The 623 GL path draws no sky backdrop: clear colour = fog colour (kga.ja / ms.b). The region's six sky materials only form the
     // reflection cube of water and environment-mapped materials (kga.a(IIIIII) -> hg/sa, used by the water shaders dca/em/mea).
-    const fog = env.fogColor;
+    const fogOpt = this.viewSettings.fogOptions ?? FOG_DEFAULTS;
+    const fog = fogOpt.color >= 0 ? fogOpt.color : env.fogColor;
     const clear: [number, number, number] = [((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255];
     gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
@@ -574,8 +576,9 @@ export class SceneRenderer {
     gl.uniform1f(u.u_ambient, env.ambient * (0.7 + 0.1 * this.brightness)); gl.uniform1f(u.u_sun, env.sun); gl.uniform1f(u.u_back, env.back);
     gl.uniform3f(u.u_fogColor, clear[0], clear[1], clear[2]);
     const fogBand = 256 + env.fogDensity; // ((256 + density) << 2) client units
-    const fogEnd = far * vs.fogScale, fogStart = vs.fogScale === 1 ? Math.max(50, far - fogBand) : Math.max(50, fogEnd - fogBand * vs.fogScale);
-    gl.uniform1f(u.u_fogNear, fogOn ? fogStart : 1e9); gl.uniform1f(u.u_fogFar, fogOn ? fogEnd : 1e9 + 1);
+    const fr = fogRange(fogOpt, far, q.drawDistanceTiles * 128, fogBand, vs.fogScale, fogOn), fogStart = fr.near, fogEnd = fr.far;
+    gl.uniform1f(u.u_fogNear, fr.enabled ? fogStart : 1e9); gl.uniform1f(u.u_fogFar, fr.enabled ? fogEnd : 1e9 + 1);
+    gl.uniform1i(u.u_fogCurve, fr.curve); gl.uniform1i(u.u_fogSmooth, fr.smooth);
     gl.uniform1f(u.u_shadowSize, q.shadows && q.lighting === 'environment' ? SHADOW_TEXTURE_SIZE : 0);
     gl.uniform1i(u.u_shadow, 2);
     gl.uniform1f(u.u_time, timeMs / 1000);
@@ -660,7 +663,7 @@ export class SceneRenderer {
       this.particles.setRoofState(this.plane, this.roofHidden);
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
-      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fogOn ? fogStart : 1e9, far: fogOn ? fogEnd : 1e9 + 1 });
+      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fr.enabled ? fogStart : 1e9, far: fr.enabled ? fogEnd : 1e9 + 1, curve: fr.curve });
     }
     this.onDrawActors?.(gl, this.viewProj, eye);
 
@@ -708,7 +711,7 @@ export class SceneRenderer {
     gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl);
     gl.uniform3f(u.u_sunColor, 1, 1, 1);
     gl.uniform1f(u.u_ambient, TD_AMBIENT); gl.uniform1f(u.u_sun, TD_SUN); gl.uniform1f(u.u_back, 0);
-    gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1);
+    gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1); gl.uniform1i(u.u_fogCurve, 0); gl.uniform1i(u.u_fogSmooth, 0);
     gl.uniform1f(u.u_shadowSize, 0); gl.uniform1i(u.u_shadow, 2); gl.uniform1f(u.u_time, 0); gl.uniform1f(u.u_yaw, 0);
     const useTex = this.textures.ready;
     gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 6); gl.uniform1i(u.u_alphaCoverage, 0); gl.uniform1i(u.u_waterFx, 0);

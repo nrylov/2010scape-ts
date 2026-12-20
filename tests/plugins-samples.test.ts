@@ -98,6 +98,7 @@ test('fps meter: plugin and hotkey share one persisted state, off by default, ?f
 
 // ---- view-distance: zoom beyond the original range and draw/fog distance ----
 import { wheelZoomGoal } from '../src/plugins/samples/view-distance.ts';
+import { RENDER_DEFAULTS } from '../src/plugins/api.ts';
 import { key as keyInfo } from './plugins-helpers.ts';
 const wheel = (deltaY: number, p: Record<string, unknown> = {}) => ({ type: 'wheel' as const, x: 10, y: 10, button: 0, deltaY, shift: false, ctrl: false, alt: false, inScene: true, overUi: false, ...p });
 function viewPlugins() { const m = new PluginManager(); builtinPlugins().forEach(p => m.register(p)); m.setEnabled('view-distance', true); return m; }
@@ -106,20 +107,20 @@ test('view-distance is off by default and leaves the original limits and rendere
   const m = new PluginManager(); builtinPlugins().forEach(p => m.register(p));
   expect(m.list().find(p => p.id === 'view-distance')?.enabled).toBe(false);
   expect(m.cameraLimits).toMatchObject({ zoomMin: 0.45, zoomMax: 1.6 });
-  expect(m.renderSettings).toEqual({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+  expect(m.renderSettings).toEqual(RENDER_DEFAULTS);
 });
 test('enabling widens the zoom limits and applies draw/fog config live, disabling restores everything', () => {
   const m = viewPlugins();
   expect(m.cameraLimits).toMatchObject({ zoomMin: 0.3, zoomMax: 3 });
   m.setConfigValue('view-distance', 'drawDistance', 70); m.setConfigValue('view-distance', 'fogScale', 2); m.setConfigValue('view-distance', 'fog', 'off');
-  expect(m.renderSettings).toEqual({ drawDistance: 70, fogScale: 2, fogEnabled: false });
+  expect(m.renderSettings).toEqual({ ...RENDER_DEFAULTS, drawDistance: 70, fogScale: 2, fogEnabled: false });
   m.setConfigValue('view-distance', 'fog', 'on'); expect(m.renderSettings.fogEnabled).toBe(true);
   m.setConfigValue('view-distance', 'fog', 'default'); expect(m.renderSettings.fogEnabled).toBeUndefined();
   m.setConfigValue('view-distance', 'zoomMax', 4); m.camera.zoom = 1; m.setConfigValue('view-distance', 'zoom', 3.7);
   m.cameraUpdate(1000); expect(m.camera.zoom).toBeGreaterThan(3.5);
   m.setEnabled('view-distance', false);
   expect(m.cameraLimits).toMatchObject({ zoomMin: 0.45, zoomMax: 1.6 }); expect(m.camera.zoom).toBeLessThanOrEqual(1.6);
-  expect(m.renderSettings).toEqual({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+  expect(m.renderSettings).toEqual(RENDER_DEFAULTS);
 });
 test('config values are clamped: draw distance 16..104 tiles (0 = original), zoom range, fog multiplier', () => {
   const m = viewPlugins(), set = (k: string, v: unknown) => m.setConfigValue('view-distance', k, v);
@@ -153,4 +154,15 @@ test('zoom hotkeys follow the config, never fire while typing, and the reset key
   expect(m.keyDown(keyInfo('Digit0'))).toBe(true); m.cameraUpdate(2000); expect(m.camera.zoom).toBeCloseTo(1, 2);
   m.setConfigValue('view-distance', 'zoomOutKey', 'PageDown'); expect(m.keyDown(keyInfo('Minus'))).toBe(false); expect(m.keyDown(keyInfo('PageDown'))).toBe(true);
   m.setConfigValue('view-distance', 'hotkeys', false); expect(m.keyDown(keyInfo('PageDown'))).toBe(false);
+});
+
+test('view-distance fog options map to render settings; defaults stay original; custom colour needs the toggle', () => {
+  const m = viewPlugins(), set = (k: string, v: unknown) => m.setConfigValue('view-distance', k, v);
+  expect(m.renderSettings).toEqual(RENDER_DEFAULTS);
+  set('fogMode', 'smooth'); set('fogCurve', 'smoothstep'); set('fogStartPct', 30); set('fogEdgePct', 99); set('fogEndTiles', 3); set('fogExtend', false);
+  expect(m.renderSettings).toMatchObject({ fogMode: 'smooth', fogCurve: 'smoothstep', fogStartPct: 30, fogEdgePct: 60, fogEndTiles: 8, fogExtend: false });
+  set('fogColor', '#102030'); expect(m.renderSettings.fogColor).toBe(-1);
+  set('fogCustomColor', true); expect(m.renderSettings.fogColor).toBe(0x102030);
+  set('fogColor', 'nonsense'); expect(m.renderSettings.fogColor).toBe(0xc8c0a8); // invalid input falls back to the field default
+  m.setEnabled('view-distance', false); expect(m.renderSettings).toEqual(RENDER_DEFAULTS);
 });

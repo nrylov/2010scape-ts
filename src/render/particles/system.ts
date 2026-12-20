@@ -26,7 +26,7 @@ void main() { v_uv = a_uv; v_color = a_color; v_mat = a_mat; v_depth = dot(a_pos
 const FRAG = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 in vec2 v_uv; in vec4 v_color; in float v_mat; in float v_depth;
-uniform sampler2DArray u_tex; uniform sampler2D u_layerMap; uniform vec3 u_fogColor; uniform float u_fogNear, u_fogFar;
+uniform sampler2DArray u_tex; uniform sampler2D u_layerMap; uniform vec3 u_fogColor; uniform float u_fogNear, u_fogFar; uniform int u_fogCurve;
 out vec4 o_color;
 void main() {
   vec4 t = vec4(1.0);
@@ -35,6 +35,7 @@ void main() {
   vec4 c = v_color * t;
   if (c.a <= 0.003) discard;
   float f = clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
+  if (u_fogCurve == 1) f = f * f * (3.0 - 2.0 * f); else if (u_fogCurve == 2) f = (1.0 - exp(-4.0 * f)) / (1.0 - exp(-4.0));
   o_color = vec4(mix(c.rgb, u_fogColor, f), c.a);
 }`;
 
@@ -53,7 +54,7 @@ export class ParticleSystem {
     const p = gl.createProgram()!; gl.attachShader(p, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('particle link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_eye', 'u_forward', 'u_tex', 'u_layerMap', 'u_fogColor', 'u_fogNear', 'u_fogFar']) this.u[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_eye', 'u_forward', 'u_tex', 'u_layerMap', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve']) this.u[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray()!; this.vbo = gl.createBuffer()!;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferData(gl.ARRAY_BUFFER, this.buf.byteLength, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
@@ -171,7 +172,7 @@ export class ParticleSystem {
     }
   }
 
-  draw(viewProj: Float32Array, view: Float32Array, eye: [number, number, number], forward: [number, number, number], fog: { color: [number, number, number]; near: number; far: number }) {
+  draw(viewProj: Float32Array, view: Float32Array, eye: [number, number, number], forward: [number, number, number], fog: { color: [number, number, number]; near: number; far: number; curve?: number }) {
     const gl = this.gl, rx = view[0], ry = view[4], rz = view[8], ux = view[1], uy = view[5], uz = view[9];
     const items: { p: Particle; depth: number; mat: number }[] = [];
     let live = 0;
@@ -200,7 +201,7 @@ export class ParticleSystem {
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.u.u_viewProj, false, viewProj);
     gl.uniform3f(this.u.u_eye, eye[0], eye[1], eye[2]); gl.uniform3f(this.u.u_forward, forward[0], forward[1], forward[2]);
-    gl.uniform3f(this.u.u_fogColor, fog.color[0], fog.color[1], fog.color[2]); gl.uniform1f(this.u.u_fogNear, fog.near); gl.uniform1f(this.u.u_fogFar, fog.far);
+    gl.uniform3f(this.u.u_fogColor, fog.color[0], fog.color[1], fog.color[2]); gl.uniform1f(this.u.u_fogNear, fog.near); gl.uniform1f(this.u.u_fogFar, fog.far); gl.uniform1i(this.u.u_fogCurve, fog.curve ?? 0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlas.texture); gl.uniform1i(this.u.u_tex, 0);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.atlas.mapTexture); gl.uniform1i(this.u.u_layerMap, 3);
     gl.activeTexture(gl.TEXTURE0);

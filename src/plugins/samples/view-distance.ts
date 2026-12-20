@@ -1,3 +1,4 @@
+import { parseFogColor } from '../../render/fog.ts';
 import { CAMERA_BOUNDS, RENDER_LIMITS, type ConfigSchema, type KeyInfo, type MouseInfo, type Plugin, type PluginContext } from '../api.ts';
 
 const IN_KEYS = ['Equal', 'NumpadAdd', 'BracketRight', 'PageUp'] as const;
@@ -16,10 +17,18 @@ const schema = [
   { key: 'resetKey', type: 'select', ui: 'key', label: 'Reset zoom key', default: RESET_KEYS[0], options: RESET_KEYS },
   { key: 'drawDistance', type: 'number', label: 'Draw distance (tiles)', description: '0 = original (29 tiles, 22 in low detail). Otherwise 16 to 104, the width of the loaded scene: nothing exists beyond it.', default: 0, min: 0, max: RENDER_LIMITS.drawDistance.max, step: 1, integer: true },
   { key: 'fogScale', type: 'number', label: 'Fog distance multiplier', description: 'Scales where the fog starts and ends (end = draw distance x this). 1 = original.', default: 1, min: RENDER_LIMITS.fogScale.min, max: RENDER_LIMITS.fogScale.max, step: 0.05 },
+  { key: 'fogMode', type: 'select', label: 'Fog style', description: 'original = the 623 fog (a hard wall a couple of tiles wide). smooth = a wide gradual fade-in. edge = no fog nearby, only a fade into the sky colour at the draw distance (works with Fog off), so the scene edge never pops.', default: 'original', options: ['original', 'smooth', 'edge'] },
+  { key: 'fogCurve', type: 'select', label: 'Fog falloff curve', description: 'Shape of the fade: linear, smoothstep (soft start and end) or exponential (quick build-up, long tail).', default: 'linear', options: ['linear', 'smoothstep', 'exponential'] },
+  { key: 'fogStartPct', type: 'number', label: 'Smooth fade start (%)', description: 'Smooth style: where the fade begins, as a percentage of the fog end distance.', default: 40, min: RENDER_LIMITS.fogStartPct.min, max: RENDER_LIMITS.fogStartPct.max, step: 5, integer: true },
+  { key: 'fogEdgePct', type: 'number', label: 'Edge fade width (%)', description: 'Edge style: width of the fade at the draw-distance edge, as a percentage of the draw distance.', default: 20, min: RENDER_LIMITS.fogEdgePct.min, max: RENDER_LIMITS.fogEdgePct.max, step: 2, integer: true },
+  { key: 'fogEndTiles', type: 'number', label: 'Fog end distance (tiles)', description: '0 = the draw distance. Otherwise the fade is complete at this distance (never beyond the draw distance in smooth and edge styles).', default: 0, min: 0, max: RENDER_LIMITS.fogEndTiles.max, step: 1, integer: true },
+  { key: 'fogCustomColor', type: 'boolean', label: 'Custom fog and sky colour', description: 'Off = each region keeps its own fog colour (also the sky behind the scene).', default: false },
+  { key: 'fogColor', type: 'color', label: 'Fog colour', description: 'Used when Custom fog and sky colour is on.', default: '#c8c0a8' },
+  { key: 'fogExtend', type: 'boolean', label: 'Extend fog with draw distance', description: 'On (original): the fog moves out with the draw distance. Off: it stays at the original 29 tiles (22 in low detail), which hides the extra distance unless the curve is exponential.', default: true },
   { key: 'fog', type: 'select', label: 'Fog', description: 'default = the graphics preset (on in high detail, off in low detail).', default: 'default', options: ['default', 'on', 'off'] },
 ] as const satisfies ConfigSchema;
 
-type Cfg = { zoomMin: number; zoomMax: number; zoom: number; wheelZoom: boolean; wheelStep: number; hotkeys: boolean; zoomInKey: string; zoomOutKey: string; resetKey: string; drawDistance: number; fogScale: number; fog: string };
+type Cfg = { zoomMin: number; zoomMax: number; zoom: number; wheelZoom: boolean; wheelStep: number; hotkeys: boolean; zoomInKey: string; zoomOutKey: string; resetKey: string; drawDistance: number; fogScale: number; fog: string; fogMode: 'original' | 'smooth' | 'edge'; fogCurve: 'linear' | 'smoothstep' | 'exponential'; fogStartPct: number; fogEdgePct: number; fogEndTiles: number; fogCustomColor: boolean; fogColor: string; fogExtend: boolean };
 
 /** New zoom goal after a wheel event: scroll up (negative deltaY) zooms in (raises the multiplier), down zooms out. Multiplicative, so every notch feels the same at any distance. */
 export function wheelZoomGoal(goal: number, deltaY: number, step: number, min: number, max: number): number {
@@ -70,7 +79,9 @@ export class ViewDistancePlugin implements Plugin {
   }
   private applyRender() {
     const cfg = this.cfg;
-    this.ctx.render.set({ drawDistance: cfg.drawDistance, fogScale: cfg.fogScale, fogEnabled: cfg.fog === 'on' ? true : cfg.fog === 'off' ? false : undefined });
+    this.ctx.render.set({ drawDistance: cfg.drawDistance, fogScale: cfg.fogScale, fogEnabled: cfg.fog === 'on' ? true : cfg.fog === 'off' ? false : undefined,
+      fogMode: cfg.fogMode, fogCurve: cfg.fogCurve, fogStartPct: cfg.fogStartPct, fogEdgePct: cfg.fogEdgePct, fogEndTiles: cfg.fogEndTiles, fogExtend: cfg.fogExtend,
+      fogColor: cfg.fogCustomColor ? parseFogColor(cfg.fogColor) : -1 });
   }
   private setGoal(z: number) {
     this.goal = this.clampZoom(z);

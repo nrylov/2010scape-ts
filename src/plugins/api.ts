@@ -19,9 +19,23 @@ export interface RenderSettings {
   fogScale: number;
   /** true/false forces fog on/off, undefined keeps the preset's choice (on in high detail, off in low). */
   fogEnabled: boolean | undefined;
+  /** 'original' = the 623 ramp; 'smooth' = a wide gradual ramp (fogStartPct..end); 'edge' = no fog elsewhere, only a fade to the sky colour at the draw-distance edge (works with fog off). */
+  fogMode: 'original' | 'smooth' | 'edge';
+  /** Shape of the ramp (original mode: linear unless changed). */
+  fogCurve: 'linear' | 'smoothstep' | 'exponential';
+  /** smooth: ramp start as % of the ramp end. */
+  fogStartPct: number;
+  /** edge: fade width as % of the draw distance. */
+  fogEdgePct: number;
+  /** Ramp end in tiles from the eye; 0 = the draw distance. */
+  fogEndTiles: number;
+  /** Fog and sky colour 0xRRGGBB; -1 = the region's own. */
+  fogColor: number;
+  /** true = the fog follows the draw distance (the original behaviour); false = it stays at the preset's original distance. */
+  fogExtend: boolean;
 }
-export const RENDER_LIMITS = Object.freeze({ drawDistance: { min: 16, max: 104 }, fogScale: { min: 0.25, max: 4 } });
-export const RENDER_DEFAULTS: Readonly<RenderSettings> = Object.freeze({ drawDistance: 0, fogScale: 1, fogEnabled: undefined });
+export const RENDER_LIMITS = Object.freeze({ drawDistance: { min: 16, max: 104 }, fogScale: { min: 0.25, max: 4 }, fogStartPct: { min: 0, max: 95 }, fogEdgePct: { min: 2, max: 60 }, fogEndTiles: { min: 0, max: 104 } });
+export const RENDER_DEFAULTS: Readonly<RenderSettings> = Object.freeze({ drawDistance: 0, fogScale: 1, fogEnabled: undefined, fogMode: 'original', fogCurve: 'linear', fogStartPct: 40, fogEdgePct: 20, fogEndTiles: 0, fogColor: -1, fogExtend: true });
 export interface RenderApi {
   get(): Readonly<RenderSettings>;
   /** Validates and clamps, applies on the next frame. */

@@ -495,7 +495,7 @@ export class GameView {
     const pos = self ? { x: self.x + 0.5, y: self.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 };
     const w = this.session.world;
     gc.zoom = cam.zoom;
-    { const r = this.plugins.renderSettings, v = scene.viewSettings; v.drawDistanceTiles = r.drawDistance > 0 ? r.drawDistance : undefined; v.fogScale = r.fogScale; v.fog = r.fogEnabled; }
+    { const r = this.plugins.renderSettings, v = scene.viewSettings; v.drawDistanceTiles = r.drawDistance > 0 ? r.drawDistance : undefined; v.fogScale = r.fogScale; v.fog = r.fogEnabled; v.fogOptions = { mode: r.fogMode, curve: r.fogCurve, startPct: r.fogStartPct, edgePct: r.fogEdgePct, endTiles: r.fogEndTiles, color: r.fogColor, extend: r.fogExtend }; }
     // plugins run first on the previous pose so their edits (WASD etc.) take part in this frame's update
     cam.yaw = gc.apiYaw; cam.pitch = gc.apiPitch;
     this.plugins.cameraUpdate(dt);

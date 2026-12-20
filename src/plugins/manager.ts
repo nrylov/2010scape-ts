@@ -44,6 +44,13 @@ export class PluginManager {
     if (p.drawDistance !== undefined && Number.isFinite(p.drawDistance)) r.drawDistance = p.drawDistance <= 0 ? 0 : Math.round(c(p.drawDistance, L.drawDistance.min, L.drawDistance.max));
     if (p.fogScale !== undefined && Number.isFinite(p.fogScale)) r.fogScale = c(p.fogScale, L.fogScale.min, L.fogScale.max);
     if ('fogEnabled' in p) r.fogEnabled = typeof p.fogEnabled === 'boolean' ? p.fogEnabled : undefined;
+    if (p.fogMode === 'original' || p.fogMode === 'smooth' || p.fogMode === 'edge') r.fogMode = p.fogMode;
+    if (p.fogCurve === 'linear' || p.fogCurve === 'smoothstep' || p.fogCurve === 'exponential') r.fogCurve = p.fogCurve;
+    if (p.fogStartPct !== undefined && Number.isFinite(p.fogStartPct)) r.fogStartPct = c(p.fogStartPct, L.fogStartPct.min, L.fogStartPct.max);
+    if (p.fogEdgePct !== undefined && Number.isFinite(p.fogEdgePct)) r.fogEdgePct = c(p.fogEdgePct, L.fogEdgePct.min, L.fogEdgePct.max);
+    if (p.fogEndTiles !== undefined && Number.isFinite(p.fogEndTiles)) r.fogEndTiles = p.fogEndTiles <= 0 ? 0 : c(p.fogEndTiles, 8, L.fogEndTiles.max);
+    if (p.fogColor !== undefined && Number.isFinite(p.fogColor)) r.fogColor = p.fogColor < 0 ? -1 : Math.floor(p.fogColor) & 0xffffff;
+    if (typeof p.fogExtend === 'boolean') r.fogExtend = p.fogExtend;
     this.renderDirty = true;
   }
   private loggedIn = false;
