@@ -25,6 +25,8 @@ const MAP_SLOTS = 1024;
 
 interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; }
 
+/** GL material textures are generated with brightness 0.7 (tfa.a(..., 0.7f) from bj/id/cb: channel = 255 * (v/255)^0.7); only sky cube faces use 1.0. */
+const MATERIAL_BRIGHTNESS = 0.7;
 /** Decodes an idx8 sprite group (first frame) into the palette sprite the texture sources expect (tsps SpriteLoader). */
 export function decodeSprite(bytes: Uint8Array): IndexedSprite {
   const b = new ByteBuffer(bytes);
@@ -210,7 +212,7 @@ export class TextureAtlas implements TextureLoader {
         if (!def) continue;
         const t0 = performance.now();
         let argb: Int32Array;
-        try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, 1.0)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
+        try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, MATERIAL_BRIGHTNESS)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
         const layer = this.allocLayer();
         if (layer === undefined) { console.warn('texture atlas: every layer is pinned, material', id, 'stays untextured'); continue; }
         const rgba = time('tex.toRgba', () => { const r = new Uint8Array(SIZE * SIZE * 4); for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = (p >>> 24) & 255; } return r; });
