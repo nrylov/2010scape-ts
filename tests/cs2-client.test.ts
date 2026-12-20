@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ClientCommands, CLIENT_SPECS, AUDIO_ARGS, clientCoverage } from '../src/ui/clientCommands.ts';
+import { ClientCommands, CLIENT_SPECS, SOCIAL_OPS, AUDIO_ARGS, clientCoverage } from '../src/ui/clientCommands.ts';
 import { executeMath } from '../src/ui/math.ts';
 import { executeStrings } from '../src/ui/strings.ts';
 import type { ScriptStacks } from '../src/ui/vm.ts';
@@ -95,7 +95,7 @@ describe('seam commands keep the exact stack effect and are counted', () => {
     expect(st2.ints).toEqual([42]); expect(calls).toEqual([[5215, [3, 4]]]);
   });
   test('every spec is classified for the audit and unknown opcodes are not claimed', async () => {
-    for (const op of CLIENT_SPECS.keys()) expect(clientCoverage(op)).toBe('seam');
+    for (const op of CLIENT_SPECS.keys()) expect(clientCoverage(op)).toBe(SOCIAL_OPS.has(op) ? 'real' : 'seam'); // W13 answers the social ops
     expect(clientCoverage(9999)).toBeUndefined();
     expect(await new ClientCommands().execute(9999, false, stack().s)).toBe(false);
   });

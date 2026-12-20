@@ -160,7 +160,11 @@ const CONSTANT_GETTERS = new Map<number, number>([[6137, 1]]); // ot.java 6137: 
 export const AUDIO_ARGS = new Map<number, number>([[3200, 3], [3201, 1], [3202, 2], [3203, 4], [3204, 3], [3205, 3], [3206, 4], [3207, 4], [3208, 5], [3209, 5]]);
 
 /** Static classification used by the audit: "real" = behaviour implemented here; "seam" = exact stack effect only, state supplied by ClientHost. */
+/** W13: friend / ignore / clan ops answered by src/social (installed through ClientHost in game-view). */
+export const SOCIAL_OPS: ReadonlySet<number> = new Set([3603, 3604, 3605, 3606, 3607, 3608, 3617, 3619, 3620, 3627, 3628, 3630]);
+
 export function clientCoverage(op: number): "real" | "seam" | undefined {
+    if (SOCIAL_OPS.has(op)) return "real";
     if (op === 3336 || op === 1211 || op === 2211 || op === 6023 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
     if (PREFS.some(p => p.set === op || p.get === op) || PREF_SINKS.has(op) || CONSTANT_GETTERS.has(op)) return "real";
     if (AUDIO_ARGS.has(op) || CLIENT_SPECS.has(op)) return "seam";

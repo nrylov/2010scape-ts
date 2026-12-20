@@ -27,6 +27,8 @@ import { applyCameraPacket } from './camera/packets.ts';
 import { getAudio } from './audio/index.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows } from './effects/hintarrow.ts';
+import { SocialClient } from './social/client.ts';
+import { socialOps, socialHost, socialExtension } from './social/commands.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
@@ -38,7 +40,9 @@ export class GameView {
   private readonly onResize = () => this.layout();
   /** Enter toggles typing mode (as chat does in the original); outside it, plugins may claim keys such as WASD. */
   private typing = false;
-  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing });
+  /** W13: a chatbox text-entry prompt (varc 5 != 0: add friend, private message, amounts) is typing too; plugins must not claim its letters (WASD camera dropped a, d, e, q, w). */
+  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0; }
+  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting });
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (this.ui.canvas.style.display === 'none') return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
@@ -68,6 +72,7 @@ export class GameView {
   private arrows = new Set<string>();
   /** The original client's follow/scripted camera (src/camera); plugins adjust the result after its update. */
   readonly gcam = new GameCamera();
+  readonly social: SocialClient;
   private frameDt = 16;
   /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
   quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality'));
@@ -81,7 +86,7 @@ export class GameView {
     // Registered before the interface input so plugins see keys first.
     window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp, true);
-    plugins.setTypingProbe(() => this.typing);
+    plugins.setTypingProbe(() => this.typing || this.prompting);
     // Interface media (item icons, model widgets) needs the interface assets created by the Rs623Ui constructor; the delegates below are late-bound.
     let media: ReturnType<typeof createMedia> | undefined;
     this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, models: { render: (w, ww, hh, f) => media?.models.render(w, ww, hh, f), frameLengths: a => media?.models.frameLengths(a), revision: () => media?.models.revision() ?? 0 } }, {});
@@ -89,6 +94,16 @@ export class GameView {
     (window as any).__media = media;
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
+    // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
+    this.social = new SocialClient({
+      chat: this.ui.commands.chat, huffman: () => this.huffman, localName: () => this.session.world.name || this.username, rights: () => this.session.world.rights,
+      worldId: () => 1, send: (op, body) => session.send(op, body),
+      transmit: kind => { if (kind === 'chat') this.ui.runtime.markChat(); else this.ui.runtime.markTransmit(kind === 'friends' ? 1420 : 1421); },
+      setFilters: (pub, priv, trade) => { const f = this.ui.commands.chatFilters; this.ui.commands.chatFilters = { publicChat: pub ?? f.publicChat, privateChat: priv ?? f.privateChat, trade: trade ?? f.trade }; },
+    });
+    const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
+    this.ui.commands.client.host = socialHost(socialTable, this.ui.commands.client.host);
+    this.ui.extensions.push(socialExtension(socialTable));
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     this.initSettings();
     stage.appendChild(this.sceneCanvas);
@@ -109,7 +124,7 @@ export class GameView {
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { if (this.social.packet(op, body)) return; getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
     this.off = session.subscribe(() => this.update());
     const audio = getAudio();
     if (audio) audio.onMusicFinished = track => { if (track !== audio.titleTrack) this.session.send(52, Uint8Array.of(track >>> 24, (track >>> 16) & 255, (track >>> 8) & 255, track & 255)); }; // client packet 52: the requested music track ended (wda.a)
@@ -133,14 +148,13 @@ export class GameView {
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
   private publicChat(body: Uint8Array) {
     if (!this.huffman) return;
-    const r = new Reader(body), index = r.u16(), effects = r.u16(); r.u8();
+    const r = new Reader(body), index = r.u16(), effects = r.u16(), rights = r.u8();
     const length = r.smart();
     const text = decodeText(this.huffman.decompress(body, r.pos, length).text);
     const w = this.session.world, p = w.players.get(index);
     const name = p?.name ?? (index === w.index ? this.username : '');
+    if (!this.social.publicChat(name, effects, rights, text, index === w.index)) return; // ignored sender: no chat line and no overhead text (ii.java fg.o)
     this.overhead.say(index === w.index ? 'self' : `p${index}`, text, effects);
-    this.ui.commands.chat.add(2, text, name, name, name, 0);
-    this.ui.runtime.markChat();
   }
 
   private async loadHuffman() {

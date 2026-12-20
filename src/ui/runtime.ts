@@ -225,7 +225,7 @@ export class NativeInterfaces {
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
-        for (const command of [1407,1414,1415,1428,1429,1418]) {
+        for (const command of [1407,1414,1415,1428,1429,1418,1420,1421]) {
           if (!widget.listeners.get(command)) continue;
           const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
           const triggers = widget.listenerTriggers.get(command);
@@ -246,6 +246,8 @@ export class NativeInterfaces {
   }
   /** A chat message arrived: widgets with an onChatTransmit (1418) hook run on the next tick. */
   markChat() { this.mark(1418,0); }
+  /** W13: friend list (nca.e, hook 1420) or clan channel (cr.h, hook 1421) changed: widgets with those transmit hooks run on the next tick. */
+  markTransmit(command: 1420 | 1421) { this.mark(command,0); }
   handles(opcode: number) { return PACKETS.has(opcode); }
   packet(opcode: number, bytes: Uint8Array): Promise<boolean> {
     if (!this.handles(opcode)) return Promise.resolve(false);
