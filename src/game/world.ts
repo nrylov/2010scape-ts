@@ -111,6 +111,8 @@ export class ClientWorld {
   onForceChat?: (npc: boolean, index: number, text: string) => void;
   /** Hit-splat masks (player 0x2/0x20000, NPC 0x10/0x400): damage, splat type and bar ratio (-1 = no bar update). */
   onHit?: (npc: boolean, index: number, hit: HitRecord) => void;
+  /** Timer bar update mask (player 0x200 / NPC 0x100, client jc.a / ks.b: Cc = Ub + X + cycle): `alt` = bit 15 of the first word (selects the second sprite pair), `total` = X, `delay` = Ub, `step` = Gc. */
+  onTimerBar?: (npc: boolean, index: number, bar: { total: number; alt: boolean; delay: number; step: number }) => void;
   private readonly hitScratch: HitRecord = { damage: 0, type: 0, ratio: -1 };
   readonly projectiles: { id: number; x: number; y: number; target: number; startHeight: number; endHeight: number; delay: number; arrival: number }[] = [];
   readonly seen = new Map<number, number>();
@@ -311,9 +313,9 @@ export class ClientWorld {
         this.onObjectAnim?.(t.x, t.y, t.plane, attr >> 2, attr & 3, anim === 0xffff ? -1 : anim);
         return;
       }
+      default: if (!applyMisc(this, op, body) && op === ServerOp.WorldList) this.onWorldList?.(body); return;
     }
   }
-      default: if (!applyMisc(this, op, body) && op === ServerOp.WorldList) this.onWorldList?.(body); return;
 
   tileOf(pos: number) {
     return { x: this.baseX + this.zoneX + ((pos >> 4) & 7), y: this.baseY + this.zoneY + (pos & 7), plane: this.zonePlane };
@@ -585,6 +587,7 @@ export class ClientWorld {
       if (mask & 1) mask |= r.u8() << 8;
       if (mask & 0x800) { const id = r.addLe16(), v = r.inverse32(), rot = r.u8(); this.onGraphic?.(true, index, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
       if (mask & 0x20) this.onForceChat?.(true, index, r.text());
+      if (mask & 0x100) { const n = r.addLe16(), delay = r.sub8(), step = r.neg8(); this.onTimerBar?.(true, index, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
       if (mask & 2) this.npcs.get(index)!.id = r.u16();
       if (mask & 4) {
         const ids = [r.add16(), r.add16(), r.add16(), r.add16()];
@@ -596,7 +599,6 @@ export class ClientWorld {
       if (mask & 0x10) { const h = readNpcHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
       if (mask & 0x80) {
         const target = r.add16(), faceEntity = target === 0xffff ? null : target;
-      if (mask & 0x100) { const n = r.addLe16(), delay = r.sub8(), step = r.neg8(); this.onTimerBar?.(true, index, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
         const npc = this.npcs.get(index); if (npc) npc.faceEntity = faceEntity;
       }
       if (mask & 0x400) { const h = readSecondHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
