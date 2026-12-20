@@ -25,7 +25,7 @@ await p.evaluate(() => (window as any).__plugins.register({ id: 'vd-probe', name
 await p.waitForTimeout(500);
 
 await shot('default');
-check('plugin is off by default', await P(`!__plugins.list().find(x => x.id === 'view-distance').enabled`));
+check('plugin is off by default', !!await P(`!__plugins.list().find(x => x.id === 'view-distance').enabled`));
 const baseline = await P(`({ eyeDist: Math.hypot(...['x','y','z'].map(k => __scene.freeCamera[k] - 0)), fc: __scene.freeCamera, vs: { ...__scene.viewSettings } })`) as any;
 const fpsDefault = await measure(4000);
 
