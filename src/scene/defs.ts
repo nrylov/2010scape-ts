@@ -201,7 +201,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     }
     else if (op === 78) r.take(3);
     else if (op === 79) { r.take(5); r.take(r.u8() * 2); }
-    else if (op === 81) { r.u8(); t.contourType = 2; }
+    else if (op === 81) { t.contourType = 2; t.contourParam = r.u8() * 256; } // fga.tb = 2, fga.V = u8 * 256
     else if (op === 88) t.castsShadow = false;
     else if (op === 82 || op === 91 || op === 89 || op === 97 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
     else if (op === 93) { t.contourType = 3; r.u16(); }

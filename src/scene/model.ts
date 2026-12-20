@@ -78,7 +78,8 @@ function decodeOld(data: Uint8Array): DecodedModel {
   const xLen = footer.u16(), yLen = footer.u16(), zLen = footer.u16(), indexLen = footer.u16();
   countOK(vertices, 'vertex'); countOK(faces, 'face'); countOK(texCount, 'texture triangle');
   if (usesTextures > 1 || hasAlpha > 1 || hasFaceSkin > 1 || hasVertexSkin > 1) throw new Error('Unsupported legacy model flags');
-  const vertexFlags = 0, renderTypes = vertices, faceTypes = renderTypes + (usesTextures ? faces : 0), priorities = faceTypes + faces;
+  // kk.a(int, byte[]): vertex flags, face topology, priorities, face skins, face texture/render flags, vertex skins, alphas, indices, ...
+  const vertexFlags = 0, faceTypes = vertices, priorities = faceTypes + faces;
   const faceSkins = priorities + (priorityFlag === 255 ? faces : 0);
   const faceTextureFlags = faceSkins + (hasFaceSkin ? faces : 0);
   const vertexSkins = faceTextureFlags + (usesTextures ? faces : 0);
