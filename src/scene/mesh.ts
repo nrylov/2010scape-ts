@@ -24,6 +24,8 @@ export const FLAG_DECAL = 1 << 15;
 /** underwater scene vertex (river / sea bed and its locs, SceneData.bedOf): the baked colour holds the water colour and the unlit alpha
  *  byte the tint towards it (sda), the vertex itself is opaque */
 export const FLAG_UNDERWATER = 1 << 13;
+/** water surface of a material-shader-2 overlay (nn: opaque, textured), with FLAG_WATER */
+export const FLAG_WATER_TEX = 1 << 14;
 
 export class VertexWriter {
   private buffer = new ArrayBuffer(VERTEX_STRIDE * 4096);

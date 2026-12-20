@@ -52,6 +52,9 @@ void main() {
   // floor decorations (flag bit 15): pulled towards the eye along the view ray (same pixel, slightly nearer depth) so they always win over
   // the coplanar ground under them; 1 unit + 0.1 % of the distance stays far above the depth resolution and below any real gap
   if (u_decal > 0.5 && int(a_mat.y + 0.5) >= 32768) { vec3 d = world - u_eye; float l = length(d); pos = world - d * (min(1.0 + 0.001 * l, 0.5 * l) / max(l, 1.0)); }
+  // underwater scene (flag bit 13): pushed away from the eye along the view ray by the same amount, so where the bed meets the bank at the
+  // surface height (depth 0 under the shore) the bank terrain always wins instead of z-fighting with it (shore flicker while turning)
+  else if (u_decal > 0.5 && (int(a_mat.y + 0.5) & 8192) != 0) { vec3 d = world - u_eye; float l = length(d); pos = world + d * ((2.0 + 0.002 * l) / max(l, 1.0)); }
   gl_Position = u_viewProj * vec4(pos, 1.0);
 }`;
 
@@ -130,7 +133,10 @@ void main() {
   if (under) alpha = 1.0;
   vec3 tc = vec3(1.0);
   float texAlpha = 1.0;
-  if (u_texEnabled == 1) {
+  // ap water (shader 4/8, HD): unit 0 is the noise volume, the material texture is never bound (ap.a(jf, ..) does nothing), so the
+  // neighbour ground materials the shore vertices inherit (ks ring blending) must not texture the surface either
+  bool apWater = water && u_mode == 1 && u_waterFx == 1 && (flags & 16384) == 0;
+  if (u_texEnabled == 1 && !apWater) {
     int layer = matLayer(v_mat);
     if (layer >= 0) {
       vec4 t = sampleMat(v_uv, layer);
@@ -166,7 +172,14 @@ void main() {
     float band = max(u_fogFar - u_fogNear, 1.0);
     float f = clamp((v_depth - u_fogNear) / band, 0.0, 1.0);
     if (water) {
-      if (u_waterFx == 1) {
+      if (u_waterFx == 1 && (flags & 16384) != 0) {
+        // nn (material shader 2): the vertex program perturbs the material texcoords per vertex (turbulence 0.025/0.05/0.1 x a
+        // scrolling 64-entry noise table: not done) and draws the material texture x vertex colour (GL_MODULATE); unit 1 ADDs the
+        // luminance of hi.A at texcoord * 0.125 (slice r = 0 unless shaderParam2 & 1; no 623 water material sets it), alpha = the
+        // constant colour's alpha 0xFF: opaque.
+        rgb = clamp(rgb + texture(u_waterNormals, vec3(v_uv * 0.125, 0.0)).r, 0.0, 1.0);
+        alpha = 1.0;
+      } else if (u_waterFx == 1) {
         // ap (material shader 4; shader 8 falls back to it because dca.b() is false, ls.<init>): no material texture. Unit 0 = the
         // LUMINANCE_ALPHA noise volume hi.A (bs, 128x128x16) at texcoord * 0.25 (texture matrix scale), r = (time % 4000) / 4000,
         // GL_COMBINE rgb ADD (texel + vertex colour) x RGB_SCALE 2, alpha MODULATE (texel alpha x vertex alpha 1). Unit 1 adds an eye-linear

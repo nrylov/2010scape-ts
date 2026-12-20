@@ -694,6 +694,8 @@ export class SceneData {
     if (ovCount + unCount <= 0) return;
     // water overlays (shader 2/4 materials) are drawn by the water pass of the alpha section: flat, never textured
     const water = !!own && !!materials?.isWater(own.textureId);
+    // material shader 2 (nn): opaque, the material's own texture x vertex colour + the noise volume; shader 4/8 (ap) are untextured
+    const texWater = water && materials!.get(own!.textureId)!.shaderId === 2;
     // underlay texture/scale of the four tiles that own the corners/quadrants of this tile
     const ulAt = (dx: number, dy: number): Underlay | undefined => { const id = this.field('underlays', tp, x + dx, y + dy) - 1; return (id >= 0 ? underlays.get(id) : undefined) ?? underlay; };
     const ul = [ulAt(0, 0), ulAt(0, 1), ulAt(1, 1), ulAt(1, 0)]; // rl3 (SW), rl4 (NW), rl5 (NE), rl6 (SE)
@@ -712,7 +714,7 @@ export class SceneData {
       const h = (((a >> 10) & 63) * (128 - f) + ((b >> 10) & 63) * f) >> 7, s = (((a >> 7) & 7) * (128 - f) + ((b >> 7) & 7) * f) >> 7, l = ((a & 127) * (128 - f) + (b & 127) * f) >> 7;
       return (h << 10) + (s << 7) + l;
     };
-    const ownMat: VMat | undefined = own ? { hsl: own.hsl, tex: water ? -1 : own.textureId, scale: own.textureScale, ov: true } : undefined;
+    const ownMat: VMat | undefined = own ? { hsl: own.hsl, tex: water && !texWater ? -1 : own.textureId, scale: own.textureScale, ov: true } : undefined;
     const ringMat = (ph: number): VMat | undefined => { const o = ring.mat[ph]; return o ? { hsl: o.hsl, tex: o.textureId, scale: o.textureScale, ov: true } : undefined; };
     const posOf = (p: number): [number, number] => {
       const lx = POINT_X[p], lz = POINT_Z[p];
