@@ -5,7 +5,7 @@
  * command (61xx, see src/login/session.ts PREF_DEFAULTS); `quality` is the renderer choice (6031/6131: 0 safe, 1 GL).
  */
 export type Quality = 'high' | 'safe';
-interface Stored { v: Record<string, number>; quality?: Quality; }
+interface Stored { v: Record<string, number>; quality?: Quality; fps?: boolean; }
 const KEY = 'rs623-prefs';
 
 export class ClientPrefs {
@@ -16,6 +16,7 @@ export class ClientPrefs {
       const parsed = raw ? JSON.parse(raw) : undefined;
       if (parsed && typeof parsed === 'object' && parsed.v && typeof parsed.v === 'object') {
         for (const [k, val] of Object.entries(parsed.v)) if (Number.isInteger(Number(k)) && Number.isFinite(val)) this.data.v[k] = val as number;
+        if (typeof parsed.fps === 'boolean') this.data.fps = parsed.fps;
         if (parsed.quality === 'high' || parsed.quality === 'safe') this.data.quality = parsed.quality;
       }
     } catch { /* corrupt or unavailable: defaults */ }
@@ -25,6 +26,8 @@ export class ClientPrefs {
   set(getter: number, value: number) { if (this.data.v[getter] === value) return; this.data.v[getter] = value; this.save(); }
   get quality(): Quality | undefined { return this.data.quality; }
   setQuality(q: Quality) { if (this.data.quality === q) return; this.data.quality = q; this.save(); }
+  get fps(): boolean | undefined { return this.data.fps; }
+  setFps(on: boolean) { if (this.data.fps === on) return; this.data.fps = on; this.save(); }
   private save() { try { this.storage?.setItem(this.key, JSON.stringify(this.data)); } catch { /* quota/private mode: session only */ } }
 }
 function safeStorage() { try { return typeof localStorage === 'undefined' ? undefined : localStorage; } catch { return undefined; } }

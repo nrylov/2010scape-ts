@@ -33,6 +33,8 @@ export interface QualitySettings { msaa: number; lighting: 'environment' | 'bake
  */
 export const GL_FAR = (((34.46 * 104) | 0) << 2) / 4 + 128;
 const ENV_BLEND_MS = 5000;
+/** Largest 3D backbuffer in device pixels (about 2560x1760). */
+export const MAX_BACKBUFFER_PIXELS = 4_500_000;
 export const QUALITY: Record<Quality, QualitySettings> = {
   high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, particles: true, renderScale: 1 },
   safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, particles: false, renderScale: 0.75 },
@@ -266,7 +268,10 @@ export class SceneRenderer {
   resize(width: number, height: number, dpr = 1) {
     this.lastSize = [width, height, dpr];
     const k = QUALITY[this.quality].renderScale;
-    const w = Math.max(1, Math.floor(width * dpr * k)), h = Math.max(1, Math.floor(height * dpr * k));
+    let w = Math.max(1, Math.floor(width * dpr * k)), h = Math.max(1, Math.floor(height * dpr * k));
+    // Fill-rate guard: a full-window Retina backbuffer (e.g. 5120x2880 = 14.7 MP with MSAA x4 on the title screen) costs far more than it adds;
+    // beyond MAX_BACKBUFFER_PIXELS the canvas is rendered smaller and upscaled by the browser. Fixed-mode game viewports (<= ~4.3 MP) are untouched.
+    const over = Math.sqrt(MAX_BACKBUFFER_PIXELS / (w * h)); if (over < 1) { w = Math.max(1, Math.floor(w * over)); h = Math.max(1, Math.floor(h * over)); }
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
   }
   start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }

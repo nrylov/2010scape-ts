@@ -21,7 +21,7 @@ UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's
 ## Demo (login -> world)
 `tools/demo.sh`, then open http://127.0.0.1:59331/ . Log in with any new username and a password of 8+ characters
 (the scratch server creates accounts on first login). Arrow keys or WASD rotate the camera (Enter toggles chat typing,
-Q/E zoom), `?quality=safe` selects the reduced graphics mode. `bun tests/demo-flow.ts` runs the same flow in WebKit.
+Q/E zoom), `?quality=safe` selects the reduced graphics mode. **Ctrl+Shift+F** (or the `fps-meter` plugin, or `?fps=1`) toggles an fps / dropped-frame overlay on the login screen and in game; the choice persists in `rs623-prefs`. `bun tests/demo-flow.ts` runs the same flow in WebKit.
 
 ## Status (2026-12-19)
 Working in the demo: original login screen (cache widgets + CS2), real RSA/ISAAC login, native game frame and all side

@@ -92,6 +92,7 @@ The panel's "Load a plugin" box (or `addDynamicPlugin(manager, {kind, source, mo
 | `menu-swapper` | off | `onMenu`, entry ids, `setLeftClick` (Attack on NPCs, Bank on bankers, custom `Option@Target` rules) |
 | `xp-tracker` | off | `skill` event, `onRender` text/boxes, per-hour rate, config |
 | `npc-info` | off | `world.npcs` + defs, `actorToScreen`, `tile`, `hitsplat` event hit tracker |
+| `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
 
 ## Host wiring (what was added outside `src/plugins/`)
 

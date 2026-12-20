@@ -8,6 +8,7 @@ import { LoginScene } from './login/scene.ts';
 import { GameView } from './game-view.ts';
 import { installAudio } from './audio/index.ts';
 import { PluginManager } from './plugins/manager.ts';
+import { fpsMeter } from './ui/fpsMeter.ts';
 import { builtinPlugins } from './plugins/builtin.ts';
 import { restoreDynamicPlugins } from './plugins/loader.ts';
 import { PluginPanel } from './plugins/panel.ts';
@@ -37,10 +38,12 @@ async function boot() {
   login.ui.canvas.style.zIndex = '1';
   void titleScene.start().catch(e => console.error('title scene failed', e)).finally(() => login.revealUi());
   const plugins = new PluginManager();
+  fpsMeter.install(params.get('fps') === '1'); // before the plugins so the stored/forced state is authoritative
   for (const p of builtinPlugins()) plugins.register(p);
   (window as any).__pluginPanel = new PluginPanel(plugins);
   void restoreDynamicPlugins(plugins, (d, e) => console.warn('plugin not restored', d.id ?? d.source.slice(0, 40), e.message));
   (window as any).__plugins = plugins;
+  plugins.setEnabled('fps-meter', fpsMeter.on); fpsMeter.onChange = on => plugins.setEnabled('fps-meter', on);
   setInterval(() => plugins.tick(), 20);
   const flow = installSessionFlow({ stage, login, titleScene, cache, plugins, url: `${proto}://${location.host}/socket`, key: config.login, status });
   (window as any).__flow = flow;

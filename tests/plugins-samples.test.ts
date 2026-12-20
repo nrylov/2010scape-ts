@@ -75,6 +75,22 @@ test('npc info overlay labels nearby NPCs from their definitions and tracks dama
 });
 test('the shipped set is wasd (on) plus three opt-in samples', () => {
   const m = new PluginManager(); for (const p of builtinPlugins()) m.register(p);
-  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false]]);
+  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false]]);
   for (const p of m.list()) { expect(p.version).toBeTruthy(); expect(p.tags?.length).toBeGreaterThan(0); expect(p.description).toBeTruthy(); }
+});
+
+test('fps meter: plugin and hotkey share one persisted state, off by default, ?fps=1 forces without persisting', async () => {
+  const { FpsMeter, summarise } = await import('../src/ui/fpsMeter.ts');
+  const { ClientPrefs } = await import('../src/ui/prefs.ts');
+  const { FpsMeterPlugin } = await import('../src/plugins/builtin.ts');
+  const store = new Map<string, string>(), storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const prefs = new ClientPrefs(storage);
+  const meter = new FpsMeter(undefined, prefs); meter.install();
+  expect(meter.on).toBe(false);
+  const plugins = new PluginManager(); plugins.register(new FpsMeterPlugin(meter)); meter.onChange = on => plugins.setEnabled('fps-meter', on);
+  plugins.setEnabled('fps-meter', true); expect(meter.on).toBe(true); expect(new ClientPrefs(storage).fps).toBe(true);
+  meter.toggle(); expect(plugins.isEnabled('fps-meter')).toBe(false); expect(new ClientPrefs(storage).fps).toBe(false);
+  const forced = new FpsMeter(undefined, new ClientPrefs(storage)); forced.install(true); expect(forced.on).toBe(true); expect(new ClientPrefs(storage).fps).toBe(false);
+  const s = summarise([{ t: 0, dt: 16 }, { t: 5500, dt: 17 }, { t: 5600, dt: 40 }, { t: 5700, dt: 16 }], 5800);
+  expect(s.frames).toBe(3); expect(s.dropped).toBe(1); expect(s.worstMs).toBe(40);
 });
