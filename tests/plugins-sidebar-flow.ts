@@ -41,7 +41,7 @@ check('plugin list shows the new plugins', await p.evaluate(() => ['tooltips', '
 await p.click('.pp-row[data-plugin="tile-indicators"] .pp-sw'); await wait(200);
 check('switch enables Tile indicators', await p.evaluate(() => (window as any).__plugins.isEnabled('tile-indicators')));
 await p.fill('.pp-search', 'tile'); await wait(200);
-check('search filters the list', await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.pp-row[data-plugin]')].filter(r => !r.hidden).map(r => r.dataset.plugin).sort().join() === 'ground-markers,tile-indicators'), await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.pp-row[data-plugin]')].filter(r => !r.hidden).map(r => r.dataset.plugin).join()));
+check('search filters the list', await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.pp-row[data-plugin]')].filter(r => !r.hidden).map(r => r.dataset.plugin).sort().join() === 'ground-markers,shortest-path,tile-indicators' /* shortest-path's description mentions tiles */), await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.pp-row[data-plugin]')].filter(r => !r.hidden).map(r => r.dataset.plugin).join()));
 await shot('config-list');
 await p.click('.pp-row[data-plugin="tile-indicators"] .pp-gear'); await wait(300);
 check('gear opens the typed config page', await p.evaluate(() => ['destination', 'destinationColor', 'current', 'hovered', 'width', 'fill'].every(k => !!document.querySelector(`[data-field="${k}"]`))));

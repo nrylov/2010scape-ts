@@ -80,7 +80,7 @@ export class PluginPanel {
   private capture: ((e: KeyboardEvent) => void) | undefined; private dragging = false; private raf = 0; private returnFocus: Element | null = null;
   private readonly off: () => void;
   private readonly onKey = (e: KeyboardEvent) => {
-    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyP') { if (e.type === 'keydown') this.toggle(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyP') { if (e.type === 'keydown') this.toggle(); e.preventDefault(); e.stopImmediatePropagation(); return; }
     if (!this.built || !this.isOpen) return;
     const inside = !!(e.target as Element | null)?.closest?.('[data-plugin-ui]');
     if (this.capture && e.type === 'keydown') { this.capture(e); e.preventDefault(); e.stopImmediatePropagation(); return; }

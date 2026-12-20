@@ -33,7 +33,10 @@ export async function decodeContainer(raw: Uint8Array): Promise<Uint8Array> {
 
 async function gunzipBounded(payload: Uint8Array, expectedLength: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') throw new Error('Browser gzip decompression is unavailable');
-  const stream = new Blob([payload.slice().buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+  // Not Blob.stream(): headed WebKit loads it through an internal blob: URL and intermittently rejects with 'Cannot load blob: ... due to access control checks'.
+  const copy = new Uint8Array(payload);
+  const source = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { c.enqueue(copy); c.close(); } });
+  const stream = source.pipeThrough(new DecompressionStream('gzip'));
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
