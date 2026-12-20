@@ -16,6 +16,8 @@ import type { KeyInfo } from './plugins/api.ts';
 import { OverheadText } from './overlays/overhead-text.ts';
 import { HitSplats } from './overlays/hitsplats.ts';
 import { ClickCross } from './overlays/clickcross.ts';
+import { GameCamera } from './camera/gameCamera.ts';
+import { applyCameraPacket } from './camera/packets.ts';
 
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
@@ -50,6 +52,9 @@ export class GameView {
   private viewport: { x: number; y: number; width: number; height: number } | null = null;
   private loadedRegion = -1;
   private arrows = new Set<string>();
+  /** The original client's follow/scripted camera (src/camera); plugins adjust the result after its update. */
+  readonly gcam = new GameCamera();
+  private frameDt = 16;
   quality: Quality = (new URLSearchParams(location.search).get('quality') === 'safe' ? 'safe' : 'high');
   constructor(private readonly stage: HTMLElement, private readonly session: Session, private readonly cache: ScriptCache & SceneCache, readonly plugins: PluginManager) {
     // Registered before the interface input so plugins see keys first.
@@ -76,7 +81,7 @@ export class GameView {
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
     this.off = session.subscribe(() => this.update());
     window.addEventListener('resize', this.onResize);
   }
@@ -190,6 +195,7 @@ export class GameView {
     this.layout();
     scene.setFollow(() => { const p = scene.actors.positionOf('self'); return p ? { x: p.x + 0.5, y: p.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }; });
     scene.onFrame = dt => this.frame(dt);
+    scene.cameraHook = () => this.cameraStep();
     scene.setActorProvider(() => this.actorList());
     this.picker = new EntityPicker(this.cache, () => this.scene, this.session);
     this.sceneMenu = new SceneMenu({
@@ -215,16 +221,28 @@ export class GameView {
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {
-    const cam = this.plugins.camera;
-    const held = this.arrows;
-    if (held.has('ArrowLeft')) cam.yaw += 0.5 * dt; if (held.has('ArrowRight')) cam.yaw -= 0.5 * dt;
-    if (held.has('ArrowUp')) cam.pitch += 0.3 * dt; if (held.has('ArrowDown')) cam.pitch -= 0.3 * dt;
-    this.plugins.cameraUpdate(dt);
+    this.frameDt = dt;
     this.hitsplats.frame(performance.now());
     this.overhead.frame(performance.now());
     this.cross.frame(performance.now());
-    cam.yaw = ((cam.yaw % 2048) + 2048) % 2048; cam.pitch = Math.min(1024, Math.max(128, cam.pitch));
-    this.scene?.setCamera({ yaw: cam.yaw / 2048 * Math.PI * 2, pitch: cam.pitch / 2048 * Math.PI * 2, distance: 1300 / cam.zoom });
+  }
+  /** Per-frame camera: the original follow camera (arrows, smoothing, limits, scripted packets), then plugins, then the free camera pose. */
+  private cameraStep() {
+    const scene = this.scene; if (!scene) return;
+    const cam = this.plugins.camera, gc = this.gcam, dt = this.frameDt, held = this.arrows;
+    const self = scene.actors.positionOf('self');
+    const pos = self ? { x: self.x + 0.5, y: self.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 };
+    const w = this.session.world;
+    gc.zoom = cam.zoom;
+    // plugins run first on the previous pose so their edits (WASD etc.) take part in this frame's update
+    cam.yaw = gc.apiYaw; cam.pitch = gc.apiPitch;
+    this.plugins.cameraUpdate(dt);
+    gc.setFromApi(cam.yaw, cam.pitch);
+    const keys = { left: held.has('ArrowLeft'), right: held.has('ArrowRight'), up: held.has('ArrowUp'), down: held.has('ArrowDown') };
+    const pose = gc.update(dt, keys, pos, { heightAt: (x, y) => scene.heightAt(x, y), baseX: w.baseX, baseY: w.baseY, sceneSize: 104 }, this.viewport?.height ?? 334);
+    cam.yaw = gc.apiYaw; cam.pitch = gc.apiPitch;
+    scene.setCamera({ fov: 2 * Math.atan(pose.tanHalfFov) });
+    scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
   /** Fixed 765x503 frame, aspect-fitted and centred. (Resizable mode comes with the interface-size milestone.) */
   private layout() {

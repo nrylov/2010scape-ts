@@ -13,7 +13,7 @@ test('WASD rotates the camera and clamps pitch', () => {
   m.keyUp(key('KeyD')); m.cameraUpdate(100);
   expect(m.camera.yaw).toBeCloseTo(1968, 5);
   m.keyDown(key('KeyW')); m.cameraUpdate(100000);
-  expect(m.camera.pitch).toBe(1024);
+  expect(m.camera.pitch).toBe(384);
 });
 test('keys are ignored while typing, and disabled plugins do nothing', () => {
   const m = new PluginManager(); m.register(new WasdCameraPlugin());

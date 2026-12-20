@@ -6,7 +6,7 @@ export class PluginManager {
   private readonly plugins: Plugin[] = [];
   private readonly enabled = new Set<string>();
   private readonly configs = new Map<string, object>();
-  readonly camera: CameraState = { yaw: 0, pitch: 256, zoom: 1 };
+  readonly camera: CameraState = { yaw: 0, pitch: 128, zoom: 1 };
   private typingProbe: () => boolean = () => false;
   private lastTick = performance.now();
   /** Set when a plugin changed the camera this frame; the renderer applies it and clears it. */

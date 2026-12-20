@@ -70,6 +70,8 @@ export class SceneRenderer {
   private actorProvider?: () => readonly ActorInput[];
   stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
   onFrame?: (dtMs: number) => void;
+  /** Called each frame after the actors are interpolated and before the camera is read: the game view places the free camera here. */
+  cameraHook?: (timeMs: number) => void;
   /** Optional per-frame hook for actors / overlays drawn after the world (receives the world view-projection matrix). */
   onDrawActors?: (gl: WebGL2RenderingContext, viewProj: Float32Array, eye: [number, number, number]) => void;
 
@@ -261,6 +263,7 @@ export class SceneRenderer {
 
     if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
     this.actors.update(timeMs);
+    this.cameraHook?.(timeMs);
     // camera
     if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
     const c = this.camera;

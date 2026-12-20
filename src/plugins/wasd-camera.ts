@@ -34,7 +34,7 @@ export class WasdCameraPlugin implements Plugin {
     if (h.has('KeyQ')) zoom += this.cfg.zoomSpeed * dtMs;
     if (h.has('KeyE')) zoom -= this.cfg.zoomSpeed * dtMs;
     yaw = ((yaw % 2048) + 2048) % 2048;
-    pitch = Math.min(1024, Math.max(128, pitch));
+    pitch = Math.min(384, Math.max(128, pitch)); // original limits 1024..3072 client units = 128..384
     zoom = Math.min(1.6, Math.max(0.45, zoom));
     this.ctx.setCamera({ yaw, pitch, zoom });
     return true;
