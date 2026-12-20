@@ -20,6 +20,7 @@ import { HitSplats } from './overlays/hitsplats.ts';
 import { ClickCross } from './overlays/clickcross.ts';
 import { GameCamera } from './camera/gameCamera.ts';
 import { applyCameraPacket } from './camera/packets.ts';
+import { getAudio } from './audio/index.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows } from './effects/hintarrow.ts';
 
@@ -95,8 +96,10 @@ export class GameView {
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
     this.off = session.subscribe(() => this.update());
+    const audio = getAudio();
+    if (audio) audio.onMusicFinished = track => { if (track !== audio.titleTrack) this.session.send(52, Uint8Array.of(track >>> 24, (track >>> 16) & 255, (track >>> 8) & 255, track & 255)); }; // client packet 52: the requested music track ended (wda.a)
     window.addEventListener('resize', this.onResize);
   }
   show() {
@@ -298,7 +301,8 @@ export class GameView {
   }
   private update() {
     const w = this.session.world;
+    getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
+  dispose() { const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
 }
