@@ -300,7 +300,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -486,6 +486,7 @@ export class SceneRenderer {
     // HD water: normal volume + the region's sky cube (units 4 / 5); the cube follows the blended environment's sky materials
     const waterFx = q.water && q.lighting === 'environment' && this.waterGpu.update(env.sky);
     gl.uniform1i(u.u_waterFx, waterFx ? 1 : 0);
+    this.waterGpu.bindTable(this.data.waterTable, u.u_waterTable); // underwater scene tint parameters (unit 6)
     if (waterFx) {
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
@@ -614,6 +615,7 @@ export class SceneRenderer {
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.empty); gl.activeTexture(gl.TEXTURE0);
+    this.waterGpu.bindTable(this.data.waterTable, u.u_waterTable);
     for (const pass of [0, 1]) {
       gl.uniform1i(u.u_pass, pass);
       if (pass) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }

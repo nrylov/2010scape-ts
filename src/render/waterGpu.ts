@@ -56,6 +56,22 @@ export class WaterResources {
     }, 0);
   }
 
+  private table?: WebGLTexture;
+  private tableData?: Uint8Array;
+  /** Binds the per-overlay underwater table (SceneData.waterTable: water colour, op 14, op 16; 256 x 2 RGBA8) on texture unit 6. */
+  bindTable(data: Uint8Array | undefined, loc: WebGLUniformLocation | null) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE6);
+    if (!this.table) {
+      this.table = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, this.table);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(256 * 2 * 4));
+    } else gl.bindTexture(gl.TEXTURE_2D, this.table);
+    if (data && data !== this.tableData) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 2, gl.RGBA, gl.UNSIGNED_BYTE, data); this.tableData = data; }
+    gl.uniform1i(loc, 6);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   /** True once the normal volume and a sky cube are available; starts building the cube for `sky` (six material ids) when it changed. */
   update(sky: readonly number[] | null | undefined): boolean {
     const ids = sky ?? DEFAULT_SKY, key = ids.join(',');

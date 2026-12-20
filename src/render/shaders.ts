@@ -14,6 +14,7 @@ uniform vec3 u_wrap;  // render space + u_wrap = absolute position modulo 8192 (
 uniform float u_yaw;
 uniform float u_decal; // 1: perspective world view (floor-decoration depth bias on), 0: off (ortho top-down)
 uniform vec3 u_forward;
+uniform float u_fogFar;
 uniform vec3 u_sunDir, u_sunColor;
 uniform float u_ambient, u_sun, u_back;
 uniform vec2 u_groundOrigin; // absolute x / north of the batch origin (scene units): ground uvs = world position / layer scale
@@ -60,6 +61,13 @@ void main() {
   }
   v_dist = distance(world, u_eye);
   v_depth = dot(world - u_eye, u_forward); // GL fog uses the eye-space depth
+  if (u_decal > 0.5 && (int(a_mat.y + 0.5) & 8192) != 0 && u_fogFar < 1e8) {
+    // sda: viewPos += waterPlane * clamp((eyeDepth - f2) / 256, 0, 1) * depth, f2 = far - (far - near) / 8: towards the far plane the
+    // bed (and its locs) rise to the water surface, so deep sea beds are not clipped by the far plane / lost in the fog (client units / 4)
+    float dep = a_baked.r * 65280.0 + a_baked.g * 255.0;
+    world.y += clamp((v_depth - (u_fogFar - 0.125 * (u_fogFar - 12.5))) / 64.0, 0.0, 1.0) * dep;
+    v_depth = dot(world - u_eye, u_forward);
+  }
   v_local = vec2(rp.x, -rp.z);
   v_lightScale = lightScale;
   // kga fixed-function lighting is evaluated per VERTEX (GL_LIGHTING, no GL_NORMALIZE: the normal's length, < 1 at vertices whose faces
@@ -113,7 +121,8 @@ uniform vec3 u_eye;
 uniform vec3 u_wrap;
 uniform int u_waterFx;       // 1 = HD water surface (reflection cube + animated normals), 0 = flat tint
 uniform highp sampler2DArray u_waterNormals; // 128x128 x 16 time slices of the normal volume (or.a relief shader), alpha = height, mipmapped per slice
-uniform samplerCube u_sky;    // sky cube of the region (six sky materials), reflected by the water
+uniform samplerCube u_sky;
+uniform sampler2D u_waterTable; // per overlay id: row 0 water colour (op 13), row 1 r = op 14, g = op 16 (underwater tint, sda)    // sky cube of the region (six sky materials), reflected by the water
 uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
 uniform float u_shadowSize;   // texels per side, 0 = no shadows
 out vec4 o_color;
@@ -204,7 +213,15 @@ void main() {
       rgb *= 1.0 - a;
     }
     // sda (underwater scene): unit 1 GL_INTERPOLATE of the lit, textured colour towards the constant water colour by the depth ramp
-    if (under) rgb = mix(rgb, v_baked.rgb, v_unlit.a);
+    if (under) {
+      // depth (16 bits in baked r, g; interpolates exactly) and the surface overlay (baked b) -> water colour, Ef = 32 * op 14, Og = op 16
+      int wi = int(v_baked.b * 255.0 + 0.5);
+      vec3 wcol = texelFetch(u_waterTable, ivec2(wi, 0), 0).rgb;
+      vec2 wp = texelFetch(u_waterTable, ivec2(wi, 1), 0).rg * 255.0;
+      float dep = 4.0 * (v_baked.r * 65280.0 + v_baked.g * 255.0); // client units
+      float wf = wp.x > 0.0 ? clamp(dep / (32.0 * wp.x) + wp.y / 255.0, 0.0, 1.0) : 1.0;
+      rgb = mix(rgb, wcol, clamp(2.0 * wf - 0.5, 0.0, 1.0));
+    }
     float band = max(u_fogFar - u_fogNear, 1.0);
     float f = clamp((v_depth - u_fogNear) / band, 0.0, 1.0);
     if (water) {

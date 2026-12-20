@@ -192,19 +192,24 @@ export class SceneData {
     return false;
   }
   /**
-   * Underwater tint of a bed vertex (sda programs 1/2 for the ground with ah = MAX: per-vertex depth; 3/4 for locs: depth below the
-   * water plane): fogFactor.y = depth / Ef + Og / 255 (Ef = 8 * qm.b = 32 * overlay op 14, Og = op 16 of the surface tile: ks -> ev.a ->
-   * ka/gd/gp), clamped, looked up in the 2-texel alpha ramp (0 -> 255, linear, clamped: t = 2 f - 0.5) and used to INTERPOLATE the lit,
-   * textured colour towards the water colour (unit 1, constant colour = op 13). Tiles without a surface overlay have colour 0 / Ef 0
-   * (the arrays' defaults): fully tinted black; they lie under the bank and are not visible. Depth in client units (4 x ours).
+   * Underwater parameters of a bed vertex, as the sda vertex programs get them (1/2 for the ground: per-vertex depth = texcoord z,
+   * 3/4 for locs: depth below the water plane): the depth below the surface (ours, >= 0) and the surface tile's overlay, whose
+   * water colour (op 13), Ef = 8 * qm.b = 32 * op 14 and Og = op 16 (ks -> ev.a -> ka/gd/gp) the shader reads from `waterTable`.
+   * Packed into the baked colour: r, g = depth (16 bits), b = overlay id (255: no overlay -> colour 0 / Ef 0, the arrays' defaults:
+   * fully tinted black, under the bank).
    */
-  private bedTint(tx: number, ty: number, x: number, y: number, z: number, overlays: Map<number, Overlay>): { colour: number; t: number } {
+  private bedTint(tx: number, ty: number, x: number, y: number, z: number): number {
     const s = this.bedOf!;
-    const id = s.field('overlays', 0, tx, ty) - 1, o = id >= 0 ? overlays.get(id) : undefined;
-    if (!o || o.waterOpacity <= 0) return { colour: o?.waterColor ?? 0, t: 255 };
-    const depth = 4 * (y - s.planeGroundHeight(0, x, z));
-    const f = Math.min(1, Math.max(0, depth / (32 * o.waterOpacity) + o.waterBias / 255));
-    return { colour: o.waterColor, t: Math.round(Math.min(1, Math.max(0, 2 * f - 0.5)) * 255) };
+    const id = s.field('overlays', 0, tx, ty) - 1;
+    const depth = Math.min(65535, Math.max(0, Math.round(y - s.planeGroundHeight(0, x, z))));
+    return (depth << 8) | (id >= 0 && id < 255 ? id : 255);
+  }
+  /** Per overlay id (0..254, 255 = none): RGBA8 water colour (row 0) and op 14, op 16 (row 1, r / g); 256 x 2 texels. */
+  waterTable?: Uint8Array;
+  private buildWaterTable(overlays: Map<number, Overlay>) {
+    const t = new Uint8Array(256 * 2 * 4);
+    for (const [id, o] of overlays) if (id < 255) { const c = id * 4, d = (256 + id) * 4; t[c] = (o.waterColor >> 16) & 255; t[c + 1] = (o.waterColor >> 8) & 255; t[c + 2] = o.waterColor & 255; t[c + 3] = 255; t[d] = o.waterOpacity & 255; t[d + 1] = o.waterBias & 255; }
+    this.waterTable = t;
   }
 
   private groupFor(prefix: string, sx: number, sy: number) {
@@ -475,6 +480,7 @@ export class SceneData {
     let bedAnimated: import('../effects/types.ts').AnimLoc[] = [];
     if (plane === 0 && !this.bedOf && this.underwaterScene && !this.dynamicMode && this.options.materials) {
       const bed = this.bedScene();
+      if (!this.waterTable) this.buildWaterTable(overlays);
       try {
         await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy);
         await bed.buildSquare(sx, sy, 0, { opaque, alpha, mesh });
@@ -552,7 +558,7 @@ export class SceneData {
     // --- terrain
     const originX = ox * TILE, originZ = oy * TILE;
     const emit = (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number, lightScale = 1) => {
-      if (this.bedOf) { const tint = this.bedTint(ox + (w.tag & 63), oy + (w.tag >> 6), x, y, z, overlays); baked = tint.colour; a = tint.t; flags |= FLAG_UNDERWATER; }
+      if (this.bedOf) { baked = this.bedTint(ox + (w.tag & 63), oy + (w.tag >> 6), x, y, z); a = 255; flags |= FLAG_UNDERWATER; }
       const gy = -y;
       if (gy < mesh.minY) mesh.minY = gy; if (gy > mesh.maxY) mesh.maxY = gy;
       w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags, lightScale);
