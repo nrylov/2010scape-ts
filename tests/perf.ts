@@ -7,6 +7,7 @@
  */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { fillLogin } from './login-helper.ts';
 const quality = process.argv[3] ?? 'high';
 const only = (process.argv[4] ?? 'load,settle,walk,rotate,ui,npcs').split(',');
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
@@ -64,10 +65,9 @@ const report = async (name: string) => {
   const st = r.stalls as { t: number; ms: number }[]; if (st.length) console.log(`  probe stalls>40ms: ${st.length} max=${Math.max(...st.map(s => s.ms)).toFixed(0)} total=${st.reduce((a, s) => a + s.ms, 0).toFixed(0)}`);
   const sp = r.spans as { name: string; t0: number; t1: number }[]; if (sp.length) { const by: Record<string, number[]> = {}; for (const s of sp) (by[s.name] ??= []).push(s.t1 - s.t0); console.log('  async spans (wall ms): ' + Object.entries(by).map(([k, v]) => `${k} n=${v.length} max=${Math.max(...v).toFixed(0)} sum=${v.reduce((a, b) => a + b, 0).toFixed(0)}`).join(' | ')); }
 };
-await p.mouse.click(vw / 2, vh * 454 / 800);
-await p.keyboard.type('perf' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+const clickLogin = await fillLogin(p, 'perf' + Math.floor(Math.random() * 1e4));
 await mark();
-await p.mouse.click(vw / 2, vh * 549 / 800);
+await clickLogin();
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }).catch(() => console.log('login did not complete'));
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(8000);

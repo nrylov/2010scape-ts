@@ -5,6 +5,7 @@
  */
 import { webkit } from 'playwright-core';
 import { homedir } from 'node:os';
+import { fillLogin } from './login-helper.ts';
 const quality = process.argv[3] ?? 'high';
 const [vw, vh] = (process.env.VIEW ?? '1280x800').split('x').map(Number);
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
@@ -16,9 +17,8 @@ const sizes = () => p.evaluate(() => [...document.querySelectorAll('canvas')].ma
 console.log(`view ${vw}x${vh} dsf ${process.env.DSF ?? 1} canvases(login): ${await sizes()}`);
 await p.waitForTimeout(6000);
 console.log('login  ', await measure(5000));
-await p.mouse.click(vw / 2, vh / 2 + 56);
-await p.keyboard.type('fps' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-await p.mouse.click(vw / 2, vh / 2 + 149);
+// login field positions follow the login canvas (Fixed mode: 765x503 frame, horizontally centred, top-aligned; see login-helper.ts)
+await (await fillLogin(p, 'fps' + Math.floor(Math.random() * 1e4)))();
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }).catch(() => console.log('login did not complete'));
 await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
 await p.waitForTimeout(12000);
