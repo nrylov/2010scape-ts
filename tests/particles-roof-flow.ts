@@ -19,8 +19,9 @@ const aim = async () => { // rotate left until the chimney is mid-screen, then r
 const tilt = async () => { if (process.env.AIM) { await aim(); return; } for (const k of (process.env.ROT ?? '').split(',').filter(Boolean)) { const [key, ms] = k.split(':'); await p.keyboard.down(key); await p.waitForTimeout(+ms); await p.keyboard.up(key); } if (!process.env.ROT) { await p.keyboard.down('ArrowDown'); await p.waitForTimeout(900); await p.keyboard.up('ArrowDown'); }; await p.waitForTimeout(500); };
 const where = () => p.evaluate(([x, y]) => { const sc = (window as any).__scene; return [0, 60, 120, 200].map(h => sc.tileToScreen(x + 0.5, y + 0.5, h)); }, [tx, ty]);
 const shot = async (n: string) => { await p.evaluate(() => { (window as any).__view.ui.canvas.style.visibility = 'hidden'; }); await p.waitForTimeout(300); await p.screenshot({ path: `local/particles-roof-${n}.png` }); await p.evaluate(() => { (window as any).__view.ui.canvas.style.visibility = ''; }); };
-await tele(ox, oy); await tilt(); console.log('chimney screen', JSON.stringify(await where())); const out = await info(); await shot('outside');
+await tele(ox, oy); await tilt(); console.log('chimney screen', JSON.stringify(await where())); const out = await info();
 const host = (r: any) => r.emitters.filter((e: any) => e.tile?.[0] === tx && e.tile?.[1] === ty);
+check('chimney steady state: ~48 live particles per chimney (reference client shows 44-48 for one system)', host(out).reduce((n: number, e: any) => n + e.live, 0) >= 36 && host(out).reduce((n: number, e: any) => n + e.live, 0) <= 60, host(out).map((e: any) => e.live)); await shot('outside');
 check('outside: chimney emitters live', host(out).length > 0 && host(out).every((e: any) => !e.hidden && e.live > 0), host(out));
 await tele(ix, iy); const inn = await info(); await shot('inside');
 check('inside (roof removal): chimney emitters hidden, no live particles', inn.hiddenTiles > 0 && host(inn).every((e: any) => e.hidden && e.live === 0) && inn.emitters.filter((e: any) => e.hidden).every((e: any) => e.live === 0), host(inn));
