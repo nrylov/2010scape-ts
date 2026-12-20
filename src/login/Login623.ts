@@ -6,6 +6,8 @@
  * Network transport stays the tsps WebSocket protocol; the lobby step sits between "login accepted" and the
  * world handshake, as in the original. AGPL-3.0-only.
  */
+import { computeLayout, initialMode, type DisplayMode, type FrameLayout } from "../layout/display.ts";
+import { clientPrefs } from "../ui/prefs.ts";
 import { Rs623Ui } from "../ui/Rs623Ui";
 import type { ScriptCache } from "../ui/script";
 import { rs623Bus } from "../ui/bus";
@@ -44,6 +46,12 @@ export class Login623 {
     private timer = 0;
     /** Stage size from a ResizeObserver: reading clientWidth/Height in the 20 ms timer would force a layout whenever styles are dirty. */
     private size = { w: 1, h: 1 };
+    /** Display mode (aba.f(3)) shared with the world: 1 fixed, 2 resizable; the stored screen-size pref (6101) or ?mode=. */
+    mode: DisplayMode = initialMode(clientPrefs.get(6101));
+    frame?: FrameLayout;
+    private frameKey = "";
+    /** The host mirrors the frame rectangle onto the 3D title scene. */
+    onLayout?: (f: FrameLayout) => void;
     private lastCycleAt = 0;
     /** Called when the player presses Log In; milestone 3 wires the real RSA/ISAAC login here. */
     onLoginRequest?: (username: string, password: string, type: "lobby" | "world") => void;
@@ -62,7 +70,8 @@ export class Login623 {
             closeSub: (parent) => this.ui.runtime.closeSubInline(parent),
         });
         this.ui.extensions.push((op, sec, st) => this.commands.execute(op, sec, st));
-        Object.assign(this.ui.canvas.style, { left: "0px", top: "0px", width: "100%", height: "100%", imageRendering: "auto" });
+        Object.assign(this.ui.canvas.style, { position: "absolute", left: "0px", top: "0px", width: "100%", height: "100%", imageRendering: "auto" });
+        this.session.onDisplayMode = (m) => this.setMode(m);
         // varc 1240 = 3: graphics options already configured, so the title skips the "options changed" prompt.
         this.ui.runtime.varcs.set(1240, 3);
         this.session.onEvent = (e) => this.onSessionEvent(e);
@@ -78,6 +87,27 @@ export class Login623 {
         const measure = () => { this.size = { w: Math.max(1, this.stage.clientWidth), h: Math.max(1, this.stage.clientHeight) }; };
         measure(); new ResizeObserver(measure).observe(this.stage);
         this.timer = window.setInterval(() => this.update(), 20);
+    }
+
+    /** Applies the persisted mode to the session prefs (call after the stored prefs were loaded) and re-lays-out. */
+    syncMode(m: DisplayMode = initialMode(clientPrefs.get(6101))) {
+        this.mode = m; this.ui.displayMode = m;
+        this.session.setPref(6101, m); clientPrefs.set(6101, m);
+        this.frameKey = "";
+    }
+    /** Title/lobby display option: switch live and remember it (the world opens in the same mode). */
+    setMode(m: DisplayMode) { if (m === this.mode) return; this.syncMode(m); this.applyLayout(); }
+    private applyLayout() {
+        const dpr = window.devicePixelRatio || 1, key = `${this.mode}:${this.size.w}x${this.size.h}@${dpr}`;
+        if (key === this.frameKey) return;
+        this.frameKey = key;
+        const f = this.frame = computeLayout(this.mode, this.size.w, this.size.h, dpr);
+        this.ui.displayMode = this.mode;
+        this.ui.setLogicalSize(f.logicalWidth, f.logicalHeight);
+        const c = this.ui.canvas.style;
+        c.left = `${f.left}px`; c.top = `${f.top}px`; c.width = `${f.logicalWidth * f.scale}px`; c.height = `${f.logicalHeight * f.scale}px`;
+        c.imageRendering = f.crisp ? "pixelated" : "auto";
+        this.onLayout?.(f);
     }
 
     private static readonly BG_KEY = "rs623-login-static-bg";
@@ -114,6 +144,7 @@ export class Login623 {
 
     /** Lobby login accepted (client state 7): publish the lobby details and switch the top interface to the lobby screen (906). */
     async showLobby(details: LobbyDetails) {
+        this.syncMode(clientPrefs.get(6101) === 2 ? 2 : 1);
         this.session.lobby = details;
         this.session.receiveResponse(ResponseCode.Success);
         this.session.setState(GameStateId.Lobby);
@@ -124,6 +155,7 @@ export class Login623 {
     /** Back to the title screen (client state 3) after a logout, a refused login or a lost session. */
     async showLogin(error?: { code: number; extra?: number }) {
         const s = this.session;
+        this.syncMode(clientPrefs.get(6101) === 2 ? 2 : 1);
         s.busy = false; s.lobbyResponse = s.worldResponse = s.enterResponse = ResponseCode.Pending;
         s.selectedWorld = null; s.requestWorldList = undefined;
         if (error) { s.attemptType = this.directLogin ? 2 : 1; s.receiveResponse(error.code, error.extra ?? 0); }
@@ -135,7 +167,7 @@ export class Login623 {
 
     private update() {
         this.saveBackgroundMode();
-        this.ui.setLogicalSize(this.size.w, this.size.h);
+        this.applyLayout();
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;
         let cycles = Math.min(5, Math.floor((now - this.lastCycleAt) / 20));

@@ -138,6 +138,8 @@ export class LoginSession {
     attemptType: 1 | 2 = 1;
     private readonly prefs = new Map<number, number>(Object.entries(PREF_DEFAULTS).map(([k, v]) => [Number(k), v]));
     onEvent?: (event: LoginHostEvent) => void;
+    /** CS2 5307 on the title/lobby: switch the screen-size mode (1 fixed, 2 resizable). */
+    onDisplayMode?: (mode: 1 | 2) => void;
     onPreferenceChange?: (getter: number, value: number) => void;
     onStateChange?: (state: number, previous: number) => void;
 
@@ -159,6 +161,8 @@ export class LoginSession {
     }
     hasPref(getter: number) { return this.prefs.has(getter); }
     /** W14: restore the persisted client preferences (only getters this client knows). */
+    /** Sets a stored getter pref and notifies the host (persistence). */
+    setPref(getter: number, value: number) { if (this.prefs.get(getter) === value) return; this.prefs.set(getter, value); this.onPreferenceChange?.(getter, value); }
     loadPrefs(stored: Record<number, number>) { for (const [g, v] of Object.entries(stored)) if (Number(g) in PREF_DEFAULTS && Number(g) !== 6144) this.prefs.set(Number(g), v); }
 
     /** Called by the transport layer when the server answered a login attempt. */

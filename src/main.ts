@@ -31,10 +31,13 @@ async function boot() {
   const login = new Login623(cache, stage, params.has('directlogin'));
   (window as any).__login = login;
   login.session.loadPrefs(clientPrefs.all()); // persisted client preferences (volumes, chat, screen size...) before the audio engine reads them
+  login.syncMode(); // stored (or ?mode=) screen-size mode drives the title, lobby and world alike
   installAudio(cache, login.session);
   { const audioHook = login.session.onPreferenceChange; login.session.onPreferenceChange = (g, v) => { audioHook?.(g, v); clientPrefs.set(g, v); }; }
   const titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]])));
   (window as any).__titleScene = titleScene;
+  login.onLayout = f => titleScene.setRect(f.left, f.top, f.logicalWidth * f.scale, f.logicalHeight * f.scale);
+  if (login.frame) login.onLayout(login.frame);
   login.ui.canvas.style.zIndex = '1';
   void titleScene.start().catch(e => console.error('title scene failed', e)).finally(() => login.revealUi());
   const plugins = new PluginManager();

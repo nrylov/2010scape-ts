@@ -89,7 +89,7 @@ export class GameView {
   /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
   quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality'));
   /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (6101) is the mode to return to. */
-  mode: DisplayMode = initialMode(clientPrefs.get(6101));
+  mode: DisplayMode = clientPrefs.get(6101) === 2 ? 2 : 1; // Login623.syncMode folds ?mode= into the stored pref
   frameLayout?: FrameLayout;
   private reported = '';
   private reportTimer?: number;
@@ -347,7 +347,6 @@ export class GameView {
     scene.setCamera({ fov: 2 * Math.atan(pose.tanHalfFov) });
     scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
-    this.gateSync();
   // ---- W14: display modes, settings persistence, graphics presets ----
   private screenPref(): DisplayMode { return this.ui.commands.client.preference(6101) === 2 ? 2 : 1; }
   /** Restores the persisted preferences into the client-command store and wires the options interfaces to real settings. */
@@ -390,7 +389,7 @@ export class GameView {
   /** Changes the display mode: the interface space is resized first (CS2 reads 5306 while the new frame opens), then the server re-opens 548/746. */
   setDisplayMode(mode: DisplayMode) {
     if (mode === this.mode) return;
-    this.mode = mode; this.layout(); this.reportSize(true);
+    this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(6101, mode); clientPrefs.set(6101, mode); } this.layout(); this.reportSize(true);
   }
   private reportSize(immediate = false) {
     const f = this.frameLayout; if (!f) return;

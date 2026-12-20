@@ -84,6 +84,9 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     const worldLogin = (username: string, password: string, fromLobby: boolean) => {
         const view: { current?: GameView } = {};
         const session = openGameSession(o.url, username, password, o.key, 1, { onLost: () => void reconnect(session, view.current!) });
+        // The login block must already carry the title frame's mode and size so the server opens the right top level (no flash).
+        const fr = login.frame;
+        if (fr) { session.displayMode = fr.mode; session.windowWidth = fr.logicalWidth; session.windowHeight = fr.logicalHeight; }
         (window as any).__session = session;
         const gv = new GameView(stage, session, o.cache, o.plugins);
         view.current = gv;

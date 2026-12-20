@@ -29,7 +29,14 @@ export class LoginScene {
     this.resize();
   }
 
-  private resize() { this.renderer.resize(this.stage.clientWidth, this.stage.clientHeight, Math.min(window.devicePixelRatio || 1, 2)); }
+  private rect?: { left: number; top: number; width: number; height: number };
+  /** Confines the scene to the display-mode frame (fixed: 765x503 centred, like the original's canvas; resizable: the whole window). */
+  setRect(left: number, top: number, width: number, height: number) {
+    this.rect = { left, top, width, height };
+    Object.assign(this.canvas.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+    this.resize();
+  }
+  private resize() { const r = this.rect; this.renderer.resize(r ? r.width : this.stage.clientWidth, r ? r.height : this.stage.clientHeight, Math.min(window.devicePixelRatio || 1, 2)); }
 
   private applyCamera() {
     const p = this.camera.pose;
