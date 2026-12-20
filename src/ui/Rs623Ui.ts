@@ -170,9 +170,10 @@ export class Rs623Ui {
         let lastAnim = 0;
         const loop = (t: number) => {
             this.raf = requestAnimationFrame(loop);
-            // Minimap, compass and animated models change without server input: repaint them at ~25 fps.
+            // Minimap, compass and animated models change without server input: repaint them every frame (the minimap scrolls with the interpolated player position).
             if (t - this.lastKeyAt < 500) this.dirty = true;
-            if (this.dirty || (this.painter.animating && t - lastAnim >= 40)) { this.dirty = false; lastAnim = t; try { this.paint(); } catch (e) { this.noteError(e); this.dirty = true; } }
+            // Hold the last presented frame while interface scripts are mid-run or onLoads are pending (runtime.settled); the 1 s bound only keeps a stalled queue from freezing the screen.
+            if ((this.dirty || (this.painter.animating && t - lastAnim >= 12)) && (this.runtime.settled || t - lastAnim >= 1000)) { this.dirty = false; lastAnim = t; try { this.paint(); } catch (e) { this.noteError(e); this.dirty = true; } }
         };
         this.raf = requestAnimationFrame(loop);
         this.tickTimer = window.setInterval(() => {
@@ -323,6 +324,8 @@ export class Rs623Ui {
             const h = this.painter.hits[i];
             if (x < h.clip[0] || y < h.clip[1] || x >= h.clip[2] || y >= h.clip[3]) continue;
             if (h.widget.contentType === 1337) return false;
+            // An empty, non-interactive text line paints nothing and carries no hooks (e.g. group 754's chat message rows): the scene below stays clickable.
+            if (h.widget.type === 4 && !h.widget.text && !h.widget.noClickThrough && !this.interactive(h.widget)) continue;
             if (h.widget.type !== 0) return true;
         }
         return false;

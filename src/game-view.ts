@@ -211,14 +211,26 @@ export class GameView {
       this.minimapBusy.delete(key);
     }
   }
+  private minimapList: { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }[] = [];
+  private minimapListSize = -1;
+  /** Tile list for the painter, rebuilt only when the tile map changes (the snapshot is read every frame). */
+  private minimapTileList() {
+    const m = this.minimapTiles, l = this.minimapList; let i = 0, same = m.size === l.length && this.minimapListSize === m.size;
+    if (same) for (const t of m.values()) if (l[i++] !== t) { same = false; break; }
+    if (!same) { l.length = 0; for (const t of m.values()) l.push(t); this.minimapListSize = m.size; }
+    return l;
+  }
   private minimapSnapshot(): MinimapSnapshot | undefined {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
     if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
-    const dots = [] as { x: number; y: number; kind: number }[];
-    for (const n of w.npcs.values()) dots.push({ x: n.x + 0.5, y: n.y + 0.5, kind: 1 });
-    for (const p of w.players.values()) if (p.index !== w.index) dots.push({ x: p.x + 0.5, y: p.y + 0.5, kind: 2 });
-    return { worldX: w.x + 0.5, worldY: w.y + 0.5, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: [...this.minimapTiles.values()], icons: [], dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
+    // Interpolated sub-tile positions as drawn by the actor system (the original minimap uses the rendered position, so it scrolls smoothly).
+    const dots = [] as { x: number; y: number; kind: number }[], a = this.scene.actors, h = { x: 0, y: 0, top: 0 };
+    const at = (id: string, fx: number, fy: number) => a.headOf(id, h) ? { x: h.x, y: h.y } : { x: fx + 0.5, y: fy + 0.5 };
+    for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
+    for (const p of w.players.values()) if (p.index !== w.index) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
+    const me = at('self', w.x, w.y);
+    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: [], dots, flag: this.flag && { x: this.flag.x, y: this.flag.y } };
   }
 
   /** Server face-entity value -> actor id: 32768 + n is player index n, other values are NPC indices; null/0xffff = none. */

@@ -41,7 +41,7 @@ await p.addInitScript(() => {
   };
   setInterval(() => P.hook(), 50);
 });
-await p.goto(`${process.argv[2] ?? 'http://127.0.0.1:59331/'}?debug&quality=${quality}`);
+await p.goto(`${process.argv[2] ?? 'http://127.0.0.1:59331/'}?debug&directlogin=1&quality=${quality}`);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(3000);
 const mark = () => p.evaluate(() => { const P = (window as any).__perf; P.frames.length = 0; P.stalls.length = 0; P.spans.length = 0; P.on = true; return performance.now(); });
@@ -58,6 +58,7 @@ const report = async (name: string) => {
   for (const x of f) for (const [k, v] of Object.entries(x.c)) { const a = agg[k] ??= [0, 0, 0]; a[0] += v[0]; a[1] += v[1]; a[2] = Math.max(a[2], v[0]); }
   console.log('  component: total ms | calls | mean/frame ms | worst single frame ms');
   for (const [k, v] of Object.entries(agg).sort((a, b) => b[1][0] - a[1][0])) console.log(`    ${k.padEnd(26)} ${v[0].toFixed(0).padStart(7)} ${String(v[1]).padStart(6)} ${(v[0] / f.length).toFixed(2).padStart(7)} ${v[2].toFixed(1).padStart(7)}`);
+  const spikes = f.filter(x => x.dt > 25); if (spikes.length) console.log(`  spikes>25ms (${spikes.length}): ` + spikes.map(x => `${(x.t - f[0].t).toFixed(0)}:${x.dt.toFixed(0)}`).join(' '));
   const worst = [...f].sort((a, b) => b.dt - a.dt).slice(0, 5);
   for (const w of worst) console.log(`  worst ${w.dt.toFixed(0)}ms @${(w.t - f[0].t).toFixed(0)}: ` + Object.entries(w.c).filter(([, v]) => v[0] >= 2).map(([k, v]) => `${k}=${v[0].toFixed(1)}`).join(' '));
   const st = r.stalls as { t: number; ms: number }[]; if (st.length) console.log(`  probe stalls>40ms: ${st.length} max=${Math.max(...st.map(s => s.ms)).toFixed(0)} total=${st.reduce((a, s) => a + s.ms, 0).toFixed(0)}`);
@@ -72,7 +73,7 @@ await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, nul
 await p.waitForTimeout(8000);
 if (only.includes('load')) await report('world load (login click + 8s)');
 if (only.includes('settle')) { await p.waitForTimeout(6000); await mark(); await p.waitForTimeout(6000); await report('settled idle'); }
-if (only.includes('rotate')) { await mark(); await p.keyboard.down('d'); await p.waitForTimeout(5000); await p.keyboard.up('d'); await report('camera rotating (hold d)'); }
+if (only.includes('rotate')) { await mark(); await p.keyboard.down('d'); await p.waitForTimeout(Number(process.env.ROT_MS ?? 20000)); await p.keyboard.up('d'); await report('camera rotating (hold d)'); }
 if (only.includes('ui')) {
   await mark();
   for (const [x, y] of [[640, 478], [670, 478], [700, 478], [575, 478], [545, 478], [610, 478], [520, 478]]) { await p.mouse.click(x, y); await p.waitForTimeout(700); }

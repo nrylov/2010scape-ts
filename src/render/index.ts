@@ -50,6 +50,7 @@ export const batchKey = (level: number, sx: number, sy: number) => (level << 16)
 export type { CameraState, SceneCache };
 export { QUALITY as QUALITY_PRESETS };
 
+interface VisList { b: Batch[]; c: MeshCell[]; n: number }
 export class SceneRenderer {
   readonly gl: WebGL2RenderingContext;
   readonly data: SceneData;
@@ -83,6 +84,8 @@ export class SceneRenderer {
   readonly shadows: ShadowMaps;
   private materialsLoad?: Promise<void>;
   readonly actors: ActorSystem;
+  private visOpaque: VisList = { b: [], c: [], n: 0 };
+  private visAlpha: VisList = { b: [], c: [], n: 0 };
   private actorProvider?: () => readonly ActorInput[];
   stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
   onFrame?: (dtMs: number) => void;
@@ -464,7 +467,8 @@ export class SceneRenderer {
     this.updateRoofs(eye);
     // visible cells (frustum + distance), per 16x16-tile cell of every loaded square
     const vp = this.viewProj;
-    const visibleOpaque: [Batch, MeshCell][] = [], visibleAlpha: [Batch, MeshCell][] = [];
+    // Reused parallel lists (no per-frame tuple allocation: ~1000 short-lived arrays per frame fed periodic GC pauses while the camera turns).
+    const vo = this.visOpaque, va = this.visAlpha; vo.n = 0; va.n = 0;
     let visibleBatches = 0;
     const reach = far + 512; // = the projection's far plane, so culling never changes the picture
     for (const b of this.batches.values()) {
@@ -479,7 +483,7 @@ export class SceneRenderer {
         const dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1);
         if (dx * dx + dz * dz > reach * reach) continue;
         if (!aabbVisible(vp, x0, c.y0, z0, x1, c.y1 + 1, z1)) continue;
-        (c.alpha ? visibleAlpha : visibleOpaque).push([b, c]); any = true;
+        const L = c.alpha ? va : vo; L.b[L.n] = b; L.c[L.n++] = c; any = true;
       }
       if (any) visibleBatches++;
     }
@@ -488,8 +492,9 @@ export class SceneRenderer {
     gl.disable(gl.BLEND);
     gl.uniform1f(u.u_yaw, 0);
     let bound: Batch | undefined;
-    const drawCells = (list: [Batch, MeshCell][]) => {
-      for (const [b, c] of list) {
+    const drawCells = (list: VisList) => {
+      for (let i = 0; i < list.n; i++) {
+        const b = list.b[i], c = list.c[i];
         if (bound !== b) {
           bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
           if (q.shadows) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.texture((b.mesh.sx << 8) | b.mesh.sy) ?? this.shadows.empty); gl.activeTexture(gl.TEXTURE0); }
@@ -499,13 +504,13 @@ export class SceneRenderer {
       }
       bound = undefined;
     };
-    drawCells(visibleOpaque);
+    drawCells(vo);
     this.actors.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     this.effects?.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    drawCells(visibleAlpha);
+    drawCells(va);
     this.actors.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     this.effects?.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
