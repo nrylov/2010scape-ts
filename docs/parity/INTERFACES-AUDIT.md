@@ -75,6 +75,13 @@ Other model cases re-run after the glModel changes (letter-scroll 1.65, skill-de
 tanner 2.91, quest-complete 2.96, guide-00 2.02, fairy-ring 1.57, glider-map 2.67, message-scroll 1.80): unchanged or better than the table below.
 Still open: chat box transparency (reference shows the scene through the dialogue panel).
 
+## Make-X chooser "null" slots (905), varc default -1 (2026-12-20)
+Symptom: cooking/fletching make-X showed the real product(s) followed by slots labelled `null` with a placeholder icon (the reference hides them and centres the row).
+Root cause (client): the original client fills every client varc with -1 (`cr.java`: `qd.i[n] = -1`, again for non-persistent varcs on world entry in `ld`), never 0.
+The 905 onLoad (CS2 711) reads varcs 755-760/1139-1142 plus four more (120/185/87/90) and hands each to CS2 1883, which hides the slot when the item is -1.
+The server only fills the first N slots, so slots 24-27 (varcs 120/185/87/90) were never written; our VM read them as 0 (`getVarc ?? 0`) and showed a visible item-0 slot, with the unset varcstr pushing "null" (`ot.java` op 47 does the same in the original, so the label was correct, the item id was not). Fixed in `src/ui/runtime.ts` (`getVarc ?? -1`); no server change needed (the server sends -1 for unused slots 6-10 and never touches 24-27, which is what the original expects).
+Verified: `tests/makex-flow.ts` opens 905 with 1/2/3/5/10 products and asserts N visible slots, no `null` label, row centred on the panel; `makex` audit case now matches the reference (3 centred products). Other skill choosers audited (`skillmenu` group: smithing 300 bronze/rune, `iface 300`, dung-smith) show no null/placeholder slots. The login/world-entry reset of non-persistent varcs to -1 is not ported (needs the varc definitions); defaults cover the observed case.
+
 ## Open defects (largest first)
 1. FIXED (see above): parchment scroll models darker / bumpier than the reference.
 2. ~~World map (755)~~ done, see above. Open: raw `iface 755` (console) loads the surface in ours while the reference stays on "Loading..." (-1%) until the real globe flow runs; hover menus on map elements.
@@ -152,7 +159,7 @@ Pan displacement measured by cross-correlation: reference (-181,-91) px, ours (-
 | diaries | quest | 7.82 | 0.0782 |  |
 | combat-styles-884 | misc | 7.31 | 0.0767 | text/state differences only in raw-open state |
 | house-options | misc | 6.8 | 0.0643 |  |
-| makex | skillmenu | 5.99 | 0.0503 |  |
+| makex | skillmenu | 5.99 | 0.0503 | FIXED: 'null' slots (varc default -1); diff above predates the fix |
 | clan-setup | misc | 5.96 | 0.0356 |  |
 | barb-rewards | misc | 5.25 | 0.0289 |  |
 | skin-colour | misc | 4.49 | 0.0123 |  |

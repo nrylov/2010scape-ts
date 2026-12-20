@@ -76,7 +76,9 @@ export class NativeInterfaces {
       setVarp:(id,value) => { this.varps.set(id,value | 0); },
       getVarbit:async id => { const d = await this.configs.varbit(id); return extractVarbit(d,this.varps.get(d.varp) ?? 0); },
       setVarbit:(id,value) => this.varbit(id,value,false),
-      getVarc:id => this.varcs.get(id) ?? 0,
+      // Original ld/cr: qd.i is filled with -1 (every varc, again for non-persistent ones on world entry), never 0 -- 905's unused
+      // product slots (varcs 120/185/87/90) rely on -1 to hide.
+      getVarc:id => this.varcs.get(id) ?? -1,
       // Script writes (opcodes 43/48: qd.i[id] = v / bv.n[id] = s, then only the persistence marker qt.b / gb.a) never advance the
       // varc transmit counters mm.d / af.a: those move only for server VARC packets (uba). Marking them here re-ran every
       // onVarcTransmit listener next tick, and listeners that use a varc as a loop variable (quest list 2169, varc 699) rebuilt forever.
