@@ -26,7 +26,8 @@ Code: `src/effects/**` (system, defs, motion, gpu, library, locs, hintarrow). Ho
 - Hint arrows: tile and NPC arrows drawn (`hint-0.png`).
 
 ## Known gaps
-- Particles (fountain spray etc.: the original shows "Particles 1/44") are not implemented.
+- Particles: loc emitters (W10) and, since the effects audit, emitters on spot-animation, projectile and actor models plus animated face
+  transparency of spot and actor models are implemented; see `docs/parity/EFFECTS-AUDIT.md` for what still differs (particle appearance).
 - Spot-animation / item textures need atlas layers: the shared atlas was full (256) after a few regions, so effect textures rendered untextured; `LAYERS` raised to 512 in `src/render/textures.ts`
   (W10 should replace this with eviction). Translucent textured effects look somewhat darker/greyer than the original (blend / brightness not matched).
 - Spot-animation ground orientation modes (`lca.p`), graphic replacement priority rules of `ec.a`, bridge adjustment (`lt.a`) of tile graphics: not implemented.
