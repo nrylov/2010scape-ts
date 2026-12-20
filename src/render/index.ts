@@ -129,7 +129,7 @@ export class SceneRenderer {
     if (!replace && this.batches.has(key)) return true;
     const mesh = await this.data.buildSquare(sx, sy, level);
     if (mesh.totalVertices === 0) { this.dropBatch(key); return false; }
-    await this.textures.prepare(mesh.data);
+    await this.textures.prepare(mesh.data, key);
     await this.upload(mesh);
     return true;
   }
@@ -142,10 +142,10 @@ export class SceneRenderer {
     this.shadows.remove((sx << 8) | sy);
     this.data.evictSquare(sx, sy);
   }
-  private dropBatch(key: number) {
+  private dropBatch(key: number, release = true) {
     const b = this.batches.get(key); if (!b) return;
     this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); if (b.ebo) this.gl.deleteBuffer(b.ebo);
-    this.batches.delete(key); this.roofDirty = true;
+    this.batches.delete(key); this.roofDirty = true; if (release) this.textures.release(key);
   }
   /** The player's plane: ground queries, picking and roof removal follow it. */
   setPlane(plane: number) { if (plane === this.plane) return; this.plane = plane; this.data.viewPlane = plane; this.roofDirty = true; }
@@ -270,7 +270,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -292,7 +292,7 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    this.dropBatch(key);
+    this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
     this.roofDirty = true;
@@ -439,7 +439,8 @@ export class SceneRenderer {
     const useTex = q.textures && this.textures.ready;
     gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, this.debugMode);
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1); gl.activeTexture(gl.TEXTURE0); }
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.mapTexture); gl.uniform1i(u.u_layerMap, 3); gl.activeTexture(gl.TEXTURE0); }
 
     this.updateRoofs(eye);
     // visible cells (frustum + distance), per 16x16-tile cell of every loaded square

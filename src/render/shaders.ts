@@ -65,11 +65,17 @@ uniform float u_time;
 uniform int u_pass;          // 0 opaque, 1 blended
 uniform sampler2DArray u_tex;
 uniform sampler2D u_params;
+uniform sampler2D u_layerMap; // R32F: atlas layer + 1 of each global material id (0 = not resident)
 uniform int u_texEnabled;
 uniform int u_debug;
 uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
 uniform float u_shadowSize;   // texels per side, 0 = no shadows
 out vec4 o_color;
+int matLayer(float m) {
+  int id = int(m + 0.5) - 1;
+  if (id < 0) return -1;
+  return int(texelFetch(u_layerMap, ivec2(id, 0), 0).r + 0.5) - 1;
+}
 void main() {
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
   vec3 rgb = base.rgb;
@@ -80,18 +86,20 @@ void main() {
   bool water = (flags & 1) != 0;
   vec3 tc = vec3(1.0);
   if (u_texEnabled == 1) {
-    if (v_mat > 0.5) {
-      vec4 t = texture(u_tex, vec3(v_uv, v_mat - 1.0));
+    int layer = matLayer(v_mat);
+    if (layer >= 0) {
+      vec4 t = texture(u_tex, vec3(v_uv, float(layer)));
       if (t.a < 0.5) discard;
       tc = t.rgb;
       // safe preset only: the baked software colours already carry the floor hue, keep the texture's detail around its mean
-      if (u_mode == 0 && (flags & 2) != 0) tc = clamp(tc / texelFetch(u_params, ivec2(int(v_mat) - 1, 0), 0).rgb, 0.0, 2.0);
+      if (u_mode == 0 && (flags & 2) != 0) tc = clamp(tc / texelFetch(u_params, ivec2(layer, 0), 0).rgb, 0.0, 2.0);
     }
     int blend = flags >> 3; // ground blend material (layer + 1), per-vertex weight in v_baked.a (ks/sm/ut multi-material triangles)
-    if (blend > 0 && v_baked.a > 0.002) {
-      vec4 t2 = texture(u_tex, vec3(v_uv, float(blend - 1)));
+    int blayer = blend > 0 ? matLayer(float(blend)) : -1;
+    if (blayer >= 0 && v_baked.a > 0.002) {
+      vec4 t2 = texture(u_tex, vec3(v_uv, float(blayer)));
       vec3 c2 = t2.rgb;
-      if (u_mode == 0) c2 = clamp(c2 / texelFetch(u_params, ivec2(blend - 1, 0), 0).rgb, 0.0, 2.0);
+      if (u_mode == 0) c2 = clamp(c2 / texelFetch(u_params, ivec2(blayer, 0), 0).rgb, 0.0, 2.0);
       tc = mix(tc, c2, v_baked.a * t2.a);
     }
   }

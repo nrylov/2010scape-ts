@@ -18,7 +18,10 @@ import type { TextureLoader } from './texgen/TextureLoader.ts';
 import type { TextureMaterial } from './texgen/TextureMaterial.ts';
 
 const SIZE = 128;
-const LAYERS = 512; // was 256: a streamed window of Lumbridge alone fills 256, leaving no layer for effect / item models (W09)
+/** Atlas layers resident at once. Vertices carry the global material id (+1); `mapTexture` maps ids to layers, so a layer can be evicted without touching any vertex buffer. */
+const LAYERS = 512;
+/** Material ids addressable by the layer map (the 623 material table has 876 entries). */
+const MAP_SLOTS = 1024;
 
 interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; }
 
@@ -67,6 +70,19 @@ export class TextureAtlas implements TextureLoader {
   /** per layer params, RGBA32F (LAYERS x 2): row 0 = mean rgb (opaque pixels) + 1; row 1 = animU, animV, 0, 0 */
   readonly params = new Float32Array(LAYERS * 8);
   paramsTexture: WebGLTexture | null = null;
+  /** R32F MAP_SLOTS x 1: atlas layer + 1 of every material id (0 = not resident: drawn untextured) */
+  mapTexture: WebGLTexture | null = null;
+  private readonly mapData = new Float32Array(MAP_SLOTS);
+  private nextLayer = 0;
+  private readonly freeLayers: number[] = [];
+  /** per owner (a scene batch key): the material ids it pins; pinned layers are never evicted */
+  private readonly owners = new Map<unknown, number[]>();
+  private readonly pinCount = new Map<number, number>();
+  private readonly permanent = new Set<number>();
+  private readonly touched = new Map<number, number>();
+  private clock = 0;
+  evictions = 0;
+  overflow = 0;
   private defs = new Map<number, Definition | null>();
   private sprites = new Map<number, IndexedSprite>();
   private generator = new TextureGenerator(id => this.sprites.get(id), this);
@@ -90,6 +106,11 @@ export class TextureAtlas implements TextureLoader {
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, LAYERS, 2);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     this.paramsTexture = pt;
+    const mt = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, mt);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, MAP_SLOTS, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAP_SLOTS, 1, gl.RED, gl.FLOAT, this.mapData);
+    this.mapTexture = mt;
     this.ready = true;
   }
 
@@ -136,28 +157,60 @@ export class TextureAtlas implements TextureLoader {
     return def;
   }
 
-  /** Makes sure every material referenced by a square's vertex buffer (id + 1 at word 8) has a layer. */
-  prepare(data: Uint8Array): Promise<void> {
+  private setMap(id: number, layer: number) {
+    this.mapData[id] = layer + 1;
+    const gl = this.gl; gl.bindTexture(gl.TEXTURE_2D, this.mapTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, id, 0, 1, 1, gl.RED, gl.FLOAT, this.mapData, id);
+  }
+  private pinned(id: number) { return this.permanent.has(id) || (this.pinCount.get(id) ?? 0) > 0; }
+  /** A free layer, else the least recently prepared unpinned material's layer (its map entry is cleared first); undefined when every layer is pinned. */
+  private allocLayer(): number | undefined {
+    const free = this.freeLayers.pop(); if (free !== undefined) return free;
+    if (this.nextLayer < LAYERS) return this.nextLayer++;
+    let victim = -1, oldest = Infinity;
+    for (const id of this.layerOf.keys()) { if (this.pinned(id)) continue; const t = this.touched.get(id) ?? 0; if (t < oldest) { oldest = t; victim = id; } }
+    if (victim < 0) { this.overflow++; return undefined; }
+    const layer = this.layerOf.get(victim)!; this.layerOf.delete(victim); this.setMap(victim, -1); this.evictions++;
+    return layer;
+  }
+  /** Replaces the pin set of `owner` (undefined = pinned for good: actor / effect models). */
+  private pin(owner: unknown, ids: number[]) {
+    if (owner === undefined) { for (const id of ids) this.permanent.add(id); return; }
+    for (const id of ids) this.pinCount.set(id, (this.pinCount.get(id) ?? 0) + 1);
+    this.release(owner, false);
+    this.owners.set(owner, ids);
+  }
+  /** Unpins what `owner` (a scene batch) held: its materials stay resident until a layer is needed. */
+  release(owner: unknown, forget = true) {
+    const old = this.owners.get(owner); if (!old) return;
+    this.owners.delete(owner);
+    for (const id of old) { const n = (this.pinCount.get(id) ?? 1) - 1; if (n > 0) this.pinCount.set(id, n); else this.pinCount.delete(id); }
+    void forget;
+  }
+
+  /** Makes sure every material referenced by a vertex buffer (global id + 1 at word 8, blend material in the flag bits) has a layer, pinned for `owner`. */
+  prepare(data: Uint8Array, owner?: unknown): Promise<void> {
     const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
     // bitmap instead of a Set: this scans every vertex of a square (hundreds of thousands)
     const seen = new Uint8Array(65536), wanted: number[] = [];
     for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } const b = u16[i + 1] >> 3; if (b && !seen[b]) { seen[b] = 1; wanted.push(b - 1); } }
+    this.pin(owner, wanted);
+    for (const id of wanted) this.touched.set(id, ++this.clock);
     const run = async () => {
       const gl = this.gl;
-      let uploaded = false;
       for (const id of wanted) {
         await slice();
-        if (this.layerOf.has(id) || this.failed.has(id)) continue;
-        if (this.layerOf.size >= LAYERS) break;
+        if (this.layerOf.has(id) || this.failed.has(id) || id >= MAP_SLOTS) continue;
         const def = await this.load(id);
         if (!def) continue;
         const t0 = performance.now();
         let argb: Int32Array;
         try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, SIZE, SIZE, false, def.flipV, 1.0)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
+        const layer = this.allocLayer();
+        if (layer === undefined) { console.warn('texture atlas: every layer is pinned, material', id, 'stays untextured'); continue; }
         const rgba = time('tex.toRgba', () => { const r = new Uint8Array(SIZE * SIZE * 4); for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = (p >>> 24) & 255; } return r; });
-        const layer = this.layerOf.size;
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
-        time('tex.upload', () => { gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SIZE, SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba); let src: Uint8Array<ArrayBuffer> = rgba; for (let lvl = 1, n = SIZE >> 1; n >= 1; lvl++, n >>= 1) { src = halve(src, n * 2); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, lvl, 0, 0, layer, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, src); } }); // CPU box-filter mip chain: no whole-array generateMipmap (256 layers) per batch
+        time('tex.upload', () => { gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SIZE, SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba); let src: Uint8Array<ArrayBuffer> = rgba; for (let lvl = 1, n = SIZE >> 1; n >= 1; lvl++, n >>= 1) { src = halve(src, n * 2); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, lvl, 0, 0, layer, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, src); } }); // CPU box-filter mip chain: no whole-array generateMipmap per batch
         this.layerOf.set(id, layer);
         let mr = 0, mg = 0, mb = 0, n = 0;
         for (let i = 0; i < argb.length; i++) { const p = argb[i]; if ((p >>> 24) >= 128) { mr += (p >> 16) & 255; mg += (p >> 8) & 255; mb += p & 255; n++; } }
@@ -167,21 +220,14 @@ export class TextureAtlas implements TextureLoader {
         gl.bindTexture(gl.TEXTURE_2D, this.paramsTexture);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 0, 1, 1, gl.RGBA, gl.FLOAT, this.params, layer * 4);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 1, 1, 1, gl.RGBA, gl.FLOAT, this.params, LAYERS * 4 + layer * 4);
+        this.setMap(id, layer);
         this.generationMs += performance.now() - t0;
-        uploaded = true;
       }
-      void uploaded;
     };
     this.pending = this.pending.then(run);
     return this.pending;
   }
 
-  /** Rewrites material ids (+1) to atlas layers (+1); materials without a layer become 0 (untextured). */
-  remap(data: Uint8Array) {
-    const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
-    for (let i = 16; i < u16.length; i += 18) {
-      if (u16[i]) { const layer = this.layerOf.get(u16[i] - 1); u16[i] = layer === undefined ? 0 : layer + 1; }
-      const b = u16[i + 1] >> 3; if (b) { const layer = this.layerOf.get(b - 1); u16[i + 1] = (u16[i + 1] & 7) | ((layer === undefined ? 0 : layer + 1) << 3); }
-    }
-  }
+  /** Kept for the callers that built vertex data before the layer map existed: vertices carry global material ids now, so there is nothing to rewrite. */
+  remap(_data: Uint8Array) {}
 }
