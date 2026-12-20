@@ -24,6 +24,9 @@ export class VertexWriter {
   private u8 = new Uint8Array(this.buffer);
   private u32 = new Uint32Array(this.buffer);
   private u16 = new Uint16Array(this.buffer);
+  private tagArr = new Uint16Array(4096);
+  /** tile tag (x & 63 | (y & 63) << 6) recorded for every vertex written next, used for roof removal */
+  tag = 0;
   count = 0;
 
   private grow() {
@@ -31,6 +34,7 @@ export class VertexWriter {
     new Uint8Array(next).set(this.u8);
     this.buffer = next; this.f32 = new Float32Array(next); this.i8 = new Int8Array(next); this.u8 = new Uint8Array(next);
     this.u32 = new Uint32Array(next); this.u16 = new Uint16Array(next);
+    const t = new Uint16Array(this.tagArr.length * 2); t.set(this.tagArr); this.tagArr = t;
   }
 
   /** `unlit`/`baked` are 0xRRGGBB; alpha 0..255; occlusion 0..255. Position is already in GL space. */
@@ -46,15 +50,21 @@ export class VertexWriter {
     this.u8[d] = (baked >> 16) & 255; this.u8[d + 1] = (baked >> 8) & 255; this.u8[d + 2] = baked & 255; this.u8[d + 3] = occlusion;
     this.f32[w + 6] = u; this.f32[w + 7] = v;
     this.u16[(w + 8) * 2] = material; this.u16[(w + 8) * 2 + 1] = flags;
+    this.tagArr[this.count] = this.tag;
     this.count++;
   }
 
   finish(): Uint8Array { return new Uint8Array(this.buffer, 0, this.count * VERTEX_STRIDE); }
+  tags(): Uint16Array { return this.tagArr.subarray(0, this.count); }
 }
 
 /** CPU-side result for one 64x64 map square: opaque triangles first, then alpha-blended ones. */
 export interface SquareMesh {
   sx: number; sy: number;
+  /** render level (0..3) this mesh holds, see SceneData.levelOf */
+  plane: number;
+  /** per-vertex tile tag (x & 63 | (y & 63) << 6); the renderer keeps it per triangle for roof removal */
+  tags?: Uint16Array;
   /** world-space origin of the batch in tile units */
   originX: number; originY: number;
   data: Uint8Array;
@@ -69,7 +79,7 @@ export interface SquareMesh {
 import { slice } from './sched.ts';
 
 /** A spatial cell of a square's vertex buffer: a contiguous triangle range plus exact bounds (batch-relative GL units) for culling. */
-export interface MeshCell { first: number; count: number; alpha: boolean; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
+export interface MeshCell { first: number; count: number; alpha: boolean; /** roof removal: visible triangles of this cell as an index range (indices) of the batch's element buffer; absent = draw all */ idx?: { first: number; count: number }; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
 export const CELL_TILES = 16;
 const CELL_UNITS = CELL_TILES * 128, CELLS_PER_SIDE = 64 / CELL_TILES;
 
@@ -78,11 +88,12 @@ const CELL_UNITS = CELL_TILES * 128, CELLS_PER_SIDE = 64 / CELL_TILES;
  * alpha section) so the renderer can frustum- and distance-cull below square granularity: the whole 3x3 squares used to be drawn
  * (2.3M vertices) whenever any part of them was visible, whatever the draw distance. Cell bounds are exact vertex extents.
  */
-export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, totalVertices: number): Promise<{ data: Uint8Array; cells: MeshCell[] }> {
+export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, totalVertices: number, vertexTags?: Uint16Array): Promise<{ data: Uint8Array; cells: MeshCell[]; triTags?: Uint16Array }> {
   const out = new Uint8Array(data.byteLength);
   const src32 = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dst32 = new Uint32Array(out.buffer);
   const srcF = new Float32Array(data.buffer, data.byteOffset, data.byteLength >> 2), dstF = new Float32Array(out.buffer);
   const cells: MeshCell[] = [];
+  const triTags = vertexTags ? new Uint16Array(totalVertices / 3) : undefined;
   const TRI_WORDS = 27, N = CELLS_PER_SIDE * CELLS_PER_SIDE;
   for (const [from, to, alpha] of [[0, opaqueVertices, false], [opaqueVertices, totalVertices, true]] as const) {
     const tris = (to - from) / 3; if (tris <= 0) continue;
@@ -94,7 +105,7 @@ export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, 
     }
     const start = new Uint32Array(N), fill = new Uint32Array(N); let acc = from / 3;
     for (let c = 0; c < N; c++) { start[c] = acc; acc += counts[c]; }
-    for (let t = 0; t < tris; t++) { if ((t & 8191) === 8191) await slice(); const c = cellOf[t], d = (start[c] + fill[c]++) * TRI_WORDS, s = (from + t * 3) * 9; for (let k = 0; k < TRI_WORDS; k++) dst32[d + k] = src32[s + k]; }
+    for (let t = 0; t < tris; t++) { if ((t & 8191) === 8191) await slice(); const c = cellOf[t], di = start[c] + fill[c]++, d = di * TRI_WORDS, s = (from + t * 3) * 9; for (let k = 0; k < TRI_WORDS; k++) dst32[d + k] = src32[s + k]; if (triTags) triTags[di] = vertexTags![from + t * 3]; }
     for (let c = 0; c < N; c++) {
       if (!counts[c]) continue;
       const first = start[c] * 3, count = counts[c] * 3;
@@ -104,5 +115,5 @@ export async function bucketIntoCells(data: Uint8Array, opaqueVertices: number, 
       cells.push({ first, count, alpha, x0, x1, y0, y1, z0, z1 });
     }
   }
-  return { data: out, cells };
+  return { data: out, cells, triTags };
 }

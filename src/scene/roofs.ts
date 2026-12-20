@@ -1,0 +1,84 @@
+/**
+ * Roof removal, from the original 623 client (623-clean-cfr mn.a per frame + hw.a flood fill; kca.M = terrain flag byte).
+ *
+ * The planes above the player are always drawn, except inside a "roof removal" region: when the tile under the player (or, with a low
+ * camera (pitch < 2560 client units = 320/2048 turn, jaa.n), the first flagged tile on the line from the camera tile to the player tile)
+ * has terrain flag 4 on the player's plane, every tile connected to it through flag-4 tiles is hidden on all planes above the player's
+ * (tiles with flag 8 are drawn at ground level and never hidden), together with the one-tile fringe around the region where the roof
+ * overhangs the walls. The player on plane 3 never hides anything.
+ */
+export const ROOF_FLAG = 4;
+/** camera pitch (radians above the horizon) below which the camera-to-player line also triggers roof removal (2560 / 8 / 2048 turn) */
+export const ROOF_PITCH_LIMIT = (2560 / 8 / 2048) * Math.PI * 2;
+const MAX_REGION = 20000;
+
+export interface RoofQuery {
+  plane: number;
+  /** terrain flag byte of an absolute tile on a plane */
+  flags(plane: number, x: number, y: number): number;
+  /** the square holding the tile is loaded */
+  loaded(x: number, y: number): boolean;
+  player: { x: number; y: number };
+  camera?: { x: number; y: number };
+  /** radians above the horizon */
+  pitch: number;
+}
+export const tileKey = (x: number, y: number) => (x << 14) | y;
+
+/** Tiles hidden on the planes above `plane`, or undefined when roof removal does nothing. */
+export function hiddenRoofTiles(q: RoofQuery): Set<number> | undefined {
+  if (q.plane >= 3) return undefined;
+  const flagged = (x: number, y: number) => q.loaded(x, y) && (q.flags(q.plane, x, y) & ROOF_FLAG) !== 0;
+  const starts: [number, number][] = [];
+  if (flagged(q.player.x, q.player.y)) starts.push([q.player.x, q.player.y]);
+  if (q.camera && q.pitch < ROOF_PITCH_LIMIT) {
+    const hit = firstFlaggedOnLine(q.camera.x, q.camera.y, q.player.x, q.player.y, flagged);
+    if (hit) starts.push(hit);
+  }
+  if (!starts.length) return undefined;
+  const region = new Set<number>(), queue: number[] = [];
+  for (const [x, y] of starts) { const k = tileKey(x, y); if (!region.has(k)) { region.add(k); queue.push(k); } }
+  for (let i = 0; i < queue.length && region.size < MAX_REGION; i++) {
+    const x = queue[i] >> 14, y = queue[i] & 0x3fff;
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const nx = x + dx, ny = y + dy, k = tileKey(nx, ny);
+      if (!region.has(k) && flagged(nx, ny)) { region.add(k); queue.push(k); }
+    }
+  }
+  const hidden = new Set<number>(region);
+  for (const k of region) { const x = k >> 14, y = k & 0x3fff; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) hidden.add(tileKey(x + dx, y + dy)); }
+  return hidden;
+}
+
+/** mn.a: DDA from the camera tile towards the player tile (dominant axis steps every tile), first tile with the roof flag wins. */
+function firstFlaggedOnLine(cx: number, cy: number, px: number, py: number, flagged: (x: number, y: number) => boolean): [number, number] | undefined {
+  const dx = Math.abs(px - cx), dy = Math.abs(py - cy);
+  if (dx === 0 && dy === 0) return flagged(cx, cy) ? [cx, cy] : undefined;
+  let x = cx, y = cy, acc = 0x8000;
+  if (dx >= dy) {
+    const step = Math.floor(dy * 65536 / dx);
+    while (x !== px) {
+      x += px > x ? 1 : -1;
+      if (flagged(x, y)) return [x, y];
+      acc += step;
+      if (acc >= 65536) { y += py > y ? 1 : py < y ? -1 : 0; acc -= 65536; if (flagged(x, y)) return [x, y]; }
+    }
+  } else {
+    const step = Math.floor(dx * 65536 / dy);
+    while (y !== py) {
+      y += py > y ? 1 : -1;
+      if (flagged(x, y)) return [x, y];
+      acc += step;
+      if (acc >= 65536) { x += px > x ? 1 : px < x ? -1 : 0; acc -= 65536; if (flagged(x, y)) return [x, y]; }
+    }
+  }
+  return undefined;
+}
+
+/** Cheap equality of two hidden sets (size and membership). */
+export function sameTiles(a: Set<number> | undefined, b: Set<number> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const k of a) if (!b.has(k)) return false;
+  return true;
+}

@@ -76,6 +76,10 @@ export class ClientWorld {
   topInterface = -1;
   runEnergy = 100;
   readonly objects = new Map<string, ZoneObject>();
+  /** Scene hooks (W07): a loc was added/removed by the server, a zone's dynamic content was cleared, a varp/varbit changed. */
+  onObject?: (o: ZoneObject) => void;
+  onZoneClear?: (x: number, y: number, plane: number) => void;
+  onVar?: (kind: 'varp' | 'varbit', id: number) => void;
   readonly groundItems: GroundItem[] = [];
   /** Packets decoded so far, by opcode (diagnostics). */
   readonly hits: { npc: boolean; index: number; damage: number; type: number }[] = [];
@@ -185,10 +189,10 @@ export class ClientWorld {
         return;
       }
       case ServerOp.RunEnergy: this.runEnergy = r.u8(); return;
-      case ServerOp.VarpSmall: { const v = (r.sub8() << 24) >> 24; this.varps.set(r.le16(), v); return; }
-      case ServerOp.VarpLarge: { const id = r.u16(); this.varps.set(id, r.le32()); return; }
-      case ServerOp.VarbitSmall: { const v = r.u8(); this.varbits.set(r.addLe16(), v); return; }
-      case ServerOp.VarbitLarge: { const id = r.add16(); this.varbits.set(id, r.le32()); return; }
+      case ServerOp.VarpSmall: { const v = (r.sub8() << 24) >> 24, id = r.le16(); this.varps.set(id, v); this.onVar?.('varp', id); return; }
+      case ServerOp.VarpLarge: { const id = r.u16(); this.varps.set(id, r.le32()); this.onVar?.('varp', id); return; }
+      case ServerOp.VarbitSmall: { const v = r.u8(), id = r.addLe16(); this.varbits.set(id, v); this.onVar?.('varbit', id); return; }
+      case ServerOp.VarbitLarge: { const id = r.add16(); this.varbits.set(id, r.le32()); this.onVar?.('varbit', id); return; }
       case ServerOp.VarcSmall: { const v = (r.neg8() << 24) >> 24; this.varcs.set(r.add16(), v); return; }
       case ServerOp.VarcLarge: { r.add16(); const v = r.middle32(); this.varcs.set(r.u16(), v); return; }
       case ServerOp.IfOpenTop: { r.sub8(); this.topInterface = r.add16(); this.subInterfaces.clear(); return; }
@@ -226,6 +230,8 @@ export class ClientWorld {
           const g = this.groundItems[i];
           if (g.plane === plane && g.x >= x && g.x < x + 8 && g.y >= y && g.y < y + 8) this.groundItems.splice(i, 1);
         }
+        for (const [k, o] of this.objects) if (o.plane === plane && o.x >= x && o.x < x + 8 && o.y >= y && o.y < y + 8) this.objects.delete(k);
+        this.onZoneClear?.(x, y, plane);
         return;
       }
       case ServerOp.ObjectAdd: {
@@ -268,7 +274,9 @@ export class ClientWorld {
   private setObject(pos: number, id: number, shape: number, rotation: number, removed: boolean) {
     const t = this.tileOf(pos);
     const layer = shape <= 3 ? 0 : shape <= 8 ? 1 : shape <= 21 ? 2 : 3;
-    this.objects.set(`${t.plane}:${t.x}:${t.y}:${layer}`, { id, ...t, shape, rotation, removed });
+    const o: ZoneObject = { id, ...t, shape, rotation, removed };
+    this.objects.set(`${t.plane}:${t.x}:${t.y}:${layer}`, o);
+    this.onObject?.(o);
   }
 
   /** RebuildNormal; the first one after login carries the GPI init (client il.a). */

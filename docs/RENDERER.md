@@ -16,6 +16,27 @@ r.renderMinimap(cx, cy, sizePx, pxPerTile = 4) -> Promise<HTMLCanvasElement>   /
 r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 ```
 
+## World streaming and scene completeness (W07)
+- `src/scene/stream.ts` `RegionStreamer`: the server's RebuildNormal/RebuildDynamic packet (`world.lastRebuild`) is the loaded window (the squares it sent keys for).
+  Squares entering get every render level meshed (ground level first, nearest first, levels near the player's plane before the rest); squares leaving are
+  evicted (`SceneRenderer.removeSquare`: vertex/index buffers, VAO, shadow map, terrain/placement/pick/loc caches). One serialised queue, all builders time-sliced (`sched.ts`).
+  Squares whose landscape file has no key or does not decode (the scratch server's keyless squares) are empty squares, never fatal (`SceneData.placements`).
+- Render levels (`SceneData.levelOf`, client `dda.b`): a tile/loc of plane p draws at level 0 if its flag has bit 8, one level lower if plane 1 has a bridge flag
+  (bit 2), else at p. Batches are keyed `level << 16 | sx << 8 | sy` (`batchKey`); level 0 keys are the old plain keys.
+- Roof removal (`src/scene/roofs.ts`, client `mn.a` + `hw.a`): flood fill over flag-4 tiles from the player's tile (and, with camera pitch < 320/2048 turn, from the first
+  flagged tile on the camera -> player line) hides those tiles plus a 1-tile fringe on every level above the player's plane. Every triangle carries its tile tag
+  (`VertexWriter.tag`), cells containing hidden tiles draw from a filtered element buffer (`MeshCell.idx`), swapped per batch when the set changes.
+  `SceneRenderer.roofRemoval` toggles it. `groundHeight` follows `data.viewPlane` (player plane) so actors/picking/camera stand on upper floors.
+- Instanced regions (`src/scene/dynamic.ts`): the 4x13x13 chunk templates (plane<<24 | chunkX<<14 | chunkY<<3 | rotation<<1, index (plane*13+cx)*13+cy) compose terrain
+  (rotation-aware tile copy, overlay rotation + chunk rotation) and loc placements (footprint-aware rotation) per destination square; squares are rebuilt in place when
+  their template signature changes (Dungeoneering room reveals do not flicker). Outside the composed squares the instanced scene is void (`SceneData.dynamicMode`).
+- Live state: `world.onObject` (ObjectAdd/Remove) -> `SceneData.setLive` replaces/removes the static loc of the same class on that tile and re-meshes only that
+  level of that square; `world.onZoneClear` restores the static map; `world.onVar` -> multi-state locs (`resolveLoc`: varbit via the server's varbit packet or the
+  varbit definition (archive 22) over the varp, else varp) re-mesh only squares whose resolved state changed.
+- Diagnostics: `window.__stream.stats` (window, built, evicted, rebuilt, composed, queue), `__scene.memory()` (batches, squares, vertices, GPU bytes, decode-cache sizes), `stats.hiddenRoofTiles`.
+- Not done: loc animations (ObjectAnim, seq locs draw in rest pose), contour types 2-5, large locs overhanging into neighbour squares, incremental loc re-mesh (a door
+  change re-meshes its whole level of the square, ~300 ms in slices), exact fringe/overhang rules of the original roof removal (`hw.a` also keeps wall pieces of the building).
+
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).
 - Locs: all shapes (walls 0-3, wall decorations 4-8 incl. displacement/mirroring, diagonal 9, objects 10/11, roofs 12+, floor decoration 22), recolour/retexture, scale/offset, multi-state locs at var state 0, classic vertex lighting, contour-ground type 1, render-type 2/3 faces hidden, alpha faces in a second pass.
@@ -35,9 +56,9 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Picking: ray vs terrain height field (bisection), inverse of the last frame's view-projection.
 
 ## Known gaps / unverified
-- Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). No sky box (clear colour = fog colour, or a stand-in blue when the fog colour is black), no bloom, no particles; ground blending keeps 2 of up to 4 materials per triangle and skips the original's extra corner triangles (np.z/blArray); upper planes/roofs not drawn (title-scene huts appear roofless).
+- Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). No sky box (clear colour = fog colour, or a stand-in blue when the fog colour is black), no bloom, no particles; ground blending keeps 2 of up to 4 materials per triangle and skips the original's extra corner triangles (np.z/blArray); the title scene (`loadRegion`, ground level only) still shows roofless huts.
 - Water is a flat tint + shimmer, not the original shader; material animation (animU/animV, fountain scroll) and material blanch/brightness are not applied. Overlay opcode 14/13 (depth/underwater colour) unused.
 - Actors: no face priorities (possible z-fighting between layered clothing), no interleaved/masked animations (e.g. attack while walking), no equipment animation offsets, actor normals are from the rest pose, no head icons/hit splats/names, projectiles/spot animations missing, NPC multi-form transforms not resolved.
-- Locs: animated locs (seq) are drawn in rest pose; contour types 2-5 ignored; multi-state locs use var 0 (no varbit feed yet); only plane 0 + bridges (no upper floors / roof toggling); dynamic (instanced) regions not supported; neighbour squares' large objects overhanging into a square are drawn by the owning square only.
+- Locs: animated locs (seq) are drawn in rest pose; contour types 2-5 ignored; multi-state locs and live loc changes: see W07 above; neighbour squares' large objects overhanging into a square are drawn by the owning square only.
 - Minimap: no map-scene icons (trees, etc.), no dots; black where terrain is not loaded.
 - Performance numbers are from headless WebKit on an Apple GPU (1280x800, gl.finish + readPixels): ~1-2 ms/frame high and safe with 3x3 squares (~2.4M vertices, 2 visible batches); load ~2.7 s for 9 squares including texture generation. No phone/low-end measurements; no real 60 fps claim beyond this machine.

@@ -21,6 +21,7 @@ import { TextureAtlas } from './textures.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
+import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
 
 export type Quality = 'high' | 'safe';
 export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
@@ -35,10 +36,13 @@ export const QUALITY: Record<Quality, QualitySettings> = {
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
-export interface LoadRegionOptions { radius?: number; plane?: number; onProgress?: (done: number, total: number) => void; }
-export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; }
+export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh all four planes (streamed world); default: just `plane` */ allPlanes?: boolean; onProgress?: (done: number, total: number) => void; }
+export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; hiddenRoofTiles?: number; }
 
-interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; }
+/** One built (map square, render level) mesh. `triTags` (tile per triangle) + `ebo` implement roof removal: cells with hidden tiles draw from a filtered index list. */
+interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; level: number; triTags?: Uint16Array; ebo?: WebGLBuffer; vboBytes: number; eboBytes: number; roofVersion: number; }
+/** Batch key: render level, map square. Level 0 keys equal the plain `sx << 8 | sy` of earlier versions. */
+export const batchKey = (level: number, sx: number, sy: number) => (level << 16) | (sx << 8) | sy;
 
 export type { CameraState, SceneCache };
 export { QUALITY as QUALITY_PRESETS };
@@ -60,6 +64,13 @@ export class SceneRenderer {
   private raf = 0; private lastFrame = 0;
   private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
   private plane = 0;
+  /** roof removal (client option, default on) and its per-frame state */
+  roofRemoval = true;
+  private roofHidden: Set<number> | undefined;
+  private roofKey = '';
+  private roofVersion = 0;
+  private roofApplying = false;
+  private roofDirty = true;
   private sync = new Uint8Array(4);
   /** 0 normal, 2 = write material layer id as colour (debug) */
   debugMode = 0;
@@ -88,10 +99,10 @@ export class SceneRenderer {
   }
 
   // ---- public API ------------------------------------------------------------------------------------------------
-  /** Loads the 3x3 (default radius 1) squares around map square (regionX, regionY); resolves when they are uploaded. */
+  /** Loads the (2 * radius + 1)^2 squares around map square (regionX, regionY); resolves when they are uploaded. One-shot use (title scene, harness page); the game streams via RegionStreamer. */
   async loadRegion(regionX: number, regionY: number, options: LoadRegionOptions = {}): Promise<void> {
     const radius = options.radius ?? 1, plane = options.plane ?? 0;
-    this.plane = plane;
+    this.setPlane(plane);
     await this.ensureMaterials();
     const sx0 = regionX - radius, sy0 = regionY - radius, sx1 = regionX + radius, sy1 = regionY + radius;
     await this.data.prefetch(sx0, sy0, sx1, sy1);
@@ -104,18 +115,53 @@ export class SceneRenderer {
     squares.sort((a, b) => Math.hypot(a[0] - regionX, a[1] - regionY) - Math.hypot(b[0] - regionX, b[1] - regionY));
     let done = 0;
     for (const [sx, sy] of squares) {
-      const key = (sx << 8) | sy;
-      if (!this.batches.has(key)) {
-        const mesh = await this.data.buildSquare(sx, sy, plane);
-        await this.textures.prepare(mesh.data);
-        await this.upload(mesh);
-      }
+      for (const level of options.allPlanes ? [0, 1, 2, 3] : [plane]) await this.buildLevel(sx, sy, level);
       options.onProgress?.(++done, squares.length);
     }
     if (!this.follow) this.setCamera({ x: regionX * 64 + 32, y: regionY * 64 + 32 });
   }
+  /** Meshes and uploads one render level of a square unless already present (`replace`: build the new mesh first, then swap it in). Returns false when nothing was drawn. */
+  async buildLevel(sx: number, sy: number, level: number, replace = false): Promise<boolean> {
+    const key = batchKey(level, sx, sy);
+    if (!replace && this.batches.has(key)) return true;
+    const mesh = await this.data.buildSquare(sx, sy, level);
+    if (mesh.totalVertices === 0) { this.dropBatch(key); return false; }
+    await this.textures.prepare(mesh.data);
+    await this.upload(mesh);
+    return true;
+  }
+  hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
+  /** Squares (any level) currently on the GPU, as `sx << 8 | sy`. */
+  loadedSquares(): number[] { return [...new Set([...this.batches.keys()].map(k => k & 0xffff))]; }
+  /** Frees every level mesh of a square, its shadow map and its decode caches. */
+  removeSquare(sx: number, sy: number) {
+    for (let level = 0; level < 4; level++) this.dropBatch(batchKey(level, sx, sy));
+    this.shadows.remove((sx << 8) | sy);
+    this.data.evictSquare(sx, sy);
+  }
+  private dropBatch(key: number) {
+    const b = this.batches.get(key); if (!b) return;
+    this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); if (b.ebo) this.gl.deleteBuffer(b.ebo);
+    this.batches.delete(key); this.roofDirty = true;
+  }
+  /** The player's plane: ground queries, picking and roof removal follow it. */
+  setPlane(plane: number) { if (plane === this.plane) return; this.plane = plane; this.data.viewPlane = plane; this.roofDirty = true; }
+  get currentPlane() { return this.plane; }
+  /** Sets the lighting/fog record of the square the player stands in. */
+  setEnvironment(sx: number, sy: number) {
+    if (!this.data.hasTerrain(sx * 64, sy * 64)) return;
+    this.env = this.data.environment(sx, sy); this.data.shadowLight = [...this.env.direction] as [number, number, number];
+  }
+  /** GPU / cache memory counters for diagnostics (bytes are vertex + index buffers; shadow maps and the texture atlas are counted separately). */
+  memory() {
+    let vertexBytes = 0, indexBytes = 0, vertices = 0;
+    for (const b of this.batches.values()) { vertexBytes += b.vboBytes; indexBytes += b.eboBytes; vertices += b.mesh.totalVertices; }
+    return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats() };
+  }
   /** Drops all loaded squares (e.g. before loading a different area). */
-  clear() { for (const b of this.batches.values()) { this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); } this.batches.clear(); this.shadows.clear(); }
+  clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); this.shadows.clear(); }
+  /** Loads the material table and floor definitions every square build needs. */
+  async prepare(): Promise<void> { await this.ensureMaterials(); await this.data.floors(); }
   /** The material table (archive 26) drives water, floor/model blanch and brightness; loaded from the cache when not supplied. */
   private ensureMaterials(): Promise<void> {
     if (this.data.options.materials) return Promise.resolve();
@@ -210,10 +256,10 @@ export class SceneRenderer {
   }
 
   private async upload(mesh: SquareMesh) {
-    const gl = this.gl, key = (mesh.sx << 8) | mesh.sy;
+    const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
     this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
-    const { data, cells } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices);
-    mesh.data = data;
+    const { data, cells, triTags } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices, mesh.tags);
+    mesh.data = data; mesh.tags = undefined;
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
     // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
@@ -228,8 +274,75 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    this.batches.set(key, { mesh, vao, vbo, cells });
+    this.dropBatch(key);
+    const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
+    this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
+    this.roofDirty = true;
     if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow); mesh.shadow = undefined; }
+  }
+
+  // ---- roof removal -----------------------------------------------------------------------------------------------
+  /** Recomputes the hidden roof tiles when the player tile / camera tile / plane / loaded squares changed, then refreshes the affected batches. */
+  private updateRoofs(eye: readonly number[]) {
+    const c = this.camera, px = Math.floor(c.x), py = Math.floor(c.y), ex = Math.floor(eye[0] / 128), ey = Math.floor(-eye[2] / 128);
+    const key = `${this.roofRemoval ? 1 : 0}|${this.plane}|${px},${py}|${c.pitch < 0.98 ? `${ex},${ey}` : ''}`;
+    if (key === this.roofKey && !this.roofDirty) return;
+    this.roofKey = key; this.roofDirty = false;
+    const d = this.data;
+    const hidden = this.roofRemoval ? hiddenRoofTiles({ plane: this.plane, flags: (p, x, y) => d.tileFlags(p, x, y), loaded: (x, y) => d.hasTerrain(x, y), player: { x: px, y: py }, camera: { x: ex, y: ey }, pitch: c.pitch }) : undefined;
+    if (!sameTiles(hidden, this.roofHidden) || this.roofVersion === 0) this.roofVersion++;
+    this.roofHidden = hidden;
+    if (!this.roofApplying) for (const b of this.batches.values()) if (b.roofVersion !== this.roofVersion) { void this.applyRoofs(); break; }
+  }
+  /** Brings every batch in line with the current hidden-tile set; per-batch swaps are atomic, work is time-sliced. */
+  private async applyRoofs() {
+    this.roofApplying = true;
+    try {
+      for (let again = true; again;) {
+        again = false;
+        const version = this.roofVersion;
+        for (const b of [...this.batches.values()]) {
+          if (b.roofVersion === version) continue;
+          await this.applyBatchRoof(b, version);
+          if (version !== this.roofVersion) { again = true; break; }
+        }
+      }
+    } finally { this.roofApplying = false; }
+  }
+  private async applyBatchRoof(b: Batch, version: number) {
+    const gl = this.gl, hidden = b.level > this.plane && b.triTags ? this.roofHidden : undefined;
+    const ox = b.mesh.originX, oy = b.mesh.originY;
+    let bitmap: Uint8Array | undefined;
+    if (hidden) { // hidden tiles of this square as a 64x64 bitmap
+      for (const k of hidden) { const x = (k >> 14) - ox, y = (k & 0x3fff) - oy; if (x >= 0 && x < 64 && y >= 0 && y < 64) (bitmap ??= new Uint8Array(4096))[x | (y << 6)] = 1; }
+    }
+    const pending = new Map<MeshCell, { first: number; count: number } | undefined>();
+    let indices: Uint32Array | undefined, used = 0;
+    if (bitmap) {
+      const tags = b.triTags!;
+      for (const c of b.cells) {
+        const t0 = c.first / 3, n = c.count / 3; let any = false;
+        for (let i = 0; i < n; i++) if (bitmap[tags[t0 + i]]) { any = true; break; }
+        if (!any) { pending.set(c, undefined); continue; }
+        indices ??= new Uint32Array(Math.min(b.mesh.totalVertices, 1 << 16));
+        if (used + c.count > indices.length) { const g = new Uint32Array(Math.max(indices.length * 2, used + c.count)); g.set(indices); indices = g; }
+        const first = used;
+        for (let i = 0; i < n; i++) if (!bitmap[tags[t0 + i]]) { const v = (t0 + i) * 3; indices[used++] = v; indices[used++] = v + 1; indices[used++] = v + 2; }
+        pending.set(c, { first, count: used - first });
+        await slice();
+        if (version !== this.roofVersion || !this.batches.has(batchKey(b.level, b.mesh.sx, b.mesh.sy))) return;
+      }
+    }
+    if (b.vao !== this.batches.get(batchKey(b.level, b.mesh.sx, b.mesh.sy))?.vao) return; // replaced meanwhile
+    if (indices && used) {
+      gl.bindVertexArray(b.vao);
+      b.ebo ??= gl.createBuffer()!;
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices.subarray(0, used), gl.DYNAMIC_DRAW);
+      gl.bindVertexArray(null);
+      b.eboBytes = used * 4;
+    }
+    for (const c of b.cells) c.idx = pending.get(c);
+    b.roofVersion = version;
   }
 
   private ensureTarget(w: number, h: number, samples: number) {
@@ -307,6 +420,7 @@ export class SceneRenderer {
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1); gl.activeTexture(gl.TEXTURE0); }
 
+    this.updateRoofs(eye);
     // visible cells (frustum + distance), per 16x16-tile cell of every loaded square
     const vp = this.viewProj;
     const visibleOpaque: [Batch, MeshCell][] = [], visibleAlpha: [Batch, MeshCell][] = [];
@@ -317,6 +431,7 @@ export class SceneRenderer {
       const bx0 = ox, bz0 = oz - 64 * 128, bx1 = ox + 64 * 128, bz1 = oz;
       const nx = Math.max(bx0, Math.min(eye[0], bx1)), nz = Math.max(bz0, Math.min(eye[2], bz1));
       if (Math.hypot(nx - eye[0], nz - eye[2]) > reach) continue;
+      if (!aabbVisible(vp, bx0, m.minY, bz0, bx1, m.maxY + 1, bz1)) continue; // whole level mesh outside the frustum (cheap before its cells)
       let any = false;
       for (const c of b.cells) {
         const x0 = ox + c.x0, x1 = ox + c.x1, z0 = oz + c.z0, z1 = oz + c.z1;
@@ -338,7 +453,8 @@ export class SceneRenderer {
           bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128, 0, -(b.mesh.originY * 128));
           if (q.shadows) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.texture((b.mesh.sx << 8) | b.mesh.sy) ?? this.shadows.empty); gl.activeTexture(gl.TEXTURE0); }
         }
-        gl.drawArrays(gl.TRIANGLES, c.first, c.count); draws++; verts += c.count;
+        if (c.idx) { if (c.idx.count) gl.drawElements(gl.TRIANGLES, c.idx.count, gl.UNSIGNED_INT, c.idx.first * 4); draws++; verts += c.idx.count; }
+        else { gl.drawArrays(gl.TRIANGLES, c.first, c.count); draws++; verts += c.count; }
       }
       bound = undefined;
     };
@@ -358,7 +474,7 @@ export class SceneRenderer {
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
     const cpu = performance.now() - t0;
-    this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches };
+    this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches, hiddenRoofTiles: this.roofHidden?.size ?? 0 };
   }
 
   /** Blocks until the GPU finished the last frame and returns the elapsed wall time; for benchmarks only. */

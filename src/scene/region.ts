@@ -12,6 +12,7 @@ import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHs
 import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, generatedHeight, tileIndex, DEFAULT_ENV,
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
 import { decodeModel, type DecodedModel } from './model.ts';
+import { SceneReader } from './binary.ts';
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { FLAG_BLEND_SHIFT, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
@@ -78,9 +79,18 @@ const SHAPE_FACES = [
 export interface RegionOptions {
   keys?: ReadonlyMap<number, readonly number[]>;
   materials?: MaterialTable;
-  /** varp/varbit state for multi-state locs; defaults to 0 */
-  varbit?: (id: number) => number;
+  /** varbit state as last sent by the server (undefined = not sent: the value is derived from `varp`); defaults to 0 */
+  varbit?: (id: number) => number | undefined;
+  /** varp state for multi-state locs and for varbits the server never sent; defaults to 0 */
+  varp?: (id: number) => number;
 }
+
+/** A multi-state loc placed in a built mesh and the variable that selects its current state (live transform updates, see SceneData.varChanged). */
+export interface LocDep { x: number; y: number; plane: number; base: number; resolved: number; varbit: number; varp: number; }
+/** Server-driven loc state change (ObjectAdd / ObjectRemove): replaces / removes the static loc of the same layer class on that tile. */
+export interface LiveLoc { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
+/** Loc replacement classes: one wall, one decoration set, one diagonal, one object, one roof per shape, one floor decoration per tile (client loc layers). */
+export const locClass = (shape: number): number => shape <= 3 ? 0 : shape <= 8 ? 1 : shape === 9 ? 2 : shape <= 11 ? 3 : shape;
 
 export interface LocMesh {
   // face corner arrays in RS coordinates (x east, y down, z north)
@@ -114,6 +124,16 @@ export class SceneData {
   /** Drawn loc meshes per built map square (key `sx << 8 | sy`) for model-accurate picking (src/pick). */
   readonly pickLocs = new Map<number, import('../pick/types.ts').PickLocRaw[]>();
   readonly diagnostics: string[] = [];
+  /** dynamic (instanced) region: composed terrain / placements of the destination squares, consulted before the cache */
+  private dynTerrain = new Map<number, Terrain>();
+  private dynPlacements = new Map<number, Placement[]>();
+  /** plane whose heights ground queries use (the player's plane: upper floors stand on their own floor) */
+  viewPlane = 0;
+  /** multi-state locs of every built (square, level) mesh, by `level << 16 | sx << 8 | sy` */
+  readonly locDeps = new Map<number, LocDep[]>();
+  /** live loc changes per square (`sx << 8 | sy`), key `plane:x:y:class` */
+  private live = new Map<number, Map<string, LiveLoc>>();
+  private varbitDefs = new Map<number, Promise<{ varp: number; lsb: number; msb: number } | null>>();
   /** build the scenery-shadow coverage map per square (GL "scenery shadows"; the renderer enables it for the high preset) */
   shadows = true;
   /** sun direction used for the shadow projection (RS axes, the region lighting record's direction; default gba (-50,-60,-50) << 2) */
@@ -125,33 +145,73 @@ export class SceneData {
     this.mapTable ??= this.cache.table(5);
     return this.mapTable.then(t => t.names.get(nameHash(`${prefix}${sx}_${sy}`)));
   }
+  /** In an instanced region only the composed destination squares exist; everything else is void (the client loads nothing but the templates). */
+  dynamicMode = false;
   terrain(sx: number, sy: number): Promise<Terrain | undefined> {
+    const key = (sx << 8) | sy;
+    const dyn = this.dynTerrain.get(key); if (dyn) return Promise.resolve(dyn);
+    return this.dynamicMode ? Promise.resolve(undefined) : this.realTerrain(sx, sy);
+  }
+  /** Terrain straight from the cache (template source squares of an instanced region read this). */
+  realTerrain(sx: number, sy: number): Promise<Terrain | undefined> {
     const key = (sx << 8) | sy;
     let p = this.terrains.get(key);
     if (!p) {
       p = (async () => {
         if (sx < 0 || sy < 0 || sx > 255 || sy > 255) return undefined;
-        const g = await this.groupFor('m', sx, sy); if (g === undefined) return undefined;
-        const f = await this.cache.files(5, g); const bytes = f.get(0) ?? f.values().next().value;
-        return bytes ? time('decodeTerrain', () => decodeTerrain(bytes)) : undefined;
+        try {
+          const g = await this.groupFor('m', sx, sy); if (g === undefined) return undefined;
+          const f = await this.cache.files(5, g); const bytes = f.get(0) ?? f.values().next().value;
+          return bytes ? time('decodeTerrain', () => decodeTerrain(bytes)) : undefined;
+        } catch (e) { this.diagnostics.push(`terrain ${sx}_${sy}: ${(e as Error).message}`); return undefined; } // a square that fails to load is empty, never fatal
       })();
       this.terrains.set(key, p);
     }
     return p;
   }
+  /**
+   * Loc placements of a square. A square the server sent no key for, or whose key does not decrypt it (the scratch/keyless squares are served
+   * as empty or unreadable groups), is an empty square: the original client skips such a landscape and keeps loading the rest of the region.
+   */
   placements(sx: number, sy: number): Promise<Placement[]> {
     const key = (sx << 8) | sy;
+    const dyn = this.dynPlacements.get(key); if (dyn) return Promise.resolve(dyn);
+    return this.dynamicMode ? Promise.resolve([]) : this.realPlacements(sx, sy);
+  }
+  realPlacements(sx: number, sy: number): Promise<Placement[]> {
+    const key = (sx << 8) | sy;
+    // outside the server's region window there is no key, so nothing to decrypt: the original client never reads these landscapes
+    if (this.options.keys && !this.options.keys.has(key)) return Promise.resolve([]);
     let p = this.placementsCache.get(key);
     if (!p) {
       p = (async () => {
-        const g = await this.groupFor('l', sx, sy); if (g === undefined) return [];
-        const f = await this.cache.files(5, g, this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
-        return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
+        try {
+          const g = await this.groupFor('l', sx, sy); if (g === undefined) return [];
+          const f = await this.cache.files(5, g, this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
+          return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
+        } catch (e) { this.diagnostics.push(`locs ${sx}_${sy}: ${(e as Error).message}`); return []; }
       })();
       this.placementsCache.set(key, p);
     }
     return p;
   }
+  /** Drops everything cached for a square that left the loaded window (terrain, placements, picking data, live loc state). */
+  evictSquare(sx: number, sy: number) {
+    const key = (sx << 8) | sy;
+    this.terrains.delete(key); this.placementsCache.delete(key); this.terrainSync.delete(key);
+    this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.live.delete(key);
+    for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); }
+  }
+  /** Installs the composed terrain/placements of an instanced destination square (replaces anything cached for it). */
+  setDynamicSquare(sx: number, sy: number, terrain: Terrain, placements: Placement[]) {
+    const key = (sx << 8) | sy;
+    this.dynTerrain.set(key, terrain); this.dynPlacements.set(key, placements); this.terrainSync.set(key, terrain);
+  }
+  clearDynamic() { this.dynTerrain.clear(); this.dynPlacements.clear(); }
+  /** Every square the decode caches hold something for. */
+  cachedSquareKeys(): number[] { return [...new Set([...this.terrains.keys(), ...this.placementsCache.keys(), ...this.terrainSync.keys(), ...this.dynTerrain.keys()])]; }
+  /** Approximate retained size of the decode caches (diagnostics). */
+  cacheStats() { return { terrains: this.terrains.size + this.dynTerrain.size, placements: this.placementsCache.size + this.dynPlacements.size, locTypes: this.locTypes.size, models: this.models.size, locMeshes: this.locMeshes.size }; }
   floors() {
     this.underlays ??= (async () => { const m = new Map<number, Underlay>(); for (const [id, b] of await this.cache.files(2, 1)) m.set(id, decodeUnderlay(b)); return m; })();
     this.overlays ??= (async () => { const m = new Map<number, Overlay>(); for (const [id, b] of await this.cache.files(2, 4)) m.set(id, decodeOverlay(b)); return m; })();
@@ -168,13 +228,39 @@ export class SceneData {
     }
     return p;
   }
-  /** Resolves multi-state locs against the current var state (default 0). */
-  async resolveLoc(id: number): Promise<LocType | undefined> {
+  private varbitDef(id: number) {
+    let p = this.varbitDefs.get(id);
+    if (!p) {
+      p = (async () => {
+        try {
+          const b = (await this.cache.files(22, id >>> 10)).get(id & 1023); if (!b) return null;
+          const r = new SceneReader(b); let d: { varp: number; lsb: number; msb: number } | null = null;
+          for (;;) { const op = r.u8(); if (!op) return d; if (op !== 1) return d; d = { varp: r.u16(), lsb: r.u8(), msb: r.u8() }; }
+        } catch { return null; }
+      })();
+      this.varbitDefs.set(id, p);
+    }
+    return p;
+  }
+  /** Current value of a varbit: the server's last varbit packet, else extracted from its varp (the client keeps varbits inside varps). */
+  private async varbitValue(id: number): Promise<number> {
+    const sent = this.options.varbit?.(id); if (sent !== undefined) return sent;
+    const d = await this.varbitDef(id); if (!d) return 0;
+    const bits = d.msb - d.lsb + 1, v = this.options.varp?.(d.varp) ?? 0;
+    return (v >>> d.lsb) & (bits === 32 ? -1 : (1 << bits) - 1);
+  }
+  /**
+   * Resolves multi-state locs against the current var state (varbit if set, else varp; out of range -> last entry, as the client's
+   * transform lookup). `deps` receives the variable the chosen state depends on, so the mesh can be refreshed when it changes.
+   */
+  async resolveLoc(id: number, deps?: { varbit: number; varp: number }[]): Promise<LocType | undefined> {
     let t = await this.locType(id);
     for (let depth = 0; t?.transforms && depth < 8; depth++) {
-      const index = t.transformVarbit >= 0 ? this.options.varbit?.(t.transformVarbit) ?? 0 : 0;
-      const last = t.transforms.length - 1;
-      const target = index >= 0 && index < last && t.transforms[index] !== -1 ? t.transforms[index] : t.transforms[last];
+      let v = -1;
+      if (t.transformVarbit !== -1) v = await this.varbitValue(t.transformVarbit); else if (t.transformVarp !== -1) v = this.options.varp?.(t.transformVarp) ?? 0;
+      deps?.push({ varbit: t.transformVarbit, varp: t.transformVarp });
+      const list = t.transforms;
+      const target = v < 0 || v >= list.length - 1 || list[v] === -1 ? list[list.length - 1] : list[v];
       if (target < 0) return undefined;
       t = await this.locType(target);
     }
@@ -219,20 +305,94 @@ export class SceneData {
     return { underlay: this.field('underlays', plane, x, y), overlay: this.field('overlays', plane, x, y), shape: this.field('shapes', plane, x, y), rotation: this.field('rotations', plane, x, y), settings: this.field('settings', plane, x, y) };
   }
   environment(sx: number, sy: number): RegionEnvironment { return this.terrainSync.get((sx << 8) | sy)?.env ?? DEFAULT_ENV; }
-  /** Bilinear ground height in scene units at a fractional world position (1 tile = 128 units), plane 0 / bridge aware. */
+  /**
+   * Bilinear ground height in scene units at a fractional world position (1 tile = 128 units) for `viewPlane` (the player's floor; a tile whose
+   * plane-1 flag marks a bridge deck uses the plane above, client tda.a).
+   */
   groundHeight(worldX: number, worldZ: number): number {
-    const tx = Math.floor(worldX / TILE), ty = Math.floor(worldZ / TILE), fx = worldX - tx * TILE, fy = worldZ - ty * TILE;
-    const h = (x: number, y: number) => this.height(this.bridged(x, y) ? 1 : 0, x, y);
+    const tx = Math.floor(worldX / TILE), ty = Math.floor(worldZ / TILE), fx = worldX - tx * TILE, fy = worldZ - ty * TILE, vp = this.viewPlane;
+    const h = (x: number, y: number) => this.height(vp < 3 && this.bridged(x, y) ? vp + 1 : vp, x, y);
     return ((h(tx, ty) * (TILE - fx) + h(tx + 1, ty) * fx) * (TILE - fy) + (h(tx, ty + 1) * (TILE - fx) + h(tx + 1, ty + 1) * fx) * fy) / (TILE * TILE);
   }
   bridged(x: number, y: number): boolean { return (this.field('settings', 1, x, y) & 2) !== 0; }
+  /** Raw terrain flag byte of a tile (1 blocked, 2 bridge (plane 1), 4 roof-removal region, 8 render at level 0, 0x10 no shadow). */
+  tileFlags(plane: number, x: number, y: number): number { return this.field('settings', plane, x, y); }
+  /** True when the square has terrain loaded (windowed squares only). */
+  hasTerrain(x: number, y: number): boolean { return this.sq(x, y) !== undefined; }
+  /** Render level of a tile / loc of `plane` (client dda.b): flag 8 = ground level, a plane over a bridge deck sits one level lower. */
+  levelOf(plane: number, x: number, y: number): number {
+    if (plane > 0 && (this.tileFlags(plane, x, y) & 8)) return 0;
+    if (plane > 0 && (this.tileFlags(1, x, y) & 2)) return plane - 1;
+    return plane;
+  }
+
+  // ---- live loc state (ObjectAdd / ObjectRemove) ---------------------------------------------------------------
+  /** Signature of the live loc overrides of a square; changes whenever a rebuild would produce a different loc set. */
+  liveSignature(sx: number, sy: number): string {
+    const m = this.live.get((sx << 8) | sy); if (!m) return '';
+    return [...m.entries()].map(([k, v]) => `${k}=${v.removed ? 'x' : `${v.id}.${v.shape}.${v.rotation}`}`).sort().join('|');
+  }
+  /**
+   * Applies a server loc change. Returns the squares whose meshes may differ now (empty when it only restates the static loc).
+   * An add replaces the static/live loc of the same class on the tile; a remove hides it; an add equal to the static loc clears the override.
+   */
+  setLive(o: LiveLoc): number[] {
+    const sq = ((o.x >> 6) << 8) | (o.y >> 6), cls = locClass(o.shape), key = `${o.plane}:${o.x}:${o.y}:${cls}`;
+    const before = this.liveSignature(o.x >> 6, o.y >> 6);
+    let m = this.live.get(sq); if (!m) this.live.set(sq, m = new Map());
+    const stat = this.staticAt(sq, o.plane, o.x, o.y, cls);
+    if (!o.removed && stat && stat.id === o.id && stat.shape === o.shape && stat.rotation === o.rotation) m.delete(key);
+    else m.set(key, { ...o });
+    if (!m.size) this.live.delete(sq);
+    return before === this.liveSignature(o.x >> 6, o.y >> 6) ? [] : [sq];
+  }
+  /** Drops all live loc changes inside a zone (ZoneClear restores the static map). */
+  clearLiveZone(x0: number, y0: number, plane: number): number[] {
+    const hit = new Set<number>();
+    for (const [sq, m] of this.live) for (const [k, v] of [...m]) if (v.plane === plane && v.x >= x0 && v.x < x0 + 8 && v.y >= y0 && v.y < y0 + 8) { m.delete(k); hit.add(sq); }
+    for (const sq of hit) if (!this.live.get(sq)?.size) this.live.delete(sq);
+    return [...hit];
+  }
+  private staticPlacements = new Map<number, Placement[]>();
+  private staticAt(sq: number, plane: number, x: number, y: number, cls: number): Placement | undefined {
+    const list = this.staticPlacements.get(sq); if (!list) return undefined;
+    return list.find(p => p.plane === plane && p.x === x && p.y === y && locClass(p.shape) === cls);
+  }
+  /** Static placements with the live overrides applied (what a build of the square draws). */
+  async effectivePlacements(sx: number, sy: number): Promise<Placement[]> {
+    const key = (sx << 8) | sy, base = await this.placements(sx, sy);
+    this.staticPlacements.set(key, base);
+    const m = this.live.get(key); if (!m) return base;
+    const out = base.filter(p => !m.has(`${p.plane}:${p.x}:${p.y}:${locClass(p.shape)}`));
+    for (const v of m.values()) if (!v.removed && v.id >= 0) out.push({ id: v.id, x: v.x, y: v.y, plane: v.plane, shape: v.shape, rotation: v.rotation });
+    return out;
+  }
+  /**
+   * Multi-state locs affected by a variable change, as the squares (key `sx << 8 | sy`) that must be rebuilt. `varp` changes also reach
+   * varbit-driven locs when the varbit lives in that varp and the server did not send the varbit itself.
+   */
+  async varChanged(kind: 'varp' | 'varbit', id: number): Promise<number[]> {
+    const out = new Set<number>();
+    for (const [mk, list] of this.locDeps) for (const d of list) {
+      let hit = kind === 'varbit' ? d.varbit === id : d.varp === id && d.varbit === -1;
+      if (!hit && kind === 'varp' && d.varbit !== -1) { const def = await this.varbitDef(d.varbit); hit = def?.varp === id; }
+      if (!hit) continue;
+      const now = (await this.resolveLoc(d.base))?.id ?? -1;
+      if (now !== d.resolved) out.add(mk & 0xffff);
+    }
+    return [...out];
+  }
 
   // ---- square build --------------------------------------------------------------------------------------------
+  /**
+   * Meshes one render level of a map square (level = plane 0..3 after bridge / "ground level" flag adjustments, see levelOf): the tiles and
+   * locs that belong to that level, each triangle tagged with its tile for roof removal. Level 0 also carries the scenery-shadow coverage.
+   */
   async buildSquare(sx: number, sy: number, plane = 0): Promise<SquareMesh> {
     const ox = sx * 64, oy = sy * 64;
     const [underlays, overlays] = await this.floors();
-    const placements = (await this.placements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
-    await this.warmModels(sx, sy, plane);
+    const placements = (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
+    await this.warmModels(sx, sy, plane, placements);
     // neighbouring squares' loc placements also spill into this square only for large objects; ignored (objects are
     // drawn by the square that owns their origin tile).
     const opaque = new VertexWriter(), alpha = new VertexWriter();
@@ -247,12 +407,14 @@ export class SceneData {
     const getOcc = (x: number, y: number) => (x >= ox - 1 && x <= ox + 64 && y >= oy - 1 && y <= oy + 64 ? occlusion[occIndex(x, y)] : 0);
 
     interface Prepared { p: Placement; type: LocType; level: number; heightPlane: number; }
-    const prepared: Prepared[] = [];
+    const prepared: Prepared[] = [], deps: LocDep[] = [];
     await limited(placements, 8, async p => {
-      const type = await this.resolveLoc(p.id); if (!type) return;
-      const [level, heightPlane] = p.plane === plane ? [plane, plane] : [p.plane - 1, p.plane]; // bridged loc drawn one level down
-      prepared.push({ p, type, level, heightPlane });
+      const chain: { varbit: number; varp: number }[] = [];
+      const type = await this.resolveLoc(p.id, chain); if (!type) return;
+      for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: type.id, varbit: c.varbit, varp: c.varp });
+      prepared.push({ p, type, level: plane, heightPlane: p.plane }); // drawn at this mesh's level, on its own plane's heights
     });
+    this.locDeps.set((plane << 16) | (sx << 8) | sy, deps);
     prepared.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x || a.p.shape - b.p.shape || a.p.id - b.p.id); // deterministic
     const wallsAt = new Map<number, LocType>();
     for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.type);
@@ -343,14 +505,16 @@ export class SceneData {
       return ((nx * -50 + ny * -10 + nz * -50) / lightIntensity + 96) | 0;
     };
 
-    const planesToDraw: { tilePlane: number; level: number }[] = [{ tilePlane: plane, level: plane }];
-    for (const { tilePlane } of planesToDraw) {
-      const blendedBase = blendFor(tilePlane), blendedBridge = tilePlane + 1 <= 3 ? blendFor(tilePlane + 1) : undefined;
-      for (let x = ox; x < ox + 64; x++) for (let y = oy; y < oy + 64; y++) {
-        if (y === oy) await slice();
-        const bridged = this.bridged(x, y);
-        time('mesh.tile', () => this.emitTile(x, y, tilePlane, blendedBase, NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials));
-        if (bridged && blendedBridge) this.emitTile(x, y, tilePlane + 1, blendedBridge, NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials);
+    // tiles of this level: its own plane, the bridge deck / ground-level (flag 8) tiles of the planes above for level 0
+    const blends = new Map<number, Int32Array>();
+    const blendOf = (p: number) => { let b = blends.get(p); if (!b) blends.set(p, b = blendFor(p)); return b; };
+    for (let x = ox; x < ox + 64; x++) for (let y = oy; y < oy + 64; y++) {
+      if (y === oy) await slice();
+      opaque.tag = alpha.tag = (x & 63) | ((y & 63) << 6);
+      for (let tp = plane; tp <= 3; tp++) {
+        if (this.levelOf(tp, x, y) !== plane) continue;
+        if (tp > 0 && !this.field('underlays', tp, x, y) && !this.field('overlays', tp, x, y)) continue;
+        time('mesh.tile', () => this.emitTile(x, y, tp, blendOf(tp), NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials));
       }
     }
 
@@ -358,10 +522,11 @@ export class SceneData {
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
+      opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
 
-    this.pickLocs.set((sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
+    this.pickLocs.set((plane << 16) | (sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
 
     // --- scenery shadows (GL toolkit only; plane 0 ground, ks.a: flag 0x10 for plane 0): silhouettes of shadow-casting locs
     let shadow: Uint8Array | undefined;
@@ -376,13 +541,11 @@ export class SceneData {
     }
     const o = opaque.finish(), a = alpha.finish();
     const data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);
-    return { sx, sy, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow };
+    const tags = new Uint16Array(opaque.count + alpha.count); tags.set(opaque.tags(), 0); tags.set(alpha.tags(), opaque.count);
+    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags };
   }
 
-  private visibleOnPlane(p: Placement, plane: number): boolean {
-    if (p.plane === plane) return true;
-    return p.plane === plane + 1 && this.bridged(p.x, p.y); // loc on a bridge deck belongs to the lower level
-  }
+  private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }
 
   private emitTile(x: number, y: number, tp: number, blended: Int32Array, NB: number, bx0: number, by0: number, underlays: Map<number, Underlay>, overlays: Map<number, Overlay>,
     opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void, pal: Int32Array, palUnlit: Int32Array, getOcc: (x: number, y: number) => number, tileLight: (hp: number, x: number, y: number) => number, materials?: MaterialTable) {
@@ -525,8 +688,8 @@ export class SceneData {
     return mesh;
   }
   /** Models must be resolved before building a square; this warms the decode cache for the given placements. */
-  async warmModels(sx: number, sy: number, plane = 0) {
-    const ps = (await this.placements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
+  async warmModels(sx: number, sy: number, plane = 0, placements?: Placement[]) {
+    const ps = placements ?? (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
     const ids = new Set<number>(); const types = new Map<number, LocType>();
     await limited([...new Set(ps.map(p => p.id))], 8, async id => { const t = await this.resolveLoc(id); if (t) types.set(id, t); });
     for (const t of types.values()) for (const list of t.models) for (const m of list) ids.add(m);

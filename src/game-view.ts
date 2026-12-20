@@ -5,6 +5,7 @@ import { Reader } from './game/shared/binary.ts';
 import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
+import { RegionStreamer } from './scene/stream.ts';
 import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
@@ -49,6 +50,8 @@ export class GameView {
   /** Minimap destination flag (world tile), cleared on arrival (client ch.java). */
   private flag?: { x: number; y: number; plane: number };
   scene?: SceneRenderer;
+  /** window streaming, plane changes, live loc state (src/scene/stream.ts) */
+  stream?: RegionStreamer;
   private viewport: { x: number; y: number; width: number; height: number } | null = null;
   private loadedRegion = -1;
   private arrows = new Set<string>();
@@ -209,15 +212,34 @@ export class GameView {
       },
     });
     scene.start();
-    await this.ensureRegion();
+    const stream = this.stream = new RegionStreamer(scene, world);
+    (window as any).__stream = stream;
+    stream.onSquare = (sx, sy, what) => {
+      if (what === 'loaded') { void this.buildMinimapSquare(sx, sy); void this.picker?.prepareSquare(sx, sy).catch(() => {}); }
+      else this.minimapTiles.delete((sx << 8) | sy);
+    };
+    world.onObject = o => stream.objectChanged(o);
+    world.onZoneClear = (x, y, plane) => stream.zoneCleared(x, y, plane);
+    world.onVar = (kind, id) => { void stream.varChanged(kind, id); };
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
+    await this.ensureRegion();
   }
   private off2?: () => void;
+  private minimapPlane = 0;
+  /** Minimap tile of one streamed square (drawn for the player's plane; rebuilt when the plane changes). */
+  private async buildMinimapSquare(sx: number, sy: number) {
+    const scene = this.scene, key = (sx << 8) | sy; if (!scene || this.minimapTiles.has(key) || this.minimapBusy.has(key)) return;
+    this.minimapBusy.add(key);
+    try { const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4); if (scene.hasSquare(sx, sy)) this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); }
+    catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
+    this.minimapBusy.delete(key);
+  }
+  /** Keeps the renderer's loaded squares in step with the server's region window (see RegionStreamer); also follows plane changes. */
   private async ensureRegion() {
-    const w = this.session.world, key = ((w.x >> 6) << 8) | (w.y >> 6);
-    if (!this.scene || key === this.loadedRegion) return;
-    this.loadedRegion = key;
-    try { await this.scene.loadRegion(w.x >> 6, w.y >> 6, { plane: w.plane }); void this.buildMinimap(w.x >> 6, w.y >> 6); for (let sx = (w.x >> 6) - 1; sx <= (w.x >> 6) + 1; sx++) for (let sy = (w.y >> 6) - 1; sy <= (w.y >> 6) + 1; sy++) void this.picker?.prepareSquare(sx, sy).catch(() => {}); } catch (e) { console.error('loadRegion failed', e); this.loadedRegion = -1; }
+    const w = this.session.world;
+    if (!this.scene || !this.stream) return;
+    if (w.plane !== this.minimapPlane) { this.minimapPlane = w.plane; this.minimapTiles.clear(); this.scene.setPlane(w.plane); for (const sq of this.scene.loadedSquares()) void this.buildMinimapSquare(sq >> 8, sq & 255); }
+    this.stream.sync();
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {
