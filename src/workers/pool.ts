@@ -9,8 +9,9 @@ import type { GroupSource, PublicKey } from '../cache/repository.ts';
 import type { LocMesh } from '../scene/region.ts';
 import type { BuildState, FromWorker, ToWorker, WireBuild } from './scene-wire.ts';
 import { time } from '../scene/prof.ts';
+import { setBzip2Offload } from '../cache/container.ts';
 
-interface Slot { w: Worker; busy: number; broken: boolean }
+interface Slot { w: Worker; busy: number; tex: number; broken: boolean }
 export interface PoolBuild { result: WireBuild; slot: number }
 
 export class ScenePool {
@@ -20,14 +21,19 @@ export class ScenePool {
   private meshSinks = new Map<number, (key: string, mesh: LocMesh) => void>();
   private nextClient = 0;
   readonly stats = { builds: 0, failed: 0, workerMs: 0, raw: 0 };
+  /** per worker: its cumulative sync time per prof.ts bucket (diagnostics) */
+  readonly prof: Record<string, number>[] = [];
 
-  constructor(private readonly remote: { source: GroupSource; key: PublicKey }, size: number, factory: () => Worker) {
+  /** `socket`: JS5 relay URL the workers open their own connections to (absent: every container goes through `remote`) */
+  constructor(private readonly remote: { source: GroupSource; key: PublicKey }, size: number, factory: () => Worker, socket?: string) {
     const nocache = typeof location !== 'undefined' && /[?&]nocache(=|&|$)/.test(location.search);
     for (let i = 0; i < size; i++) {
-      const w = factory(), slot: Slot = { w, busy: 0, broken: false }, index = i;
+      const w = factory(), slot: Slot = { w, busy: 0, tex: 0, broken: false }, index = i;
       w.onmessage = (e: MessageEvent<FromWorker>) => time('pool.receive', () => this.receive(index, e.data)); // e.data: the structured-clone read happens here
-      w.onerror = e => { slot.broken = true; console.warn('scene worker failed', e.message); for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error('scene worker failed')); } };
-      w.postMessage({ t: 'init', key: remote.key, nocache } satisfies ToWorker);
+      w.onerror = e => { slot.broken = true; console.warn('scene worker failed', e.message); for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error('scene worker failed')); }
+        for (const x of this.unzipWaits.values()) x.reject(new Error('scene worker failed')); this.unzipWaits.clear(); // callers decompress themselves
+        for (const r of this.texWaits.values()) r(null); this.texWaits.clear(); };
+      w.postMessage({ t: 'init', key: remote.key, nocache, socket } satisfies ToWorker);
       this.slots.push(slot);
     }
   }
@@ -38,16 +44,44 @@ export class ScenePool {
   evict(client: number, sx: number, sy: number) { this.broadcast({ t: 'evict', client, sx, sy }); }
   private broadcast(m: ToWorker) { for (const s of this.slots) if (!s.broken) s.w.postMessage(m); }
 
+  /**
+   * Queues a build; one build is in flight per worker (the worker runs them serially anyway, and a queued build must stay re-orderable).
+   * The newest renderer goes first (the game scene before a title scene still loading behind the login box), FIFO within a renderer.
+   */
   build(client: number, sx: number, sy: number, level: number, state: BuildState): Promise<PoolBuild> {
+    return new Promise<PoolBuild>((resolve, reject) => { this.pending.push({ client, sx, sy, level, state, resolve, reject }); this.dispatch(); });
+  }
+  private pending: { client: number; sx: number; sy: number; level: number; state: BuildState; resolve: (r: PoolBuild) => void; reject: (e: Error) => void }[] = [];
+  private dispatch() {
+    for (;;) {
+      if (!this.pending.length) return;
+      let best = -1;
+      for (let i = 0; i < this.slots.length; i++) { const s = this.slots[i]; if (!s.broken && !s.busy && (best < 0 || s.tex < this.slots[best].tex)) best = i; }
+      if (best < 0) { if (!this.size) for (const j of this.pending.splice(0)) j.reject(new Error('no scene worker')); return; }
+      let pick = 0; for (let i = 1; i < this.pending.length; i++) if (this.pending[i].client > this.pending[pick].client) pick = i;
+      const job = this.pending.splice(pick, 1)[0], id = ++this.nextId, slot = this.slots[best], slotIndex = best;
+      slot.busy++;
+      this.waits.set(id, { resolve: r => { slot.busy--; job.resolve(r); this.dispatch(); }, reject: e => { slot.busy--; job.reject(e); this.dispatch(); }, slot: slotIndex });
+      slot.w.postMessage({ t: 'build', id, client: job.client, sx: job.sx, sy: job.sy, level: job.level, state: job.state } satisfies ToWorker);
+    }
+  }
+  private texWaits = new Map<number, (a: Int32Array | null) => void>();
+  /** Procedural material pixels from the least busy worker (TextureAtlas.offload). */
+  texture(tex: number, size: number, flipV: boolean | undefined, brightness: number): Promise<Int32Array | null> {
     let best = -1;
-    for (let i = 0; i < this.slots.length; i++) { const s = this.slots[i]; if (!s.broken && (best < 0 || s.busy < this.slots[best].busy)) best = i; }
-    if (best < 0) return Promise.reject(new Error('no scene worker'));
+    for (let i = 0; i < this.slots.length; i++) { const s = this.slots[i]; if (!s.broken && (best < 0 || s.busy + s.tex < this.slots[best].busy + this.slots[best].tex)) best = i; }
+    if (best < 0) return Promise.resolve(null);
     const id = ++this.nextId, slot = this.slots[best];
-    slot.busy++;
-    return new Promise<PoolBuild>((resolve, reject) => {
-      this.waits.set(id, { resolve, reject, slot: best });
-      slot.w.postMessage({ t: 'build', id, client, sx, sy, level, state } satisfies ToWorker);
-    }).finally(() => { slot.busy--; });
+    slot.tex++;
+    return new Promise<Int32Array | null>(resolve => { this.texWaits.set(id, resolve); slot.w.postMessage({ t: 'tex', id, tex, size, flipV, brightness, } satisfies ToWorker); }).finally(() => { slot.tex--; });
+  }
+  private unzipWaits = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void }>();
+  private unzipNext = 0;
+  /** bzip2 decompression for the main thread's cache (container.ts offload), round-robin over the workers. */
+  bunzip2(payload: Uint8Array, length: number): Promise<Uint8Array> {
+    const live = this.slots.filter(s => !s.broken); if (!live.length) return Promise.reject(new Error('no scene worker'));
+    const slot = live[this.unzipNext++ % live.length], id = ++this.nextId, copy = payload.slice();
+    return new Promise<Uint8Array>((resolve, reject) => { this.unzipWaits.set(id, { resolve, reject }); slot.w.postMessage({ t: 'bunzip', id, payload: copy, length } satisfies ToWorker, [copy.buffer]); });
   }
   /** Hands a vertex buffer back to the worker that filled it (its pooled stores, scene/mesh.ts). */
   recycle(slot: number, buf: ArrayBufferLike) { const s = this.slots[slot]; if (s && !s.broken && buf instanceof ArrayBuffer && buf.byteLength) s.w.postMessage({ t: 'recycle', buf } satisfies ToWorker, [buf]); }
@@ -60,9 +94,13 @@ export class ScenePool {
         e => w.postMessage({ t: 'raw', id: m.id, err: String((e as Error)?.message ?? e) } satisfies ToWorker));
     } else if (m.t === 'meshes') {
       const sink = this.meshSinks.get(m.client); if (sink) for (const [k, mesh] of m.list) sink(k, mesh);
+    } else if (m.t === 'bunzip') {
+      const r = this.unzipWaits.get(m.id); this.unzipWaits.delete(m.id); if (r) { if (m.out) r.resolve(m.out); else r.reject(new Error(m.err ?? 'bunzip2 failed')); }
+    } else if (m.t === 'tex') {
+      const r = this.texWaits.get(m.id); this.texWaits.delete(m.id); r?.(m.argb);
     } else if (m.t === 'built') {
       const w = this.waits.get(m.id); if (!w) return; this.waits.delete(m.id);
-      if (m.result) { this.stats.builds++; this.stats.workerMs += m.result.ms; w.resolve({ result: m.result, slot }); } else { this.stats.failed++; w.reject(new Error(m.err ?? 'build failed')); }
+      if (m.result) { this.stats.builds++; this.stats.workerMs += m.result.ms; if (m.result.prof) this.prof[slot] = m.result.prof; w.resolve({ result: m.result, slot }); } else { this.stats.failed++; w.reject(new Error(m.err ?? 'build failed')); }
     }
   }
 }
@@ -76,7 +114,9 @@ export function scenePool(remote: { source: GroupSource; key: PublicKey } | unde
     if (!remote || typeof Worker === 'undefined') return undefined;
     if (typeof location !== 'undefined' && /[?&]noworkers(=|&|$)/.test(location.search)) return undefined;
     const n = Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
-    shared = new ScenePool(remote, n, () => new Worker(new URL('./scene-worker.ts', import.meta.url), { type: 'module' }));
+    const socket = typeof location !== 'undefined' && !/[?&]noworkersocket(=|&|$)/.test(location.search) ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket` : undefined; // main.ts' relay
+    const pool = shared = new ScenePool(remote, n, () => new Worker(new URL('./scene-worker.ts', import.meta.url), { type: 'module' }), socket);
+    setBzip2Offload((payload, length) => pool.size ? pool.bunzip2(payload, length) : Promise.reject(new Error('no scene worker')));
   } catch (e) { console.warn('scene workers unavailable, meshing on the main thread', e); shared = null; }
   return shared ?? undefined;
 }

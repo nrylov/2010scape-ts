@@ -14,6 +14,7 @@ import { MaterialTable } from '../src/scene/materials.ts';
 import { bucketIntoCells } from '../src/scene/mesh.ts';
 import { ScenePool } from '../src/workers/pool.ts';
 import { installBuild, type BuildState } from '../src/workers/scene-wire.ts';
+import { TextureSource } from '../src/render/texture-source.ts';
 
 const RSA = new URL('../local/data/rsa.json', import.meta.url).pathname, KEYS = `${process.env.HOME}/Repositories/2010scape/local/assets/623keys.json`;
 
@@ -46,7 +47,7 @@ const sameBytes = (a: ArrayBufferView | undefined, b: ArrayBufferView | undefine
 };
 const meshBytes = (m: LocMesh) => [m.x, m.y, m.z, m.nx, m.ny, m.nz, m.unlit, m.baked, m.alpha, m.material, m.u, m.v, m.corner];
 
-test.skipIf(!reachable)('worker build output is byte-identical to the main-thread build', async () => {
+test.skipIf(!reachable)('worker build output and textures are byte-identical to the main-thread path', async () => {
   const { cache, close } = await openCache();
   const keys = new Map<number, number[]>((JSON.parse(await Bun.file(KEYS).text()) as { mapsquare: number; key: number[] }[]).map(e => [e.mapsquare, e.key]));
   const materials = MaterialTable.decode((await cache.files(26, 0)).get(0)!);
@@ -57,7 +58,7 @@ test.skipIf(!reachable)('worker build output is byte-identical to the main-threa
   const client = pool.client((k, m) => viaWorker.adoptLocMesh(k, m));
   // (square, level); Lumbridge 50_50 has the river (underwater scene) and an upper floor, Varrock 50_53 has every level, Draynor 48_50 water
   const cases: [number, number, number][] = [[50, 50, 0], [50, 50, 1], [50, 53, 0], [50, 53, 2], [48, 50, 0]];
-  let compared = 0;
+  let compared = 0, textures = 0;
   for (const [sx, sy, level] of cases) {
     const main = new SceneData(cache, opts());
     // a live override on the square (ObjectRemove of its first loc) on both paths
@@ -95,7 +96,16 @@ test.skipIf(!reachable)('worker build output is byte-identical to the main-threa
       if (pb[i].contour) { const c = pa[i].contour!, d = pb[i].contour!; expect(c.heights.floor(c.px + 37, c.pz - 21)).toBe(d.heights.floor(d.px + 37, d.pz - 21)); }
     }
     compared += m.totalVertices;
+    // material textures the level references: worker-generated pixels equal the main-thread generator's (TextureAtlas path)
+    const local = new TextureSource(cache, materials);
+    for (const id of (r.wanted ?? []).slice(0, 10)) {
+      const md = materials.get(id), size = md?.small ? 64 : 128;
+      const [a, b] = await Promise.all([pool.texture(id, size, md ? md.flipV : undefined, 0.7), local.generateArgb(id, size, md ? md.flipV : undefined, 0.7)]);
+      expect(sameBytes(a ?? undefined, b ?? undefined)).toBe(true);
+      textures++;
+    }
   }
+  expect(textures).toBeGreaterThan(10);
   expect(compared).toBeGreaterThan(100000);
   close();
 }, 240000);

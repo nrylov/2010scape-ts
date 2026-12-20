@@ -21,6 +21,10 @@ export function openGroupStore(): GroupStore | undefined {
   if (loc && /[?&]nocache(=|&|$)/.test(loc.search)) return undefined; // cold-cache measurements
   let db: Promise<IDBDatabase | undefined> | undefined;
   const open = () => db ??= new Promise<IDBDatabase | undefined>(resolve => {
+    // an open that never settles (seen in WebKit workers on a fresh profile while another context upgrades the database) must not stall
+    // every cache read: after 3 s the store is treated as unavailable
+    const timer = setTimeout(() => { stats.errors++; resolve(undefined); }, 3000);
+    const done = resolve; resolve = (v => { clearTimeout(timer); done(v); }) as typeof resolve;
     try {
       const req = idb.open(DB, VERSION);
       req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };

@@ -46,20 +46,27 @@ export interface WireBuild {
   pickKeys: string[];
   pickContours: [number, WireContour][];
   diagnostics: string[];
-  ms: number;
+  /** worker wall time of the build, and the part spent fetching / decoding its inputs before meshing */
+  ms: number; ioMs?: number;
+  /** the worker's cumulative prof.ts buckets (ms) at the end of this build */
+  prof?: Record<string, number>;
 }
 
 export type ToWorker =
-  | { t: 'init'; key: PublicKey; nocache: boolean }
+  | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string }
   | { t: 'raw'; id: number; raw?: Uint8Array; err?: string }
   | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
   | { t: 'evict'; client: number; sx: number; sy: number }
   | { t: 'dispose'; client: number }
-  | { t: 'recycle'; buf: ArrayBuffer };
+  | { t: 'recycle'; buf: ArrayBuffer }
+  | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }
+  | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
 export type FromWorker =
   | { t: 'raw'; id: number; archive: number; group: number }
   | { t: 'meshes'; client: number; list: [string, LocMesh][] }
-  | { t: 'built'; id: number; result?: WireBuild; err?: string };
+  | { t: 'built'; id: number; result?: WireBuild; err?: string }
+  | { t: 'tex'; id: number; argb: Int32Array | null }
+  | { t: 'bunzip'; id: number; out?: Uint8Array; err?: string };
 
 export function wireContour(c: ContourSpec | null, hp: number, bed: boolean): WireContour | null {
   return c ? { type: c.type, param: c.param, px: c.px, py: c.py, pz: c.pz, hp, bed } : null;

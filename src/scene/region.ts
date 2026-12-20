@@ -180,7 +180,7 @@ export class SceneData {
   bedScene(): SceneData {
     if (!this.bed) {
       const b = new SceneData(this.cache, { ...this.options, keys: undefined });
-      b.bedOf = this; b.shadows = false;
+      b.bedOf = this; b.shadows = false; b.fanOut = this.fanOut;
       b.underlays = this.underlays; b.overlays = this.overlays; b.locTypes = this.locTypes; b.models = this.models; b.locMeshes = this.locMeshes; b.varbitDefs = this.varbitDefs; b.mapTable = this.mapTable;
       this.bed = b;
     }
@@ -929,13 +929,15 @@ export class SceneData {
     const ps = placements ?? (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
     const ids = new Set<number>(); const types = new Map<number, LocType>();
     // wide fan-out: every group is one JS5 round trip or one IndexedDB read (both latency-bound, ~10 ms); 64 in flight keeps them overlapped
-    await limited([...new Set(ps.map(p => p.id))], 64, async id => { const t = await this.resolveLoc(id); if (t) types.set(id, t); });
+    await limited([...new Set(ps.map(p => p.id))], this.fanOut, async id => { const t = await this.resolveLoc(id); if (t) types.set(id, t); });
     for (const t of types.values()) for (const list of t.models) for (const m of list) ids.add(m);
-    await limited([...ids], 64, id => this.model(id));
+    await limited([...ids], this.fanOut, id => this.model(id));
     this.modelSync = this.modelSync ?? new Map();
     for (const id of ids) this.modelSync.set(id, await this.model(id));
   }
   private modelSync?: Map<number, DecodedModel | undefined>;
+  /** concurrent definition / model fetches of warmModels (the scene workers raise it: decoding there costs no frames, latency dominates) */
+  fanOut = 64;
 
   private buildLocMesh(lt: LocType, type: number, rotation: number): LocMesh | null {
     let ids: number[] | undefined;

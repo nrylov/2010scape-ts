@@ -126,6 +126,7 @@ export class SceneRenderer {
       this.data.onEvict = (sx, sy) => pool.evict(client, sx, sy);
     }
     this.textures = new TextureAtlas(gl, cache, options.materials);
+    if (this.pool) { const pool = this.pool; this.textures.offload = (id, size, flipV, brightness) => pool.texture(id, size, flipV, brightness); }
     this.waterGpu = new WaterResources(gl, this.textures);
     this.particles = new ParticleSystem(gl, cache, this.textures);
     this.shadows = new ShadowMaps(gl);
@@ -193,6 +194,8 @@ export class SceneRenderer {
   /** Scene workers (src/workers) or undefined (main-thread meshing); `noWorkers` forces the main-thread path (parity checks). */
   readonly pool?: ScenePool;
   private poolClient = 0;
+  /** worker build timings (ms, summed): build = request to result (queueing + worker), worker = inside the worker, tex = atlas prepare, upload = GPU upload */
+  readonly workerStats = { builds: 0, buildMs: 0, workerMs: 0, ioMs: 0, texMs: 0, uploadMs: 0 };
   noWorkers = false;
   /** Concurrent level builds the streamer may run: one per worker. */
   get buildConcurrency(): number { return this.pool?.size && !this.noWorkers ? this.pool.size : 1; }
@@ -206,13 +209,17 @@ export class SceneRenderer {
     if (level === 0) await d.ensureWaterTable();
     const state: BuildState = { key: d.options.keys?.get(sq), live: d.liveEntries(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
       animForce: [...d.animForce], shadows: d.shadows, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
+    const t0 = performance.now();
     const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);
+    const t1 = performance.now(), ws = this.workerStats; ws.builds++; ws.buildMs += t1 - t0; ws.workerMs += r.ms; ws.ioMs += r.ioMs ?? 0;
     if (r.anim?.some(a => a.contour?.bed)) { const bed = d.bedScene(); await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy); }
     time('pool.install', () => installBuild(d, r));
     if (!r.mesh) { this.dropBatch(key); return false; }
     const mesh: SquareMesh = { ...r.mesh };
     await this.textures.prepareIds(r.wanted ?? [], key);
+    const t2 = performance.now(); ws.texMs += t2 - t1;
     await this.uploadCells(mesh, r.mesh.data, r.cells!, r.triTags, buf => this.pool!.recycle(slot, buf));
+    ws.uploadMs += performance.now() - t2;
     return true;
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }

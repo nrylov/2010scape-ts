@@ -11,8 +11,14 @@ import { SceneData, type LocMesh } from '../scene/region.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { bucketIntoCells, recycleVertexBuffer } from '../scene/mesh.ts';
 import { setSliceBudget } from '../scene/sched.ts';
+import { TextureSource } from '../render/texture-source.ts';
+import { bunzip2 } from '../cache/bzip2.ts';
+import { CacheConnection } from '../net/js5.ts';
 import { wireContour, type BuildState, type FromWorker, type ToWorker, type WireAnim, type WireBuild, type WireContour } from './scene-wire.ts';
 
+/** sync time per prof.ts bucket inside this worker (decode, decompression, meshing), reported with each build */
+const prof: Record<string, number> = {};
+(globalThis as { __perf?: unknown }).__perf = { add(name: string, ms: number) { prof[name] = (prof[name] ?? 0) + ms; } };
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 // nothing else runs in this thread: long slices (yields still let raw-container responses in)
 setSliceBudget(40);
@@ -33,6 +39,7 @@ function client(id: number): Client {
     const keys = new Map<number, readonly number[]>();
     const vars = { varps: new Map(), varbits: new Map() } as Client['vars'];
     const data = new SceneData(cache, { keys, varp: v => c!.vars.varps.get(v) ?? 0, varbit: v => c!.vars.varbits.get(v) });
+    data.fanOut = 1024;
     c = { data, keys, sent: new Set(), vars };
     clients.set(id, c);
   }
@@ -52,6 +59,8 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   d.setLiveEntries(m.sx, m.sy, s.live);
   d.setDynamicInputs(s.dyn, m.sx, m.sy);
   await d.prefetch(m.sx, m.sy, m.sx, m.sy); await d.syncTerrain(m.sx, m.sy, m.sx, m.sy);
+  await d.warmModels(m.sx, m.sy, m.level); // the I/O part (definitions, models), timed apart from the meshing
+  const tIo = performance.now();
   const bed = d.bedScene(), bedBefore = bed.animLocs.get(sq);
   const mesh = await d.buildSquare(m.sx, m.sy, m.level);
   const k = (m.level << 16) | sq;
@@ -91,15 +100,31 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
     out.mesh = { ...rest, data }; out.cells = cells; out.triTags = triTags; out.wanted = wanted;
     transfer.push(data.buffer); if (triTags) transfer.push(triTags.buffer); if (mesh.shadow) transfer.push(mesh.shadow.buffer);
   } else recycleVertexBuffer(mesh.data.buffer);
-  out.ms = performance.now() - t0;
+  out.ms = performance.now() - t0; out.ioMs = tIo - t0; out.prof = { ...prof };
   post({ t: 'built', id: m.id, result: out }, transfer);
+}
+
+/** material textures: the atlas' definitions + generator (render/texture-source.ts), not queued behind builds */
+let textures: Promise<TextureSource> | undefined;
+async function texture(m: Extract<ToWorker, { t: 'tex' }>) {
+  let argb: Int32Array | null = null;
+  try {
+    const src = await (textures ??= cache.files(26, 0).then(f => MaterialTable.decode(f.get(0)!), () => undefined).then(mt => new TextureSource(cache, mt)));
+    argb = await src.generateArgb(m.tex, m.size, m.flipV, m.brightness);
+  } catch { argb = null; }
+  post({ t: 'tex', id: m.id, argb }, argb ? [argb.buffer] : []);
 }
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
     case 'init': {
-      const source = { request: (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); }) };
+      const viaMain = (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); });
+      // A JS5 connection of this worker's own (same relay): no main-thread hop per container. Any failure of it (refused, closed, timed
+      // out) falls back to the main thread's connection for that request and every later one.
+      let own: CacheConnection | undefined;
+      if (m.socket) try { own = new CacheConnection(m.socket); own.ready.catch(() => { own = undefined; }); } catch { own = undefined; }
+      const source = { request: (archive: number, group: number) => (archive === 255 && group === 255) || !own ? viaMain(archive, group) : own.request(archive, group).catch(() => { own = undefined; return viaMain(archive, group); }) };
       repo = new CacheRepository(source, m.key, m.nocache ? null : openGroupStore());
       ready = repo.initialise(); ready.catch(() => {});
       break;
@@ -109,5 +134,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case 'evict': queue = queue.then(() => { const c = clients.get(m.client); if (!c) return; c.data.evictSquare(m.sx, m.sy); c.data.bedScene().evictSquare(m.sx, m.sy); c.keys.delete((m.sx << 8) | m.sy); }); break;
     case 'dispose': queue = queue.then(() => { clients.delete(m.client); }); break;
     case 'recycle': recycleVertexBuffer(m.buf); break;
+    case 'tex': void texture(m); break;
+    case 'bunzip': { try { const out = bunzip2(m.payload, m.length); post({ t: 'bunzip', id: m.id, out }, [out.buffer]); } catch (err) { post({ t: 'bunzip', id: m.id, err: String(err) }); } break; }
   }
 };

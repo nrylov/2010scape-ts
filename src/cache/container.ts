@@ -3,6 +3,11 @@ import { bunzip2 } from './bzip2.ts';
 import { time } from '../scene/prof.ts';
 
 const MAX_OUTPUT = 32 * 1024 * 1024;
+/** bzip2 payloads at least this large go to the offload (scene workers) when one is installed; gzip is native (DecompressionStream) */
+const OFFLOAD_MIN = 2048;
+let bzip2Offload: ((payload: Uint8Array, length: number) => Promise<Uint8Array>) | undefined;
+/** Installs (or removes) off-main-thread bzip2 decompression: same bytes as `bunzip2`, the caller falls back to it on failure. */
+export function setBzip2Offload(fn: typeof bzip2Offload) { bzip2Offload = fn; }
 
 /** Decode a complete JS5 cache container; only gzip uses browser-native streams. */
 export async function decodeContainer(raw: Uint8Array): Promise<Uint8Array> {
@@ -20,7 +25,7 @@ export async function decodeContainer(raw: Uint8Array): Promise<Uint8Array> {
   if (r.remaining === 2) r.take(2);
   let output: Uint8Array;
   if (compression === 0) output = payload.slice();
-  else if (compression === 1) output = time('cache.bzip2', () => bunzip2(payload, uncompressedLength));
+  else if (compression === 1) output = bzip2Offload && payload.length >= OFFLOAD_MIN ? await bzip2Offload(payload, uncompressedLength).catch(() => time('cache.bzip2', () => bunzip2(payload, uncompressedLength))) : time('cache.bzip2', () => bunzip2(payload, uncompressedLength));
   else output = await gunzipBounded(payload, uncompressedLength);
   if (output.length !== uncompressedLength) throw new Error(`Container decompression length mismatch: ${output.length} != ${uncompressedLength}`);
   return output;

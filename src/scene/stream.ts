@@ -3,7 +3,8 @@
  * renderer's squares in step with it: builds every render level of the squares that entered the window (nearest first, ground level first, the
  * levels around the player's plane before the others), evicts the squares that left it (GPU buffers, shadow maps, decode caches), composes
  * instanced regions from their chunk templates, and re-meshes only the squares touched by live loc changes (ObjectAdd/Remove, varp/varbit
- * driven multi-state locs). Everything is a single serialised queue; the builders slice their work (sched.ts) so frames keep running.
+ * driven multi-state locs). One priority queue; with the scene workers (src/workers) one build per worker runs at once, otherwise builds are
+ * serial and slice their work (sched.ts) so frames keep running.
  */
 import type { SceneRenderer } from '../render/index.ts';
 import { composeSquare, destinationSquares, squareSignature } from './dynamic.ts';
@@ -144,7 +145,7 @@ export class RegionStreamer {
       if (!this.target.has(sq)) continue;
       for (const level of levels) { if (force) this.forced.add(tkey(level, sq >> 8, sq & 255)); this.enqueue({ kind: 'rebuild', sx: sq >> 8, sy: sq & 255, level }); }
     }
-    void this.pump();
+    this.pump();
   }
 
   // ---- window --------------------------------------------------------------------------------------------------
@@ -194,12 +195,12 @@ export class RegionStreamer {
     };
     await load(near);
     this.queueSquares(near, changedDyn);
-    this.applied = rb; void this.pump();
+    this.applied = rb; this.pump();
     if (far.length && token === this.windowToken) { await load(far); this.queueSquares(far, changedDyn); }
     // drop decode caches outside the window ring
     for (const sq of data.cachedSquareKeys()) if (!need.has(sq) && !sources.has(sq) && !target.has(sq)) data.evictSquare(sq >> 8, sq & 255);
     this.stats.window = squares.slice(); this.stats.lastEvent = `window ${rb?.dynamic ? 'dynamic' : 'normal'} ${squares.length} squares (${near.length} near) in ${(performance.now() - t0).toFixed(0)}ms`;
-    void this.pump();
+    this.pump();
   }
   private queueSquares(squares: number[], changedDyn: number[]) {
     const scene = this.scene;
@@ -237,13 +238,18 @@ export class RegionStreamer {
   }
   /**
    * Runs the queue, best priority first, with up to `buildConcurrency` builds in flight (1 on the main thread; one per scene worker).
-   * A task is never started while the same (square, level) is still building.
+   * A task is never started while the same (square, level) is still building. Calls while running add lanes up to the limit (tasks
+   * queued after some lanes found nothing to do).
    */
-  private async pump() {
-    if (this.running) return;
+  private lanes = 0;
+  private pump() {
+    const limit = Math.max(1, (this.scene as { buildConcurrency?: number }).buildConcurrency ?? 1);
     this.running = true;
-    const lanes = Math.max(1, (this.scene as { buildConcurrency?: number }).buildConcurrency ?? 1);
-    const lane = async () => {
+    while (this.lanes < limit && this.lanes < this.queue.size) { this.lanes++; void this.lane(limit); }
+    if (!this.lanes) this.drained();
+  }
+  private async lane(limit: number) {
+    try {
       for (;;) {
         let best: Task | undefined, bp = Infinity;
         for (const t of this.queue.values()) { if (this.current.has(tkey(t.level, t.sx, t.sy))) continue; const p = this.priority(t); if (p < bp) { bp = p; best = t; } }
@@ -251,16 +257,16 @@ export class RegionStreamer {
         const k = tkey(best.level, best.sx, best.sy);
         this.queue.delete(k); this.stats.queue = this.queue.size;
         this.current.set(k, best);
-        if (lanes === 1) this.prefetchNext();
+        if (limit === 1) this.prefetchNext();
         try { await this.run(best); } finally { this.current.delete(k); }
       }
-    };
-    try {
-      await Promise.all(Array.from({ length: lanes }, lane));
     } finally {
-      this.running = false; this.stats.queue = this.queue.size;
-      if (!this.queue.size) { const w = this.waiters.splice(0); for (const r of w) r(); } else void this.pump();
+      if (--this.lanes === 0) { if (this.queue.size) this.pump(); else this.drained(); }
     }
+  }
+  private drained() {
+    this.running = false; this.stats.queue = this.queue.size;
+    const w = this.waiters.splice(0); for (const r of w) r();
   }
   /**
    * I/O of the next queued squares (loc definitions and models: JS5 / IndexedDB round trips) overlaps the CPU-bound meshing of the current

@@ -44,14 +44,22 @@ export class CacheRepository {
    * `verify`, else from the server (stored after it passes `verify`). `verify` throws on a mismatch.
    */
   private async fetchVerified(archive: number, group: number, crc: number, verify: (raw: Uint8Array) => void): Promise<Uint8Array> {
+    // A cold store (most recent lookups missed: first visit, new area) costs one IndexedDB round trip (20-30 ms under load) before every
+    // network request; then the request is sent at once, in parallel with the lookup, and the lookup only saves the store write.
+    const cold = this.store && this.storeMisses > 24;
+    const early = cold ? this.source.request(archive, group) : undefined;
+    early?.catch(() => {});
     const kept = await this.store?.get(archive, group, crc);
-    if (kept) { try { verify(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } }
+    if (kept) { this.storeMisses = Math.max(0, this.storeMisses - 4); try { verify(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } }
+    else if (this.store) this.storeMisses = Math.min(32, this.storeMisses + 1);
     this.stats.network++;
-    const raw = await this.source.request(archive, group);
+    const raw = await (early ?? this.source.request(archive, group));
     verify(raw);
     this.store?.put(archive, group, crc, raw);
     return raw;
   }
+  /** recent persistent-store misses (decays on hits): above the threshold network requests do not wait for the store lookup */
+  private storeMisses = 0;
   private masterRaw?: Uint8Array;
   async initialise() { const raw = this.masterRaw = await this.source.request(255, 255); this.master = verifyMaster(await decodeContainer(raw), this.signingKey); return this.master.length; }
   /**

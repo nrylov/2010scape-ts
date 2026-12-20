@@ -12,12 +12,8 @@ import { slice } from '../scene/sched.ts';
 import { crc32 } from '../cache/crc32.ts';
 import { openDerivedStore } from '../cache/derived.ts';
 import type { Material, MaterialTable } from '../scene/materials.ts';
-import { ByteBuffer } from './texgen/ByteBuffer.ts';
-import { IndexedSprite } from './texgen/IndexedSprite.ts';
-import { ProceduralTexture } from './texgen/ProceduralTexture.ts';
-import { TextureGenerator } from './texgen/TextureGenerator.ts';
-import type { TextureLoader } from './texgen/TextureLoader.ts';
-import type { TextureMaterial } from './texgen/TextureMaterial.ts';
+import { TextureSource, type Definition } from './texture-source.ts';
+export { decodeSprite } from './texture-source.ts';
 
 const SIZE = 128;
 /** Atlas layers resident at once. Vertices carry the global material id (+1); `mapTexture` maps ids to layers, so a layer can be evicted without touching any vertex buffer. */
@@ -25,39 +21,12 @@ const LAYERS = 512;
 /** Material ids addressable by the layer map (the 623 material table has 876 entries). */
 const MAP_SLOTS = 1024;
 
-interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; /** CRC of the definition and every texture/sprite file it is generated from (persistent-cache key) */ sig?: number; }
 /** generated ARGB pixels persist per client build (src/cache/derived.ts): a warm login skips ~0.5 s of procedural generation */
 const generatedStore = openDerivedStore('tex', import.meta.url);
 if (typeof window !== 'undefined') (window as any).__texStore = generatedStore;
 
 /** GL material textures are generated with brightness 0.7 (tfa.a(..., 0.7f) from bj/id/cb: channel = 255 * (v/255)^0.7); only sky cube faces use 1.0. */
 const MATERIAL_BRIGHTNESS = 0.7;
-/** Decodes an idx8 sprite group (first frame) into the palette sprite the texture sources expect (tsps SpriteLoader). */
-export function decodeSprite(bytes: Uint8Array): IndexedSprite {
-  const b = new ByteBuffer(bytes);
-  b.offset = bytes.length - 2;
-  const count = b.readUnsignedShort();
-  b.offset = bytes.length - 7 - count * 8;
-  const width = b.readUnsignedShort(), height = b.readUnsignedShort(), paletteSize = (b.readUnsignedByte() & 0xff) + 1;
-  const xo: number[] = [], yo: number[] = [], ws: number[] = [], hs: number[] = [];
-  for (let i = 0; i < count; i++) xo.push(b.readUnsignedShort());
-  for (let i = 0; i < count; i++) yo.push(b.readUnsignedShort());
-  for (let i = 0; i < count; i++) ws.push(b.readUnsignedShort());
-  for (let i = 0; i < count; i++) hs.push(b.readUnsignedShort());
-  b.offset = bytes.length - 7 - count * 8 - (paletteSize - 1) * 3;
-  const palette = new Int32Array(paletteSize);
-  for (let i = 1; i < paletteSize; i++) { palette[i] = b.readMedium(); if (palette[i] === 0) palette[i] = 1; }
-  b.offset = 0;
-  const sprite = new IndexedSprite();
-  const n = ws[0] * hs[0], pixels = new Uint8Array(n);
-  const flags = b.readUnsignedByte();
-  if (!(flags & 1)) for (let i = 0; i < n; i++) pixels[i] = b.readByte();
-  else for (let x = 0; x < ws[0]; x++) for (let y = 0; y < hs[0]; y++) pixels[x + y * ws[0]] = b.readByte();
-  sprite.width = width; sprite.height = height; sprite.xOffset = xo[0]; sprite.yOffset = yo[0]; sprite.subWidth = ws[0]; sprite.subHeight = hs[0];
-  sprite.palette = palette; sprite.pixels = pixels;
-  return sprite;
-}
-
 /**
  * Alpha channel a material's GL texture carries (bj.a / id.a + ls / fh in the 623 client):
  *  - shaders 1 (fh, specular cube) and 7 (mea, environment map): ARGB is generated, but their texture env takes the fragment alpha
@@ -97,7 +66,7 @@ function halve(src: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-export class TextureAtlas implements TextureLoader {
+export class TextureAtlas extends TextureSource {
   ready = false;
   texture: WebGLTexture | null = null;
   readonly layerOf = new Map<number, number>();
@@ -118,15 +87,12 @@ export class TextureAtlas implements TextureLoader {
   private clock = 0;
   evictions = 0;
   overflow = 0;
-  private defs = new Map<number, Definition | null>();
-  private sprites = new Map<number, IndexedSprite>();
-  private generator = new TextureGenerator(id => this.sprites.get(id), this);
   private pending: Promise<void> = Promise.resolve();
-  failed = new Set<number>();
   generationMs = 0;
   readonly faceTint = true;
 
-  constructor(readonly gl: WebGL2RenderingContext, readonly cache: SceneCache, public materials?: MaterialTable) {
+  constructor(readonly gl: WebGL2RenderingContext, cache: SceneCache, materials?: MaterialTable) {
+    super(cache, materials);
     const t = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(SIZE) + 1, gl.RGBA8, SIZE, SIZE, LAYERS);
@@ -147,62 +113,6 @@ export class TextureAtlas implements TextureLoader {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAP_SLOTS, 1, gl.RED, gl.FLOAT, this.mapData);
     this.mapTexture = mt;
     this.ready = true;
-  }
-
-  // ---- TextureLoader (used by the generator for nested texture sources) ----
-  getTextureIds(): number[] { return []; }
-  getTextureIndex(id: number) { return id; }
-  isSmall() { return false; }
-  isSd() { return true; }
-  isTransparent() { return false; }
-  getAverageHsl(id: number) { return this.materials?.get(id)?.averageHsl ?? 0; }
-  getAnimationUv(id: number): [number, number] { const d = this.defs.get(id); return d ? [d.animU, d.animV] : [0, 0]; }
-  getMaterial(): TextureMaterial { return { animU: 0, animV: 0, alphaCutOff: 0.1, frameCount: 1, animSpeed: 0 }; }
-  getFrameCount() { return 1; }
-  getPixelsRgb(id: number, size: number, flipH: boolean, brightness: number): Int32Array {
-    const d = this.defs.get(id); if (!d) throw new Error('texture not loaded: ' + id);
-    return d.texture.getPixelsRgb(this.generator, size, size, flipH, d.flipV, brightness);
-  }
-  getPixelsArgb(id: number, size: number, flipH: boolean, brightness: number): Int32Array {
-    const d = this.defs.get(id); if (!d) throw new Error('texture not loaded: ' + id);
-    return d.texture.getPixelsArgb(this.generator, size, size, flipH, d.flipV, brightness);
-  }
-
-  // ---- loading ----
-  private loading = new Map<number, Promise<Definition | null>>();
-  private spriteSig = new Map<number, number>();
-  /** Resolves once the definition AND its texture/sprite dependencies are loaded (concurrent callers share one load; `stack` breaks cycles). */
-  private load(id: number, stack?: Set<number>): Promise<Definition | null> {
-    const inflight = this.loading.get(id);
-    if (inflight) return stack?.has(id) ? Promise.resolve(this.defs.get(id) ?? null) : inflight;
-    if (this.defs.has(id)) return Promise.resolve(this.defs.get(id)!);
-    const p = this.loadOnce(id, new Set(stack).add(id)); this.loading.set(id, p); void p.finally(() => this.loading.delete(id));
-    return p;
-  }
-  private async loadOnce(id: number, stack: Set<number>): Promise<Definition | null> {
-    let def: Definition | null = null;
-    try {
-      const file = (await this.cache.files(9, id)).get(0);
-      if (file) {
-        const buf = new ByteBuffer(file);
-        const texture = time('tex.parseDef', () => new ProceduralTexture(buf, true));
-        buf.readUnsignedByte(); const flipV = buf.readUnsignedByte() === 1; buf.readUnsignedByte(); buf.readUnsignedByte(); buf.readUnsignedByte();
-        const animU = buf.readByte(), animV = buf.readByte();
-        def = { id, texture, flipV, animU, animV };
-        this.defs.set(id, def);
-        await Promise.all([...texture.textureDependencies.map(dep => this.load(dep, stack)), ...texture.spriteDependencies.map(async s => {
-          if (this.sprites.has(s)) return;
-          const f = (await this.cache.files(8, s)).get(0);
-          if (f && !this.sprites.has(s)) { this.sprites.set(s, time('tex.decodeSprite', () => decodeSprite(f))); this.spriteSig.set(s, crc32(f)); }
-        })]);
-        let sig = crc32(file);
-        for (const dep of texture.textureDependencies) sig = (Math.imul(sig, 31) + (this.defs.get(dep)?.sig ?? -1)) | 0;
-        for (const sp of texture.spriteDependencies) sig = (Math.imul(sig, 31) + (this.spriteSig.get(sp) ?? -1)) | 0;
-        def.sig = sig;
-      }
-    } catch (e) { console.warn('texture', id, e); def = null; this.failed.add(id); }
-    this.defs.set(id, def);
-    return def;
   }
 
   private setMap(id: number, layer: number) {
@@ -266,6 +176,14 @@ export class TextureAtlas implements TextureLoader {
     const run = async () => {
       const gl = this.gl;
       const stored = await storedP;
+      // procedural generation off the main thread (scene workers): every missing texture of this call is requested at once
+      const offloaded = new Map<number, Promise<Int32Array | null | undefined>>();
+      if (this.offload) for (const id of wanted) if (!this.layerOf.has(id) && !this.failed.has(id) && id < MAP_SLOTS && !stored.has(id)) {
+        const md = this.materials?.get(id), size = md?.small ? SIZE >> 1 : SIZE, k = `${id}:${size}:${md ? +md.flipV : -1}`;
+        let p = this.offloading.get(k);
+        if (!p) { p = this.offload(id, size, md ? md.flipV : undefined, MATERIAL_BRIGHTNESS).catch(() => undefined); this.offloading.set(k, p); void p.finally(() => this.offloading.delete(k)); }
+        offloaded.set(id, p);
+      }
       for (const id of wanted) {
         await slice();
         if (this.layerOf.has(id) || this.failed.has(id) || id >= MAP_SLOTS) continue;
@@ -278,11 +196,14 @@ export class TextureAtlas implements TextureLoader {
         // (ah.h = S, ah.e = T), mipmapped only when ah.q != 0
         const md = this.materials?.get(id), size = md?.small ? SIZE >> 1 : SIZE;
         const kept = stored.get(id);
+        const remote = kept ? undefined : await offloaded.get(id);
         if (kept && kept.length === size * size) argb = kept;
+        else if (remote && remote.length === size * size) { argb = remote; if (generatedStore && def.sig !== undefined) generatedStore.put(keyOf(id, def), argb.slice().buffer as ArrayBuffer); }
         else {
           try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, size, size, true, md ? md.flipV : def.flipV, MATERIAL_BRIGHTNESS)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
           if (generatedStore && def.sig !== undefined) generatedStore.put(keyOf(id, def), argb.slice().buffer as ArrayBuffer);
         }
+        if (this.layerOf.has(id)) continue; // a concurrent prepare (offloaded generation) placed it meanwhile
         const layer = this.allocLayer();
         if (layer === undefined) { console.warn('texture atlas: every layer is pinned, material', id, 'stays untextured'); continue; }
         const mode = alphaMode(this.materials?.get(id));
@@ -305,10 +226,16 @@ export class TextureAtlas implements TextureLoader {
         this.generationMs += performance.now() - t0;
       }
     };
+    // with off-thread generation the prepares of concurrent builds overlap (each waits for its own textures only); the main-thread
+    // generator stays one serial queue
+    if (this.offload) return run();
     this.pending = this.pending.then(run);
     return this.pending;
   }
 
+  /** Off-main-thread generation (scene workers, TextureSource.generateArgb in a worker): same ARGB bytes, undefined/null = generate here. */
+  offload?: (id: number, size: number, flipV: boolean | undefined, brightness: number) => Promise<Int32Array | null>;
+  private offloading = new Map<string, Promise<Int32Array | null | undefined>>();
   /** RGBA pixels (size x size) of materials, generated through the atlas queue (sky cube faces); null where a material cannot be generated. */
   pixels(ids: number[], size = 128): Promise<(Uint8Array | null)[]> {
     const run = async () => {
