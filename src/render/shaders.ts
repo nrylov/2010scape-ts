@@ -68,6 +68,10 @@ uniform sampler2D u_params;
 uniform sampler2D u_layerMap; // R32F: atlas layer + 1 of each global material id (0 = not resident)
 uniform int u_texEnabled;
 uniform int u_debug;
+uniform vec3 u_eye;
+uniform int u_waterFx;       // 1 = HD water surface (reflection cube + animated normals), 0 = flat tint
+uniform highp sampler3D u_waterNormals; // 128x128x16 normal volume (or.a relief shader), alpha = height
+uniform samplerCube u_sky;    // sky cube of the region (six sky materials), reflected by the water
 uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
 uniform float u_shadowSize;   // texels per side, 0 = no shadows
 out vec4 o_color;
@@ -79,11 +83,13 @@ int matLayer(float m) {
 void main() {
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
   vec3 rgb = base.rgb;
-  float alpha = u_mode == 1 ? v_unlit.a : v_unlit.a;
+  float alpha = v_unlit.a;
+  float shoreDepth = 4.0;
   float occ = 1.0;
   vec3 n = normalize(v_normal);
   int flags = int(v_flags + 0.5);
   bool water = (flags & 1) != 0;
+  if (water) { shoreDepth = alpha * 4.0; alpha = 1.0; } // water vertices carry the distance to the shore (tiles / 4) in their alpha byte
   vec3 tc = vec3(1.0);
   if (u_texEnabled == 1) {
     int layer = matLayer(v_mat);
@@ -115,13 +121,29 @@ void main() {
       float a = texture(u_shadow, (v_local / 8.0 + 1.0) / u_shadowSize).r;
       rgb *= 1.0 - a;
     }
-    if (water) {
-      float w = sin(v_world.x * 0.021 + u_time * 1.3) * sin(v_world.z * 0.017 - u_time * 1.1);
-      vec3 vdir = normalize(v_world - vec3(0.0));
-      rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);
-      alpha = 0.82;
-    }
     float f = clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
+    if (water) {
+      if (u_waterFx == 1) {
+        // dca / em fragment shader (623 GL water): reflect the view ray off a normal from the animated volume, look the reflection up in
+        // the sky cube, fresnel * shore as the surface alpha, sun specular on top, fogged like the rest of the scene
+        vec3 wv = normalize(v_world - u_eye);
+        vec4 nt = texture(u_waterNormals, vec3(v_world.xz / 1024.0, fract(u_time / 40.0)));
+        vec3 wn = normalize(nt.rbg * 2.0 - 1.0);
+        vec3 refl = reflect(wv, wn);
+        vec3 env = texture(u_sky, refl).rgb;
+        float spec = pow(clamp(dot(u_sunDir, refl), 0.0, 1.0), 96.0 + 928.0 * abs(u_sunDir.y));
+        float shore = clamp(shoreDepth / 1.5 - 0.35 * nt.a, 0.0, 1.0);
+        float fres = pow(1.0 - abs(dot(wv, wn)), 2.0);
+        vec3 surface = env + u_sunColor * spec * shore;
+        vec3 base = mix(rgb, u_fogColor, f);
+        rgb = mix(base, mix(surface, u_fogColor, f), clamp(fres * shore, 0.0, 1.0));
+        f = 0.0;
+      } else {
+        float w = sin(v_world.x * 0.021 + u_time * 1.3) * sin(v_world.z * 0.017 - u_time * 1.1);
+        rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);
+        if (u_mode == 1) alpha = 0.82;
+      }
+    }
     rgb = mix(rgb, u_fogColor, f);
   }
   if (u_debug == 3) { o_color = vec4(texture(u_shadow, (v_local / 8.0 + 1.0) / max(u_shadowSize, 1.0)).r * 3.0, float(flags) / 8.0, u_shadowSize / 2048.0, 1.0); return; }

@@ -670,6 +670,18 @@ export class SceneData {
       const [fx, fz] = posOf(p);
       return underlayMat(fx, fz);
     };
+    // water: distance (tiles, capped at 4) from a vertex to the nearest non-water tile or partial shore tile, stored in the vertex alpha byte;
+    // the water shader fades the surface towards the shore with it (the client's per-vertex water depth, nArray12, needs the bed heights this builder does not model)
+    const isWaterTile = (xx: number, yy: number) => { const id = this.field('overlays', tp, xx, yy) - 1; if (id < 0) return false; const o = overlays.get(id); return !!o && !!materials?.isWater(o.textureId) && this.field('shapes', tp, xx, yy) === 0; };
+    const depthByte = (fx: number, fz: number) => {
+      const px = x + fx / 512, pz = y + fz / 512; let best = 4;
+      for (let dx = -4; dx <= 4; dx++) for (let dy = -4; dy <= 4; dy++) {
+        if (isWaterTile(x + dx, y + dy)) continue;
+        const cx = Math.max(x + dx, Math.min(px, x + dx + 1)), cz = Math.max(y + dy, Math.min(pz, y + dy + 1)), d = Math.hypot(px - cx, pz - cz);
+        if (d < best) best = d;
+      }
+      return Math.round(best * 63.75);
+    };
     const key = (m: VMat) => (m.tex < 0 ? -1 : m.scale * 4096 + m.tex);
     const triangles: { p: number[]; isOverlay: boolean }[] = [];
     const sides = [[0, 1], [2, 5], [1, 3], [3, 7]]; // local side, middle point of the split (ks: sides 0, 2, 1, 3 in that order)
@@ -711,7 +723,7 @@ export class SceneData {
         if (hu !== INVALID_HSL && hu >= 0) { const c = palUnlit[hu & 0xffff], mt = m.tex >= 0 ? materials?.get(m.tex) : undefined; unlit = mt ? applyMaterialTint(c, lightG, mt, true) : c; }
         const weight = blendMat && m.tex + 1 === blendMat && blendKey === keys[v] ? 255 : 0;
         const X = tx + (fx >> 2), Z = tz + (fz >> 2);
-        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, 255, weight, X / sc, Z / sc, baseMat, flags);
+        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, t.isOverlay && water ? depthByte(fx, fz) : 255, weight, X / sc, Z / sc, baseMat, flags);
       }
     }
   }

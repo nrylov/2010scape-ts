@@ -18,6 +18,7 @@ import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
+import { WaterResources } from './waterGpu.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
@@ -76,6 +77,7 @@ export class SceneRenderer {
   /** 0 normal, 2 = write material layer id as colour (debug) */
   debugMode = 0;
   readonly textures: TextureAtlas;
+  private readonly waterGpu: WaterResources;
   readonly shadows: ShadowMaps;
   private materialsLoad?: Promise<void>;
   readonly actors: ActorSystem;
@@ -96,6 +98,7 @@ export class SceneRenderer {
     this.quality = options.quality ?? 'high';
     this.data = new SceneData(cache, options);
     this.textures = new TextureAtlas(gl, cache, options.materials);
+    this.waterGpu = new WaterResources(gl, this.textures);
     this.shadows = new ShadowMaps(gl);
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
@@ -270,7 +273,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -442,6 +445,18 @@ export class SceneRenderer {
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.mapTexture); gl.uniform1i(u.u_layerMap, 3); gl.activeTexture(gl.TEXTURE0); }
 
+    // HD water: normal volume + the region's sky cube (units 4 / 5); the cube follows the blended environment's sky materials
+    const waterFx = q.water && q.lighting === 'environment' && this.waterGpu.update(env.sky);
+    gl.uniform1i(u.u_waterFx, waterFx ? 1 : 0);
+    if (waterFx) {
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
+      gl.activeTexture(gl.TEXTURE0);
+    } else { // sampler uniforms of unused units must still point at a texture of their type
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, this.waterGpu.normals); gl.uniform1i(u.u_waterNormals, 4);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterGpu.sky); gl.uniform1i(u.u_sky, 5);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     this.updateRoofs(eye);
     // visible cells (frustum + distance), per 16x16-tile cell of every loaded square
     const vp = this.viewProj;

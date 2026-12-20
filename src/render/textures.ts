@@ -228,6 +228,26 @@ export class TextureAtlas implements TextureLoader {
     return this.pending;
   }
 
+  /** RGBA pixels (size x size) of materials, generated through the atlas queue (sky cube faces); null where a material cannot be generated. */
+  pixels(ids: number[], size = 128): Promise<(Uint8Array | null)[]> {
+    const run = async () => {
+      const out: (Uint8Array | null)[] = [];
+      for (const id of ids) {
+        await slice();
+        const def = await this.load(id);
+        if (!def) { out.push(null); continue; }
+        try {
+          const argb = def.texture.getPixelsArgb(this.generator, size, size, false, def.flipV, 1.0), r = new Uint8Array(size * size * 4);
+          for (let i = 0; i < argb.length; i++) { const p = argb[i]; r[i * 4] = (p >> 16) & 255; r[i * 4 + 1] = (p >> 8) & 255; r[i * 4 + 2] = p & 255; r[i * 4 + 3] = 255; }
+          out.push(r);
+        } catch (e) { console.warn('sky texture', id, e); out.push(null); }
+      }
+      return out;
+    };
+    const p = this.pending.then(run); this.pending = p.then(() => {}, () => {});
+    return p;
+  }
+
   /** Kept for the callers that built vertex data before the layer map existed: vertices carry global material ids now, so there is nothing to rewrite. */
   remap(_data: Uint8Array) {}
 }
