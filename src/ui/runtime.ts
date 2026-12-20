@@ -134,6 +134,8 @@ export class NativeInterfaces {
     return widget.settings;
   }
   private pendingLoads: number[] = [];
+  /** A server IF_OPENSUB / IF_CLOSESUB happened: the onSubChange hooks (1424) of the top interface run next tick (client qj.a / ge.a -> iu.a(1, top, 2) -> as.a, only when the change is not script-driven). */
+  private subChanged = false;
   /** True while freshly opened interface groups still wait for their onLoad scripts. */
   get hasPendingLoads() { return this.pendingLoads.length > 0; }
   /** Interface groups are instantiated at once, but their onLoad scripts run on the next tick, after the rest of the
@@ -215,6 +217,10 @@ export class NativeInterfaces {
     this.tickPending = true;
     return this.enqueue(async () => {
       await this.runLoads();
+      if (this.subChanged) {
+        this.subChanged = false;
+        for (const widget of this.state.all().filter(w => w.id >>> 16 === this.state.top).flatMap(w => this.descendants(w))) await this.hook(widget,1424);
+      }
       while (this.deferredClose.length) { const widget = this.deferredClose.shift()!; await this.hook(widget,1423); }
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
@@ -256,9 +262,9 @@ export class NativeInterfaces {
           const group = r.le16(), type = r.sub8(); counter(r.le16()); const parent = r.middle32();
           await this.state.require(parent);
           const old = this.state.attachments.get(parent); if (old !== undefined) await this.closeGroup(old);
-          this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loaded(group); break;
+          this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loaded(group); this.subChanged = true; break;
         }
-        case ServerOp.IfCloseSub: { counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
+        case ServerOp.IfCloseSub: { this.subChanged = true; counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
         case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
         case ServerOp.IfSetEvents: {
           const id = r.inverse32(), settings = r.i32(), from = sentinel(r.add16()); counter(r.addLe16()); const to = sentinel(r.add16());
