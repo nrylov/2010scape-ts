@@ -93,7 +93,10 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   bj.a/ls: shaders 1 (fh) and 7 (mea) take fragment alpha from the vertex colour (solid: Varrock shields, material 91), materials with
   the argb flag (ah.s, last material-table column) keep the generated alpha, all others are opaque with black texels cut;
   camera-relative world rendering (no float32 rounding of ~400 000-unit coordinates); small ground uvs; mipmapped water normal slices
-  with a Toksvig-limited sun glint.
+  with a Toksvig-limited sun glint; floor decorations (shape 22, vertex flag bit 15) drawn with a small depth bias towards the eye (no
+  depth bias exists in kga/dda; the software client paints them after the tile, so they always cover the ground).
+- Live-game path runs (`TELE="name:x:y;..." GAME=url SCEN=live-pan,live-orbit,live-walk`): paths themselves show little flicker; what
+  is left is grass tufts, thin trims and moving actors (walk runs are noisy: NPCs and the click path differ per run).
 - Remaining (measured): sub-pixel geometry at a distance (grass tuft blades, thin trims; 4x MSAA) is the bulk of what is left; the
   frozen/time scenarios are flicker-free everywhere (no paging, no rebuild toggling). Fountain jets of Varrock (animated loc) still missing.
 

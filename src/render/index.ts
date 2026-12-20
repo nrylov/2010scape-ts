@@ -294,7 +294,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh) {
@@ -454,7 +454,7 @@ export class SceneRenderer {
     gl.useProgram(this.program);
     const u = this.uniforms;
     gl.uniformMatrix4fv(u.u_viewProj, false, this.viewProjRel);
-    gl.uniform3f(u.u_eye, 0, 0, 0);
+    gl.uniform3f(u.u_eye, 0, 0, 0); gl.uniform1f(u.u_decal, 1);
     gl.uniform3f(u.u_wrap, ex0 - Math.floor(ex0 / 8192) * 8192, ey0, ez0 - Math.floor(ez0 / 8192) * 8192);
     { const fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2], fl = Math.hypot(fx, fy, fz) || 1; gl.uniform3f(u.u_forward, fx / fl, fy / fl, fz / fl); }
     gl.uniform1i(u.u_mode, q.lighting === 'environment' ? 1 : 0);
@@ -589,7 +589,7 @@ export class SceneRenderer {
     gl.useProgram(this.program);
     const u = this.uniforms;
     gl.uniformMatrix4fv(u.u_viewProj, false, m);
-    gl.uniform3f(u.u_eye, cx, 8000, cz); gl.uniform3f(u.u_wrap, 0, 0, 0); gl.uniform3f(u.u_forward, 0, -1, 0);
+    gl.uniform3f(u.u_eye, cx, 8000, cz); gl.uniform1f(u.u_decal, 0); gl.uniform3f(u.u_wrap, 0, 0, 0); gl.uniform3f(u.u_forward, 0, -1, 0);
     gl.uniform1i(u.u_mode, 1);
     const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
     gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl);

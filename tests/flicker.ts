@@ -34,6 +34,7 @@ const LOCATIONS: Loc[] = [
   // path tiles (ground overlays: dirt / cobble), camera close and low like the follow camera of a walking player
   { name: 'lumbridge-path', rx: 50, ry: 50, x: 3236.5, y: 3220.5, yaw: 0.2, pitch: 0.42, dist: 900 },
   { name: 'draynor-path', rx: 48, ry: 50, x: 3093.5, y: 3250.5, yaw: 5.6, pitch: 0.45, dist: 900 },
+  { name: 'lumbridge-decor', rx: 50, ry: 50, x: 3213.5, y: 3253.5, yaw: 0.4, pitch: 0.45, dist: 800 }, // floor decorations (loc 45303, shape 22) on the ground
   { name: 'varrock-path', rx: 50, ry: 53, x: 3212.5, y: 3420.5, yaw: 0.0, pitch: 0.42, dist: 900 },
   { name: 'varrock', rx: 50, ry: 53, x: 3212.5, y: 3428.5, yaw: 0.3, pitch: 0.5, dist: 1600 },
   { name: 'draynor-water', rx: 48, ry: 50, x: 3088.5, y: 3236.5, yaw: 3.4, pitch: 0.4, dist: 1600 },
@@ -43,7 +44,8 @@ const LOCATIONS: Loc[] = [
 ];
 const dump = !!process.env.DUMP;
 const game = process.env.GAME;
-if (game) LOCATIONS.splice(0, LOCATIONS.length, { name: 'game-spawn', rx: 0, ry: 0, x: 0, y: 0, yaw: 0.3, pitch: 0.42, dist: 900 });
+// GAME mode locations: TELE="name:x:y;..." teleports with the developer console (backquote, `tele x y`; needs rights) before measuring
+if (game) LOCATIONS.splice(0, LOCATIONS.length, ...(process.env.TELE ?? 'game-spawn:0:0').split(';').map(t => { const [name, x, y] = t.split(':'); return { name, rx: 0, ry: 0, x: Number(x), y: Number(y), yaw: 0.3, pitch: 0.42, dist: 900 }; }));
 const SCEN = (process.env.SCEN ?? 'frozen,time,orbit,dolly').split(',');
 
 const root = `${homedir()}/Library/Caches/ms-playwright`;
@@ -66,7 +68,9 @@ for (const loc of LOCATIONS) {
     await page.mouse.click(480, 300 + 149);
     await page.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 60000 });
     await page.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 60000 });
-    await page.waitForTimeout(15000);
+    await page.waitForTimeout(8000);
+    if (loc.x) { await page.keyboard.press('Backquote'); await page.waitForTimeout(500); await page.keyboard.type(`tele ${loc.x} ${loc.y}`); await page.keyboard.press('Enter'); await page.waitForTimeout(500); await page.keyboard.press('Backquote'); }
+    await page.waitForTimeout(12000);
     await page.evaluate(l => { const s = (window as any).__scene; s.setCamera({ pitch: l.pitch, distance: l.dist }); /* the game keeps running its own loop (live-* scenarios) */ (window as any).__ready = true; }, loc);
   } else await page.goto(`${base}?still&quality=high&rx=${loc.rx}&ry=${loc.ry}&x=${loc.x}&y=${loc.y}&yaw=${loc.yaw}&pitch=${loc.pitch}&dist=${loc.dist}`);
   await page.waitForFunction(() => (window as any).__ready || (window as any).__bootError, null, { timeout: 180000 });

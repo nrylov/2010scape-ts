@@ -12,6 +12,7 @@ uniform vec3 u_origin;
 uniform vec3 u_eye;   // camera position in render space (camera-relative: 0 for the world view)
 uniform vec3 u_wrap;  // render space + u_wrap = absolute position modulo 8192 (64 tiles) per axis: water noise / ripple phase only
 uniform float u_yaw;
+uniform float u_decal; // 1: perspective world view (floor-decoration depth bias on), 0: off (ortho top-down)
 uniform vec3 u_forward;
 out vec3 v_normal;
 out float v_lightScale;
@@ -39,7 +40,11 @@ void main() {
   v_depth = dot(world - u_eye, u_forward); // GL fog uses the eye-space depth
   v_local = vec2(rp.x, -rp.z);
   v_lightScale = a_normal.w;
-  gl_Position = u_viewProj * vec4(world, 1.0);
+  vec3 pos = world;
+  // floor decorations (flag bit 15): pulled towards the eye along the view ray (same pixel, slightly nearer depth) so they always win over
+  // the coplanar ground under them; 1 unit + 0.1 % of the distance stays far above the depth resolution and below any real gap
+  if (u_decal > 0.5 && int(a_mat.y + 0.5) >= 32768) { vec3 d = world - u_eye; float l = length(d); pos = world - d * (min(1.0 + 0.001 * l, 0.5 * l) / max(l, 1.0)); }
+  gl_Position = u_viewProj * vec4(pos, 1.0);
 }`;
 
 export const WORLD_FRAG = `#version 300 es
@@ -107,7 +112,7 @@ void main() {
       // safe preset only: the baked software colours already carry the floor hue, keep the texture's detail around its mean
       if (u_mode == 0 && (flags & 2) != 0) tc = clamp(tc / texelFetch(u_params, ivec2(layer, 0), 0).rgb, 0.0, 2.0);
     }
-    int blend = flags >> 3; // ground blend material (layer + 1), per-vertex weight in v_baked.a (ks/sm/ut multi-material triangles)
+    int blend = (flags >> 3) & 1023; // ground blend material (layer + 1), per-vertex weight in v_baked.a (ks/sm/ut multi-material triangles)
     int blayer = blend > 0 ? matLayer(float(blend)) : -1;
     if (blayer >= 0 && v_baked.a > 0.002) {
       vec4 t2 = texture(u_tex, vec3(v_uv, float(blayer)));

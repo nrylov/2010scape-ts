@@ -210,7 +210,7 @@ export class TextureAtlas implements TextureLoader {
     const u16 = new Uint16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
     // bitmap instead of a Set: this scans every vertex of a square (hundreds of thousands)
     const seen = new Uint8Array(65536), wanted: number[] = [];
-    for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } const b = u16[i + 1] >> 3; if (b && !seen[b]) { seen[b] = 1; wanted.push(b - 1); } }
+    for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } const b = (u16[i + 1] >> 3) & 1023; if (b && !seen[b]) { seen[b] = 1; wanted.push(b - 1); } }
     return this.prepareIds(wanted, owner);
   }
 

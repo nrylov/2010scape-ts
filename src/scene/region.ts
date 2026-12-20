@@ -17,7 +17,7 @@ import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type Contou
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
-import { FLAG_BLEND_SHIFT, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
+import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -545,7 +545,7 @@ export class SceneData {
       if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
       if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
       opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
-      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit));
+      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit, d.type === 22 ? FLAG_DECAL : 0));
     }
 
     if (animated.length || this.animLocs.has((plane << 16) | (sx << 8) | sy)) { if (animated.length) this.animLocs.set((plane << 16) | (sx << 8) | sy, animated); else this.animLocs.delete((plane << 16) | (sx << 8) | sy); this.animRev++; }
@@ -829,7 +829,7 @@ export class SceneData {
     return lit;
   }
 
-  private emitLoc(m: LocMesh, px: number, py: number, pz: number, spec: ContourSpec | null, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
+  private emitLoc(m: LocMesh, px: number, py: number, pz: number, spec: ContourSpec | null, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void, flags = 0) {
     const contour = spec && makeContour(spec, boundsOf(m.x, m.y, m.z, m.faces * 3)), v = [0, 0, 0];
     for (let f = 0; f < m.faces; f++) {
       const w = m.alpha[f] < 255 ? alpha : opaque;
@@ -837,7 +837,7 @@ export class SceneData {
         const i = f * 3 + k;
         let x = m.x[i], y = m.y[i], z = m.z[i];
         if (contour) { v[0] = x; v[1] = y; v[2] = z; contour(v); x = v[0]; y = v[1]; z = v[2]; }
-        emit(w, px + x, py + y, pz + z, m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], 0, m.lightScale);
+        emit(w, px + x, py + y, pz + z, m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], flags, m.lightScale);
       }
     }
   }
