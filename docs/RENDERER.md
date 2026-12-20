@@ -63,11 +63,23 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   reflection cube of water and environment-mapped materials; the cache's sky sprites 1734-1739 are byte-identical, so the cube is one texture on all faces.
 - Ground (`SceneData.emitTile`, tables in `scene/tiletables.ts`, decompiled `ks`): the HD tile builder: 13 local points, the ring/priority/source-mask
   blend logic (`buildRing`), simple / fan / fan-blend triangle tables with side-split triangles and corner-cut shapes 13/14, plain-tile diagonal chosen from
-  the surrounding underlay ids, vertex material = the texture of the tile owning the corner / quadrant, base = smallest (scale, texture) key drawn opaque
-  and one blend layer weighted per vertex. Limits: the original allows 3 materials per triangle, the vertex layout keeps 2 (2.9 % of the ground
-  triangles in the Lumbridge window have 3; the third falls back to the base); the blend layer uses the base layer's texture scale; the claim that
-  the original only blends where neighbouring tiles share the exact colour was not found in `ks` (blending is gated by the overlay blend flag, shape
-  coverage and priority, never by colour equality).
+  the surrounding underlay ids, vertex material = the texture of the tile owning the corner / quadrant. Layers (`SceneData.emitGround`, sm.BA + ut):
+  ground vertices with the same position and colour are one scene vertex (all 13 points lie on sm.R = 128 client units) owned by the smallest
+  (scale, texture) key; every key is a ut layer whose per-vertex alpha is 255 where it owns the vertex or is the base (smallest key) of any
+  triangle using it (ut.a(byte,int)), else 0; a triangle is drawn by the layers of its 3 vertices in key order with SRC_ALPHA blending, so up to
+  3 materials (base + 2 blended, v_baked.a / a_normal.w carry the two alphas). A 1-tile ring around the square takes part in the assignment.
+  Ground uvs are derived in the shader from the position / layer scale (ut texture matrix glScalef(1 / q)); the uv floats of a ground vertex
+  carry the 3 scales and the third material (`packGroundWord`, floatBitsToUint), `u_groundOrigin` keeps them small. Verified against the
+  reference: material textures are byte-identical to the uploads of the original engine (captured texImage2D, `MATERIAL_BRIGHTNESS` 0.7,
+  x-mirrored), texture scale/position and mip filtering (9987, no anisotropy) match (screen cross-correlation of the courtyard/Varrock paving:
+  peak at scale 1.00, no mirror, a few px offset from the camera drift). The claim that the original only blends where neighbouring tiles share
+  the exact colour was not found in `ks` (blending is gated by the overlay blend flag, shape coverage and priority, never by colour equality).
+- Ground comparison (`bun tests/loc-compare.ts ground`, crops in `GROUND`): mean RGB, saturation, luminance std, local contrast, spectrum per crop.
+  Default camera: player/fountain at the same pixels in ours and the reference at 1024x768 and 1400x900 (SIZE=WxH), no zoom change needed.
+  Still different (2026-12-20): tree/roof shadows on the ground (Lumbridge signpost path: ref luminance 64 vs ours 91: the reference tree is a
+  different, larger model; the shadow raster itself matches ji.a(tm) / ki), darker ref road along Draynor's houses (shadow/occlusion), grass
+  local contrast ~20 % lower in ours (tufts), and a raised textured mound beside the Draynor road (around 3106-3110, 3257-3266) that the
+  reference does not draw; the decoded plane-0 heights there contain isolated -480 spikes between -240 neighbours (cause not found yet).
 - Atlas paging (`render/textures.ts`): vertices carry the global material id (+1); an R32F map texture (`u_layerMap`) resolves id -> layer in the shader.
   512 layers, per-batch pins (`prepare(data, batchKey)` / `release`), least-recently-prepared unpinned layers are evicted when a new material needs one,
   a full atlas of pinned layers leaves the material untextured (counter `overflow`). Generation stays time-sliced through the atlas queue.
