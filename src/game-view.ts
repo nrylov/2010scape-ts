@@ -79,7 +79,7 @@ export class GameView {
   private readonly hitsplats: HitSplats;
   private readonly cross: ClickCross;
   /** Minimap destination flag (world tile), cleared on arrival (client ch.java). */
-  private flag?: { x: number; y: number; plane: number };
+  private flag?: { x: number; y: number; plane: number; /** Walk-then-act flag (the server stops next to the target, so it is cleared when the walk ends). */ soft?: { at: number; moved: boolean; last: string; still: number } };
   scene?: SceneRenderer;
   effects?: EffectSystem;
   readonly hints: HintArrows;
@@ -217,6 +217,17 @@ export class GameView {
   }
   private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
+  /** Original `pea.a`: destination flag at the path end of a ground-item/NPC/player action (nothing when already in reach). */
+  private approachFlag(kind: 'ground' | 'npc' | 'player', a: number, b: number) {
+    const w = this.session.world;
+    let tx = a, ty = b;
+    if (kind !== 'ground') { const t = kind === 'npc' ? w.npcs.get(a) : w.players.get(a); if (!t || t.plane !== w.plane) return; tx = t.x; ty = t.y; }
+    const d = Math.max(Math.abs(w.x - tx), Math.abs(w.y - ty));
+    if (kind === 'ground' ? d === 0 : d <= 1) return;
+    if (kind !== 'ground') { tx += Math.sign(w.x - tx); ty += Math.sign(w.y - ty); }
+    this.setFlag(tx, ty);
+    this.flag!.soft = { at: performance.now(), moved: false, last: `${w.x},${w.y}`, still: 0 };
+  }
   private leftClickScene() {
     const top = defaultEntry(finalizeMenu([cancelEntry(), ...(this.sceneEntries() ?? [])]));
     if (top) this.ui.input.perform(top); else this.ui.input.cancelTarget();
@@ -259,6 +270,12 @@ export class GameView {
     if (!w.x || !this.scene) return undefined;
     if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
     // Interpolated sub-tile positions as drawn by the actor system (the original minimap uses the rendered position, so it scrolls smoothly).
+    const soft = this.flag?.soft;
+    if (soft) {
+      const now = performance.now(), here = `${w.x},${w.y}`;
+      if (here !== soft.last) { soft.last = here; soft.moved = true; soft.still = now; } else if (!soft.still) soft.still = now;
+      if ((soft.moved && now - soft.still > 450) || (!soft.moved && now - soft.at > 2400)) this.flag = undefined;
+    }
     const dots = [] as { x: number; y: number; kind: number }[], a = this.scene.actors, h = { x: 0, y: 0, top: 0 };
     const at = (id: string, fx: number, fy: number) => a.headOf(id, h) ? { x: h.x, y: h.y } : { x: fx + 0.5, y: fy + 0.5 };
     for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
@@ -309,6 +326,7 @@ export class GameView {
         onWalk: (x, y) => this.setFlag(x, y),
         feedback: (kind) => { const b = this.sceneCanvas.getBoundingClientRect(); this.cross.trigger(this.pointer.x - b.left, this.pointer.y - b.top, kind === 'red'); },
       },
+        onApproach: (k, a, b) => this.approachFlag(k, a, b),
     });
     scene.start();
     const stream = this.stream = new RegionStreamer(scene, world);

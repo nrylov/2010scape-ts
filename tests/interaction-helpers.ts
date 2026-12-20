@@ -17,9 +17,9 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   await p.goto(base + '?debug&directlogin=1');
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
-  await p.waitForTimeout(800);
-  await p.mouse.click(512, 438); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-  await p.mouse.click(512, 533);
+  await p.waitForTimeout(7000);
+  await p.mouse.click(512, 308); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+  await p.mouse.click(512, 401);
   // The lobby (W11) sits between login and world: press "Click Here To Play" until the world is entered.
   for (let i = 0; i < 12; i++) {
     if (await p.evaluate(() => document.getElementById('status')!.textContent === 'in world')) break;

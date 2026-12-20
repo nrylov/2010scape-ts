@@ -104,3 +104,22 @@ test('F80 Cancel sends nothing; dispatch click feedback and plugin entries (R81)
   expect(fb).toEqual(['yellow', 'red', 'red']);
   let ran = 0; expect(dispatchEntry(ent(999, { run: () => ran++ }), c as never)).toBe(false); expect(ran).toBe(1);
 });
+
+// Walk-then-act (client uba.a: action packet queued first, then pea.a/bm.a sets the destination flag).
+test('ground-item / NPC / player actions send the action packet, then report the approach target', () => {
+  const log: string[] = [];
+  const c = { send: (op: number, b: Uint8Array) => log.push(`send ${op}:${[...b].join(',')}`), ctrl: () => false, source: () => SRC, selfIndex: () => 9,
+    onApproach: (k: string, a: number, b: number) => log.push(`approach ${k} ${a},${b}`) };
+  expect(dispatchEntry(ent(45, { key: 1511, q: 3222, s: 3218 }), c)).toBe(true);
+  expect(log).toEqual([`send 55:${[0x92, 0x0c, 0xe7, 0x05, 0, 0x96, 0x0c].join(',')}`, 'approach ground 3222,3218']);
+  log.length = 0; dispatchEntry(ent(58, { key: 1511, q: 3222, s: 3218 }), c);
+  expect(log.map(l => l.split(' ')[0])).toEqual(['send', 'approach']);
+  log.length = 0; dispatchEntry(ent(2048, { key: 7 }), c); // de-prioritised NPC op1
+  expect(log[1]).toBe('approach npc 7,0');
+  log.length = 0; dispatchEntry(ent(15, { key: 4 }), c);
+  expect(log[1]).toBe('approach player 4,0');
+  log.length = 0; dispatchEntry(ent(50), c); // Use on self never walks
+  expect(log.length).toBe(1);
+  log.length = 0; dispatchEntry(ent(60, { q: 1, s: 2 }), { ...c, onWalk: () => log.push('walk') });
+  expect(log.some(l => l.startsWith('approach'))).toBe(false);
+});
