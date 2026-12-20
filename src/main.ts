@@ -35,7 +35,7 @@ async function boot() {
   const titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]])));
   (window as any).__titleScene = titleScene;
   login.ui.canvas.style.zIndex = '1';
-  void titleScene.start().then(() => login.ui.painter.forceVisible.clear()).catch(e => console.error('title scene failed', e));
+  void titleScene.start().catch(e => console.error('title scene failed', e)).finally(() => login.revealUi());
   const plugins = new PluginManager();
   for (const p of builtinPlugins()) plugins.register(p);
   (window as any).__pluginPanel = new PluginPanel(plugins);

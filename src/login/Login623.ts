@@ -64,14 +64,34 @@ export class Login623 {
         // varc 1240 = 3: graphics options already configured, so the title skips the "options changed" prompt.
         this.ui.runtime.varcs.set(1240, 3);
         this.session.onEvent = (e) => this.onSessionEvent(e);
-        // 744:4 is the 2D title backdrop (sprite 1407); the original script hides it once the 3D title scene is up.
-        // TODO(milestone 4): remove this stand-in when the animated 3D title scene renders.
-        this.ui.painter.forceVisible.add((LOGIN_INTERFACE << 16) | 4);
+        // 744:4 (sprite 1407) is the static 2D backdrop; the cache scripts show it only when the "Animated background"
+        // option is off (varc 986 = 1) and hide it (transparent) otherwise, so it is never forced. Until the 3D title scene is
+        // ready the UI stays invisible (the stage colour shows) and fades in, like the original's loading-to-title hand-over.
+        this.restoreBackgroundMode();
+        this.ui.canvas.style.opacity = "0";
         this.stage.appendChild(this.ui.canvas);
         this.ui.attachInput(this.stage);
         window.addEventListener("keydown", this.onKeyDown, true);
         window.addEventListener("keypress", this.onKeyPress, true);
         this.timer = window.setInterval(() => this.update(), 20);
+    }
+
+    private static readonly BG_KEY = "rs623-login-static-bg";
+    private bgSaved = -1;
+    /** varc 986: 1 = static 2D login background ("Animated background" unchecked in the options); persisted per browser. */
+    private restoreBackgroundMode() {
+        try { const v = Number(localStorage.getItem(Login623.BG_KEY)); if (v === 1) this.ui.runtime.varcs.set(986, 1); this.bgSaved = v === 1 ? 1 : 0; } catch { this.bgSaved = 0; }
+    }
+    private saveBackgroundMode() {
+        const v = this.ui.runtime.varcs.get(986) === 1 ? 1 : 0;
+        if (v === this.bgSaved) return;
+        this.bgSaved = v;
+        try { localStorage.setItem(Login623.BG_KEY, String(v)); } catch { /* storage unavailable */ }
+    }
+    /** The 3D title scene is up (or failed): reveal the login UI with a short fade. */
+    revealUi() {
+        const st = this.ui.canvas.style;
+        st.transition = "opacity 250ms linear"; st.opacity = "1";
     }
 
     async start() {
@@ -110,6 +130,7 @@ export class Login623 {
     }
 
     private update() {
+        this.saveBackgroundMode();
         this.ui.setLogicalSize(Math.max(1, this.stage.clientWidth), Math.max(1, this.stage.clientHeight));
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;
