@@ -15,7 +15,7 @@ export async function start(name: string, base = process.argv[2] ?? 'http://127.
   const errors: string[] = [];
   const warns: string[] = []; p.on('console', m => { if (m.type() === 'warning' && m.text().includes('rs623 ui') && !m.text().includes('unhandled server opcode')) warns.push(m.text()); });
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
-  await p.goto(base + '?debug');
+  await p.goto(base + '?debug&directlogin=1');
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
   await p.waitForTimeout(800);
   await p.mouse.click(512, 438); await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');

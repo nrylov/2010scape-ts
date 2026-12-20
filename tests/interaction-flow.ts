@@ -174,6 +174,56 @@ const sections: Record<string, () => Promise<void>> = {
     check('Take sent GroundItemOp3 (55) and the logs came back', take.some(x => x.op === 55) && (await itemsOf(93)).includes(1511), { ops: ops(take), inv: await itemsOf(93) });
     check('ground item removed', (await p.evaluate(() => (window as any).__session.world.groundItems.filter((q: any) => q.id === 1511).length)) === 0);
   },
+
+  async objects() {
+    await t.cmd('tele 3206 3210'); await p.waitForTimeout(4500);
+    const objs = () => p.evaluate(() => JSON.stringify([...(window as any).__session.world.objects.entries()].map(([k, o]: any) => [k, o.id]).sort()));
+    const door = await t.scan('Open', 'door', 16);
+    check('found a door by hover scan', !!door, door);
+    const before = await objs(); await t.sent(true);
+    await p.mouse.click(door!.x, door!.y); await p.waitForTimeout(6000);
+    const sent = await t.sent(true);
+    check('Open sent ObjectOp1 (50) for the door', sent.some(x => x.op === 50), ops(sent)); await t.shot('door-opened');
+    console.log('INFO door loc list changed:', (await objs()) !== before, '(the scene worker owns loc swaps; the door here may be unreachable from the spawn)');
+    // stairs: the click is sent and the server walks us there; the plane change itself belongs to the scene worker
+    const st = await t.scan('Climb-up', 'Stairs', 16);
+    if (st) { await t.sent(true); await p.mouse.click(st.x, st.y); await p.waitForTimeout(1500); check('Climb-up sent ObjectOp1 (50)', (await t.sent(true)).some(x => x.op === 50)); }
+  },
+  async walkclose() {
+    await t.cmd('tele 3185 3437'); await p.waitForTimeout(4000);
+    await t.npcOption(44, 'Bank', -1, 0); await p.waitForTimeout(2500);
+    check('bank open before walking', (await t.groups()).includes(762), await t.groups());
+    await t.sent(true); await p.mouse.click(905, 135); await p.waitForTimeout(3500); // minimap: walk
+    const sent = await t.sent(true);
+    check('the client sent a walk and no CloseInterface (42) of its own', sent.some(x => x.op === 39 || x.op === 26) && !sent.some(x => x.op === 42), ops(sent));
+    check('the server closed the bank when the player moved (IfCloseSub)', !(await t.groups()).includes(762) && !(await t.groups()).includes(763), await t.groups()); await t.shot('walk-closed');
+  },
+
+  async chat() {
+    await t.cmd('empty'); await t.cmd('item 1511 1'); await p.waitForTimeout(800);
+    const lines = () => p.evaluate(() => (window as any).__view.ui.commands.chat.lines.slice(0, 6).map((l: any) => ({ type: l.type, text: l.text, name: l.name })));
+    // public chat: typed text + Enter -> packet 34 (colour, effect, smart length, huffman); the server echoes it back as a public message
+    await t.sent(true);
+    await p.keyboard.press('Enter'); await p.keyboard.type('hello world'); await p.keyboard.press('Enter'); await p.waitForTimeout(2000);
+    const sent = await t.sent(true);
+    check('public chat sent packet 34', sent.some(x => x.op === 34), ops(sent));
+    const l1 = await lines();
+    check('the echoed public message is in the chat history as type 2', l1.some((l: any) => l.type === 2 && l.text.trim() === 'hello world'), l1); await t.shot('chat-public');
+    // game message: Examine on an inventory item (server answers with a game message)
+    const lg = (await t.widgetPoint('h.widget.itemId === 1511'))!;
+    await t.menuPick(lg.x, lg.y, 'Examine'); await p.waitForTimeout(1500);
+    const l2 = await lines();
+    check('Examine produced a game message (type 0 or 99-class text)', l2.some((l: any) => l.text.toLowerCase().includes('logs')), l2); await t.shot('chat-game');
+    // chat filter: right-click the Public tab -> Friends / On (CS2 options "On"/"Friends"/"Off"/"Hide"); the client reports packet 20 [public, private, trade]
+    await t.sent(true); await t.menuPick(197, 705, 'Friends'); await p.waitForTimeout(1200);
+    const f = bytes(await t.sent(true), 20);
+    check('Public -> Friends sent packet 20 with public = 1', f.length === 1 && f[0].length === 3 && f[0][0] === 1, f); await t.shot('chat-filter-friends');
+    await t.sent(true); await t.menuPick(197, 705, 'On'); await p.waitForTimeout(1200);
+    const f2 = bytes(await t.sent(true), 20);
+    check('Public -> On sent packet 20 with public = 0', f2.length === 1 && f2[0][0] === 0, f2);
+    await p.mouse.click(120, 698); await p.waitForTimeout(1000); await t.shot('chat-tab-game'); // Game tab hides the public line
+    await p.mouse.click(43, 705); await p.waitForTimeout(500);
+  },
 };
 for (const [name, fn] of Object.entries(sections)) {
   if (only.length && !only.includes(name)) continue;
