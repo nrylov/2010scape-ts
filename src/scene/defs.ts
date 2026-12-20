@@ -204,16 +204,16 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 81) { t.contourType = 2; t.contourParam = r.u8() * 256; } // fga.tb = 2, fga.V = u8 * 256
     else if (op === 88) t.castsShadow = false;
     else if (op === 82 || op === 91 || op === 89 || op === 97 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
-    else if (op === 93) { t.contourType = 3; r.u16(); }
+    else if (op === 93) { t.contourType = 3; t.contourParam = r.u16(); } // fga.V = u16: footprint/clamp bytes of the tilt contour
     else if (op === 94) t.contourType = 4;
-    else if (op === 95) { t.contourType = 5; r.i16(); }
+    else if (op === 95) { t.contourType = 5; t.contourParam = r.i16(); }
     else if (op === 99 || op === 100) r.take(3);
     else if (op === 101 || op === 104) r.u8();
     else if (op === 107) { t.mapFunction = r.u16(); if (t.mapFunction === 65535) t.mapFunction = -1; }
     else if (op === 102) r.u16();
     else if (op === 106) r.take(r.u8() * 3);
     else if (op === 160) r.take(r.u8() * 2);
-    else if (op === 162) { t.contourType = 3; r.take(4); }
+    else if (op === 162) { t.contourType = 3; t.contourParam = r.i32(); }
     else if (op === 163) r.take(4);
     else if (op === 164 || op === 165 || op === 166 || op === 167) r.take(2);
     else if (op === 170 || op === 171) r.smart();

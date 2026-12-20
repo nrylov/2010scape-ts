@@ -62,7 +62,7 @@ await p.evaluate(() => {
       const parts: number[] = [];
       for (const list of scene.data.pickLocs.values()) for (const r of list) if (r.p.id === id && r.p.x === x && r.p.y === y && r.level === world.plane) {
         const m = r.mesh;
-        for (let i = 0; i < m.faces * 3; i++) { const gx = r.px + m.x[i], gz = r.pz + m.z[i], gy = r.py + m.y[i] + (r.contour ? scene.data.groundHeight(gx, gz) - r.py : 0); parts.push(gx, -gy, -gz); }
+        for (let i = 0; i < m.faces * 3; i++) { const gx = r.px + m.x[i], gz = r.pz + m.z[i], gy = r.py + m.y[i] + (r.contour?.type === 1 ? r.contour.heights.floor(gx, gz) - r.py : 0); /* type 1 only (harness approximation) */ parts.push(gx, -gy, -gz); }
       }
       return parts.length ? new Float64Array(parts) : null;
     },

@@ -4,6 +4,7 @@
  * as the client's `wt` loop offset dictates. Vertex transforms replicate `SceneData.buildLocMesh` so the rest pose lines up with the baked one.
  */
 import { GL_CONTRAST_BASE, type SceneData } from '../scene/region.ts';
+import { boundsOf, makeContour, type Contour } from '../scene/contour.ts';
 import type { DecodedModel } from '../scene/model.ts';
 import type { LocType } from '../scene/defs.ts';
 import type { TextureAtlas } from '../render/textures.ts';
@@ -67,6 +68,8 @@ interface Entity {
   tpl?: ModelTemplate; inst?: ModelInstance;
   pre?: { x: Int32Array; y: Int32Array; z: Int32Array }; posed?: { x: Int32Array; y: Int32Array; z: Int32Array }; fin?: { x: Int32Array; y: Int32Array; z: Int32Array };
   seqId: number; seq?: Seq; start: number; lastFrame: number;
+  /** Ground contour built from the rest model's bounds (null = none). */
+  contour?: Contour | null;
 }
 
 export class AnimatedLocs {
@@ -98,7 +101,7 @@ export class AnimatedLocs {
     for (const [k, e] of this.entities) if (!want.has(k)) { e.inst?.free(); this.entities.delete(k); }
     for (const [k, al] of want) {
       const old = this.entities.get(k);
-      if (old) { old.al = al; continue; }
+      if (old) { old.al = al; old.contour = undefined; continue; }
       const e: Entity = { key: k, al, fk: animKey(al.p.plane, al.p.x, al.p.y, al.p.shape), state: 'loading', seqId: -1, start: now, lastFrame: -1 };
       this.entities.set(k, e);
       const ov = this.overrides.get(e.fk);
@@ -149,11 +152,12 @@ export class AnimatedLocs {
           poseModel(e.tpl!.base, fr, e.tpl!.labels, e.posed!);
           placeLocVertices(al.lt, al.modelType, al.rotation, e.posed!, e.fin!); pose = e.fin!;
         } else placeLocVertices(al.lt, al.modelType, al.rotation, e.pre!, e.fin!);
-        const { px, py, pz, contour } = al, data = this.data;
+        const { px, py, pz } = al;
+        if (e.contour === undefined) e.contour = al.contour ? makeContour(al.contour, boundsOf(e.fin!.x, e.fin!.y, e.fin!.z)) : null;
+        const contour = e.contour, v = [0, 0, 0]; // RS model-local vertex <-> GL axes (y, z negated)
         e.inst.upload(pose, undefined, (o) => {
-          const x = o[0], z = -o[2];
-          const c = contour ? data.groundHeight(px + x, pz + z) - py : 0;
-          o[0] = x + px; o[1] = o[1] - py - c; o[2] = o[2] - pz;
+          if (contour) { v[0] = o[0]; v[1] = -o[1]; v[2] = -o[2]; contour(v); o[0] = v[0]; o[1] = -v[1]; o[2] = -v[2]; }
+          o[0] += px; o[1] -= py; o[2] -= pz;
         });
       }
       this.draws.push({ inst: e.inst });

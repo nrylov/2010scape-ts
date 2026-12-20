@@ -1,5 +1,6 @@
 import { bodyFromVertices, hitBody, type Body, type PickView } from './model.ts';
 import type { PickLocRaw } from './types.ts';
+import { contourVertices } from '../scene/contour.ts';
 import type { LocMesh } from '../scene/region.ts';
 import type { SceneHit } from '../menu/scene.ts';
 
@@ -36,7 +37,7 @@ function boundsOf(m: LocMesh) {
  */
 export class LocBodies {
   private cache = new Map<number, { src: PickLocRaw[]; list: Candidate[] }>();
-  constructor(private readonly raw: () => ReadonlyMap<number, PickLocRaw[]>, private readonly groundAt: (x: number, z: number) => number, private readonly accept: (id: number) => boolean) {}
+  constructor(private readonly raw: () => ReadonlyMap<number, PickLocRaw[]>, _groundAt: ((x: number, z: number) => number) | undefined, private readonly accept: (id: number) => boolean) {}
 
   candidates(plane: number): Candidate[] {
     const all: Candidate[] = [];
@@ -53,14 +54,10 @@ export class LocBodies {
   private derive(src: PickLocRaw[]): Candidate[] {
     const out: Candidate[] = [];
     for (const r of src) {
-      const b = boundsOf(r.mesh);
-      let minY = b.minY, maxY = b.maxY;
-      if (r.contour) { // contoured vertices follow the terrain: world Y = -(m.y + ground); local offset = GL y - ground + py
-        let lo = Infinity, hi = -Infinity;
-        for (const x of [b.minX, b.maxX, (b.minX + b.maxX) / 2]) for (const z of [b.minZ, b.maxZ, (b.minZ + b.maxZ) / 2]) { const g = this.groundAt(r.px + x, r.pz - z); if (g < lo) lo = g; if (g > hi) hi = g; }
-        minY = b.minY - hi + r.py; maxY = b.maxY - lo + r.py;
-      }
-      const body: Body = { minX: b.minX, maxX: b.maxX, minY, maxY, minZ: b.minZ, maxZ: b.maxZ, pc: b.pc, yaw: 0, ox: r.px, oy: -r.py, oz: -r.pz };
+      // contoured locs: the same vertex mover as the baked mesh (scene/contour.ts), on the loc's own plane
+      const moved = r.contour ? contourVertices(r.contour, r.mesh.x, r.mesh.y, r.mesh.z, r.mesh.faces * 3) : null;
+      const b = moved ? bodyFromVertices(moved.x, moved.y, moved.z) : boundsOf(r.mesh);
+      const body: Body = { minX: b.minX, maxX: b.maxX, minY: b.minY, maxY: b.maxY, minZ: b.minZ, maxZ: b.maxZ, pc: b.pc, yaw: 0, ox: r.px, oy: -r.py, oz: -r.pz };
       out.push({ hit: { kind: 'loc', id: r.p.id, x: r.p.x, y: r.p.y, plane: r.p.plane }, body, level: r.level, key: `${r.p.x},${r.p.y},${r.p.plane},${r.p.id},${r.p.shape},${r.p.rotation}` });
     }
     return out;

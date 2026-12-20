@@ -13,6 +13,7 @@ import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUn
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
 import { decodeModel, type DecodedModel } from './model.ts';
 import { SceneReader } from './binary.ts';
+import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type ContourHeights, type ContourSpec } from './contour.ts';
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
@@ -436,7 +437,7 @@ export class SceneData {
     const wallsAt = new Map<number, LocType>();
     for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.type);
 
-    const draw: { q: Prepared; mesh: LocMesh | null; px: number; pz: number; py: number; type: number; rotation: number; contour: boolean }[] = [];
+    const draw: { q: Prepared; mesh: LocMesh | null; px: number; pz: number; py: number; type: number; rotation: number; contour: ContourSpec | null }[] = [];
     const heightAtCorner = (hp: number, x: number, y: number) => this.height(hp, x, y);
     for (const q of prepared) {
       await slice();
@@ -450,7 +451,7 @@ export class SceneData {
       const shape = p.shape, rot = p.rotation;
       const add = (modelType: number, rotation: number, px: number, pz: number) => {
         const m = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
-        draw.push({ q, mesh: m, px, pz, py: centerHeight, type: modelType, rotation, contour: lt.contourType === 1 });
+        draw.push({ q, mesh: m, px, pz, py: centerHeight, type: modelType, rotation, contour: contourSpec(lt, this.contourHeights(hp), px, centerHeight, pz) });
       };
       const occ = (x: number, y: number, v: number) => setOcc(x, y, v);
       if (shape === 22) add(22, rot, tileCx, tileCz);
@@ -544,7 +545,7 @@ export class SceneData {
       if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
       if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
       opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
-      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.q.type, d.q.heightPlane, opaque, alpha, emit));
+      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit));
     }
 
     if (animated.length || this.animLocs.has((plane << 16) | (sx << 8) | sy)) { if (animated.length) this.animLocs.set((plane << 16) | (sx << 8) | sy, animated); else this.animLocs.delete((plane << 16) | (sx << 8) | sy); this.animRev++; }
@@ -828,45 +829,27 @@ export class SceneData {
     return lit;
   }
 
-  private emitLoc(m: LocMesh, px: number, py: number, pz: number, lt: LocType, hp: number, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
-    const contour = this.locContour(lt, m.y, hp, px, py, pz);
+  private emitLoc(m: LocMesh, px: number, py: number, pz: number, spec: ContourSpec | null, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
+    const contour = spec && makeContour(spec, boundsOf(m.x, m.y, m.z, m.faces * 3)), v = [0, 0, 0];
     for (let f = 0; f < m.faces; f++) {
       const w = m.alpha[f] < 255 ? alpha : opaque;
       for (let k = 0; k < 3; k++) {
         const i = f * 3 + k;
-        let y = py + m.y[i];
-        if (contour) y += contour(m.x[i], m.y[i], m.z[i]);
-        emit(w, px + m.x[i], y, pz + m.z[i], m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], 0, m.lightScale);
+        let x = m.x[i], y = m.y[i], z = m.z[i];
+        if (contour) { v[0] = x; v[1] = y; v[2] = z; contour(v); x = v[0]; y = v[1]; z = v[2]; }
+        emit(w, px + x, py + y, pz + z, m.nx[i], m.ny[i], m.nz[i], m.unlit[i], m.baked[i], m.alpha[f], 255, m.u[i], m.v[i], m.material[f], 0, m.lightScale);
       }
     }
   }
 
-  /** Bilinear ground height of one plane's heightmap at a world position (scene units, 1 tile = 128; client i.a(true, x, z)). */
+  /** Client `i.a(true, x, z)`: integer bilinear ground height of one plane's heightmap at a world position (scene units, 1 tile = 128). */
   planeGroundHeight(plane: number, worldX: number, worldZ: number): number {
-    const tx = Math.floor(worldX / TILE), ty = Math.floor(worldZ / TILE), fx = worldX - tx * TILE, fy = worldZ - ty * TILE;
-    const h = (x: number, y: number) => this.height(plane, x, y);
-    return ((h(tx, ty) * (TILE - fx) + h(tx + 1, ty) * fx) * (TILE - fy) + (h(tx, ty + 1) * (TILE - fx) + h(tx + 1, ty + 1) * fx) * fy) / (TILE * TILE);
+    return bilinearGround((x, y) => this.height(plane, x, y), worldX, worldZ);
   }
 
-  /**
-   * ji.ba ground contouring of a placed loc model (fga.E/fga.M pass fga.tb / fga.V): returns the y offset of a model-local vertex
-   * (RS axes, y up-negative), or null when the loc does not contour. The heights are those of the loc's OWN plane (the client's i2 is the
-   * placement plane's heightmap), not the viewer's: the stacked title-scene forest (planes 0/1/2 on the same tiles) collapsed onto plane 0
-   * when the player's floor was used. Type 1 follows the ground everywhere; type 2 fades the ground offset out linearly from the model's
-   * base (y = 0) up to param / 65536 of its height (Rb = min y). Types 3-5 (area/ceiling contours) are not implemented (no-op).
-   */
-  locContour(lt: Pick<LocType, 'contourType' | 'contourParam'>, ys: ArrayLike<number>, plane: number, px: number, py: number, pz: number): ((x: number, y: number, z: number) => number) | null {
-    if (lt.contourType === 1) return (x, _y, z) => this.planeGroundHeight(plane, px + x, pz + z) - py;
-    if (lt.contourType === 2) {
-      const V = lt.contourParam; let minY = 0;
-      for (let i = 0; i < ys.length; i++) if (ys[i] < minY) minY = ys[i];
-      if (minY === 0 || V <= 0) return null;
-      return (x, y, z) => {
-        const f = Math.trunc((y * 65536) / minY);
-        return V > f ? Math.trunc(((V - f) * (this.planeGroundHeight(plane, px + x, pz + z) - py)) / V) : 0;
-      };
-    }
-    return null;
+  /** Floor (the loc's own plane) and ceiling (plane + 1, none on plane 3) heightmaps for loc contouring; see scene/contour.ts. */
+  contourHeights(plane: number): ContourHeights {
+    return { floor: (x, z) => this.planeGroundHeight(plane, x, z), ceiling: plane < 3 ? (x, z) => this.planeGroundHeight(plane + 1, x, z) : null };
   }
 }
 
