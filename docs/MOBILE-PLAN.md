@@ -137,14 +137,24 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
 - **Wired**: mobile hotkeys (`hotkey-<glyph>`, fallbacks `plugin-config` for Plugins and `plugin-search` for the magnifier), side stones
   (`stone-bg`/`stone-bg-selected` backgrounds with the original stone icon centred; selected = the open panel's stone), plugin sidebar
   (configuration and hide buttons, `SidebarPanelSpec.packIcon` for panel buttons; the XP tracker uses `plugin-xp-overall`).
-  Not wired yet: `tap-marker`, `long-press-ring`, `hotkey-fullscreen/settings/logout/world-switch`, `app-icon-*` (PWA manifest).
+  Also wired: `tap-marker` (brief pulse at a tap) and `long-press-ring` (ring closing in while a finger is held; `src/mobile/feedback.ts`, hooked
+  into `TouchInput`; absent pack = nothing drawn), and the More menu's icon row (`hotkey-fullscreen/settings/logout`; Settings taps the original Options
+  stone, Logout the original Exit button = the Exit to Lobby/Login panel). `hotkey-world-switch` is imported but unused: 623 has no in-game world
+  switcher (the lobby world list is reached through Exit to Lobby). Not wired: `app-icon-*` (PWA manifest uses our own committed icons).
+- **Extracting the OSRS art (operator-local)**: `bun tools/extract-osrs-sprites.ts --mobile` reads the OSRS flat-file cache (default
+  `~/Repositories/newserver/caches/osrs-243_2026-11-26`, read only) and writes named PNGs to ignored `local/mobile-assets-src/osrs/`; then
+  `bun tools/import-mobile-assets.ts local/mobile-assets-src/osrs` imports them. `--list`, `--ids 1612-1621` (raw `<group>-<frame>.png`) and
+  `--interfaces 601,892,897` (sprite ids used by OSRS interface components) help find more. Sources of the ids: interface 601 `TOPLEVEL_OSM`
+  (stone backgrounds 5767 idle / 5769 open; side-tab icons 898-910, 168, 1709, 4795, 3560), 897/898 `ORBS_OSM` (round buttons 5794-5796),
+  `CLICKCIRCLE_FILLED/OUTLINE` 1625/1626 (tap marker / long-press ring, first frame), 4795 keyboard, 5798 plug, 908 wrench, 1191 door, 3020 globe.
+  Families imported as `tab-<group>`, `prayer-<group>` (100-154: prayer on/off/disabled variants, names not decoded), `status-<group>` (502-577,
+  1059-1069: orb, poison/venom/status and similar icons). No OSRS sprite was found for chat, panel/enlarge, drag, more or collapse/expand
+  (code-drawn glyphs stay); `OSM_*` 1615-1621 are tutorial overlays (large illustrations) and were not imported.
 - **Sources searched (Dec 2026, read only)**: `~/Repositories/newserver/packages/client-web` (Scorpia web client: `public/runelite/` RuneLite sidebar
   + 24 skill icons incl. sailing, `build/gameframe317/` 317-era frame pieces, `mode-icons/` chat crowns), `~/Repositories/tsps/client/public/runelite`
   (same plus Quest Helper icons), `scorpia-web` (site logo/favicon/banners only), `2010scape-client-mobile-osrs` (PWA icons 192/512, docs
-  screenshots), `rs2011-ts` (docs screenshots only). **None contains OSRS-Mobile hotkey icons, mobile stone frames, tap/long-press art, or
-  prayer/status/potion icons as files**: the Scorpia client reads OSRS-Mobile art (sprite ids such as `OSM_*` 1615-1621, `KEYBOARD_KEY_*`
-  1612-1614, in `runelite/api/gameval/SpriteID.ts`) at run time from the Jagex OSRS cache in `newserver/caches/`. Extracting those means decoding
-  OSRS cache archive 8 into PNGs and dropping them into a source dir under the names above; not done here.
+  screenshots), `rs2011-ts` (docs screenshots only). **None contains the OSRS-Mobile art as files**: the Scorpia client reads it at run time from the Jagex OSRS cache in `newserver/caches/`
+  (`runelite/api/gameval/SpriteID.ts` names only a few ids); `tools/extract-osrs-sprites.ts` (above) decodes it from there.
 - **Licence**: RuneLite icons are BSD-2-Clause (RuneLite contributors), but the art they depict (skills, notes, config) follows Jagex's look;
   OSRS cache sprites, `gameframe317` and all Jagex-derived art are Jagex property. Nothing from the pack is committed; each operator imports their
   own copy locally. Keep the RuneLite `LICENSE.md` next to any redistributed copy of those files. Our own PWA icons are project art.

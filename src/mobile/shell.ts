@@ -14,6 +14,7 @@ import { TouchInput, SHELL_ATTR, type TouchSurface } from './touch.ts';
 import { VirtualKeyboard, pressKey } from './keyboard.ts';
 import { drawGlyph, type Glyph, STONE_BG, STONE_EDGE, STONE_HI, GOLD, PARCH } from './icons.ts';
 import { overlaySprites } from '../cache/overlaySprites.ts';
+import { PackFeedback } from './feedback.ts';
 import { storeChoice, storedChoice, type MobileChoice } from './mode.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
@@ -43,14 +44,16 @@ html.rs-mobile #stage{touch-action:none}
 .rsm-stone canvas{image-rendering:pixelated;pointer-events:none}
 .rsm-mag{position:fixed;z-index:40;touch-action:none;image-rendering:auto;border:2px solid ${STONE_EDGE};box-sizing:content-box;background:#000;display:none}
 .rsm-dock{position:fixed;z-index:39;background:#000}
-.rsm-more{position:fixed;z-index:70;display:none;flex-direction:column;gap:6px;padding:10px;background:${STONE_BG};border:2px solid ${STONE_EDGE};border-radius:6px;font:14px Verdana,Arial,sans-serif;color:${PARCH};min-width:220px}
-.rsm-more.open{display:flex}.rsm-more button{min-height:44px;font:inherit;color:${PARCH};background:${STONE_HI};border:2px solid ${STONE_EDGE};border-radius:5px;text-align:left;padding:0 10px}
+.rsm-more{position:fixed;z-index:70;display:none;flex-direction:column;gap:6px;padding:10px;background:${STONE_BG};border:2px solid ${STONE_EDGE};border-radius:6px;font:14px Verdana,Arial,sans-serif;color:${PARCH};min-width:220px;max-height:calc(100% - 12px);max-height:calc(100dvh - 12px);overflow-y:auto;box-sizing:border-box}
+.rsm-more.open{display:flex}.rsm-more button{min-height:44px;flex:none;font:inherit;color:${PARCH};background:${STONE_HI};border:2px solid ${STONE_EDGE};border-radius:5px;text-align:left;padding:0 10px}
+.rsm-quick{display:flex;gap:8px}.rsm-quick button{width:52px;min-height:44px;padding:0;display:flex;align-items:center;justify-content:center;text-align:center}.rsm-quick button:disabled{opacity:.4}.rsm-quick canvas{pointer-events:none}
 .rsm-more b{color:${GOLD};font-size:13px}
 `;
 
 export class MobileShell {
   readonly touch: TouchInput;
   readonly keyboard = new VirtualKeyboard();
+  private readonly feedback = new PackFeedback();
   layout?: MobileLayout;
   private prefs: UiPrefs = { collapsed: false, magnify: null, chat: false, invertX: false, invertY: false, drag: false };
   private readonly style = document.createElement('style');
@@ -78,11 +81,11 @@ export class MobileShell {
     this.stoneRail.append(this.stoneGrid);
     document.body.append(this.dockBg, this.hotRail, this.stoneRail, this.panelMag, this.chatMag, this.more);
     this.mags.set(this.panelMag, {}); this.mags.set(this.chatMag, {});
-    this.touch = new TouchInput({ stage: d.stage, surface: () => this.surface(), camera: (y, p, z) => d.plugins.nudgeCamera(y, p, z), invert: () => ({ x: this.prefs.invertX, y: this.prefs.invertY }) });
+    this.touch = new TouchInput({ stage: d.stage, surface: () => this.surface(), camera: (y, p, z) => d.plugins.nudgeCamera(y, p, z), invert: () => ({ x: this.prefs.invertX, y: this.prefs.invertY }), feedback: this.feedback });
     for (const m of this.mags.keys()) this.touch.setRemap(m, () => this.mapper(m));
     d.sidebar.setDrawer(true);
     this.buildHotkeys(); this.buildStones(); this.buildMore();
-    this.offs.push(overlaySprites.onChange(() => this.paintHotkeys())); // the optional icon pack arrives after the shell is built
+    this.offs.push(overlaySprites.onChange(() => { this.paintHotkeys(); this.feedback.reset(); this.renderMore(); })); // the optional icon pack arrives after the shell is built
     const onResize = () => this.apply();
     window.addEventListener('resize', onResize); window.addEventListener('orientationchange', onResize);
     this.offs.push(() => { window.removeEventListener('resize', onResize); window.removeEventListener('orientationchange', onResize); });
@@ -180,7 +183,7 @@ export class MobileShell {
     add('drag', 'drag', 'Drag items (instead of scrolling lists)', () => { this.prefs.drag = !this.prefs.drag; this.save(); });
     add('plugins', 'plugins', 'Plugins', () => { this.more.classList.remove('open'); this.d.sidebar.drawerOpen = !this.d.sidebar.drawerOpen; });
     add('collapse', 'collapse', 'Collapse side stones', () => { this.prefs.collapsed = !this.prefs.collapsed; this.save(); this.apply(); });
-    add('more', 'more', 'More', () => { this.d.sidebar.drawerOpen = false; this.more.classList.toggle('open'); this.placeMore(); });
+    add('more', 'more', 'More', () => { this.d.sidebar.drawerOpen = false; this.renderMore(); this.more.classList.toggle('open'); this.placeMore(); });
     this.paintHotkeys();
   }
   private paintHotkeys() {
@@ -328,6 +331,7 @@ export class MobileShell {
   private renderMore() {
     const m = this.more; m.replaceChildren();
     const title = document.createElement('b'); title.textContent = 'Mobile'; m.append(title);
+    m.append(this.quickRow());
     const item = (label: string, act: () => void) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.onclick = () => { act(); this.renderMore(); this.paintHotkeys(); }; m.append(b); };
     item(`Invert camera X: ${this.prefs.invertX ? 'on' : 'off'}`, () => { this.prefs.invertX = !this.prefs.invertX; this.save(); });
     item(`Invert camera Y: ${this.prefs.invertY ? 'on' : 'off'}`, () => { this.prefs.invertY = !this.prefs.invertY; this.save(); });
@@ -338,6 +342,30 @@ export class MobileShell {
     item(`Mobile mode: ${cur} (applies on reload)`, () => storeChoice(next[cur]));
     item('Reset layout', () => { this.key = ''; this.apply(true); });
     item('Close', () => m.classList.remove('open'));
+  }
+  /** Icon row (OSRS Mobile style): fullscreen, settings and logout. The icons come from the overlay pack (hotkey-<name>) else the code-drawn glyphs.
+   *  Settings opens the original Options stone, Logout the original Exit panel (Exit to Lobby / Login, where the lobby offers the world list). */
+  private quickRow(): HTMLElement {
+    const row = document.createElement('div'); row.className = 'rsm-quick';
+    const add = (g: Glyph, label: string, enabled: boolean, act: () => void) => {
+      const b = document.createElement('button'); b.type = 'button'; b.dataset.quick = g; b.title = label; b.setAttribute('aria-label', label); b.disabled = !enabled;
+      const size = 28, dpr = devicePixelRatio || 1, c = document.createElement('canvas'); c.width = c.height = Math.round(size * dpr); c.style.width = c.style.height = `${size}px`;
+      const x = c.getContext('2d')!; x.setTransform(dpr, 0, 0, dpr, 0, 0); const pack = packGlyph(g);
+      if (pack) { x.imageSmoothingEnabled = pack.width * 2 > size * dpr; const s = Math.min(size / pack.width, size / pack.height, Math.max(1, Math.floor(size / Math.max(pack.width, pack.height)))), w = pack.width * s, h = pack.height * s; x.drawImage(pack, (size - w) / 2, (size - h) / 2, w, h); }
+      else drawGlyph(x, g, size);
+      b.append(c); b.onclick = () => { act(); this.more.classList.remove('open'); }; row.append(b);
+    };
+    if (document.fullscreenEnabled) add('fullscreen', 'Fullscreen', true, () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); });
+    add('settings', 'Settings', this.inGame, () => this.tapStone('Options'));
+    add('logout', 'Logout', this.inGame, () => this.tapOption('Exit'));
+    return row;
+  }
+  /** Taps the original widget whose first option is `name` (e.g. the frame's Exit button). */
+  tapOption(name: string) {
+    const ui = this.ui(); if (!ui) return false;
+    const h = (ui.painter.hits as unknown as Hit[]).find(q => q.widget.id >>> 16 === ui.runtime.state.top && q.widget.childIndex < 0 && q.widget.options?.[0] === name); if (!h) return false;
+    const r = ui.canvas.getBoundingClientRect(), k = r.width / ui.canvas.width;
+    this.touch.tapAt(r.left + (h.x + h.w / 2) * k, r.top + (h.y + h.h / 2) * k); return true;
   }
   private placeMore() {
     const b = this.hot.get('more')!.getBoundingClientRect(), m = this.more.style;
@@ -360,7 +388,7 @@ export class MobileShell {
   private el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] { const e = document.createElement(tag); e.className = cls; e.setAttribute(SHELL_ATTR, ''); return e; }
   dispose() {
     cancelAnimationFrame(this.raf); clearInterval(this.poll); for (const f of this.offs) f();
-    this.touch.dispose(); this.keyboard.dispose(); this.d.sidebar.setDrawer(false);
+    this.touch.dispose(); this.feedback.dispose(); this.keyboard.dispose(); this.d.sidebar.setDrawer(false);
     for (const e of [this.style, this.hotRail, this.stoneRail, this.dockBg, this.panelMag, this.chatMag, this.more]) e.remove();
     document.documentElement.classList.remove('rs-mobile');
     Object.assign(this.d.stage.style, { left: '', top: '', width: '', height: '', right: '', bottom: '' });

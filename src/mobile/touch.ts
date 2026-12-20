@@ -5,6 +5,7 @@
  * ordinary events. Shell elements (data-mobile-shell) are never targets.
  */
 import { GestureMachine, type Action, type TouchCtx, DEFAULT_GESTURES } from './gestures.ts';
+import type { TouchFeedback } from './feedback.ts';
 
 /** What is under a client point on the current surface (game or login screen). */
 export interface TouchSurface {
@@ -21,6 +22,8 @@ export interface TouchOptions {
   camera: (dYaw: number, dPitch: number, zoom: number) => void;
   /** camera drag direction: +1 = finger right turns like the Left arrow, finger down tilts like the Up arrow */
   invert?: () => { x: boolean; y: boolean };
+  /** optional visual feedback (tap marker, long-press ring from the overlay pack) */
+  feedback?: TouchFeedback;
 }
 type Mapper = (x: number, y: number) => { x: number; y: number };
 /** Returns the point mapping of a magnifier as it is now (frozen for the whole gesture), or null when it shows nothing. */
@@ -37,6 +40,8 @@ export class TouchInput {
   private timer = 0;
   private leaveTimer = 0;
   private scrollAcc = 0;
+  /** raw client position of the latest touch event (feedback is drawn under the finger, not at the remapped point) */
+  private finger = { x: 0, y: 0 };
   private readonly offs: (() => void)[] = [];
   /** last synthetic actions, for tests (window.__mobile.touch.log) */
   readonly log: string[] = [];
@@ -77,6 +82,7 @@ export class TouchInput {
       }
     } else if (!this.machine.active) return;
     e.preventDefault();
+    this.finger = { x: e.clientX, y: e.clientY };
     const p = this.map(e.clientX, e.clientY);
     const t = performance.now(), id = e.pointerId;
     const s = this.o.surface();
@@ -84,6 +90,7 @@ export class TouchInput {
     else if (kind === 'move') this.run(this.machine.move(id, p.x, p.y, t));
     else this.run(this.machine.up(id, p.x, p.y, t));
     this.arm();
+    if (kind === 'down' && this.o.feedback) { const ms = this.machine.longPressIn(performance.now()); if (ms >= 0) this.o.feedback.press(e.clientX, e.clientY, ms); }
   }
   private map(x: number, y: number) { return this.remap ? this.remap(x, y) : { x, y }; }
   private arm() {
@@ -94,9 +101,10 @@ export class TouchInput {
 
   /** Executes gesture actions as synthetic desktop input. */
   run(actions: Action[]) {
-    const s = this.o.surface();
+    const s = this.o.surface(), fx = this.o.feedback;
     for (const a of actions) {
-      this.log.push(a.type); if (this.log.length > 200) this.log.splice(0, 100);
+      this.log.push(a.type);
+      if (fx) { if (a.type === 'click') fx.tap(this.finger.x, this.finger.y); else if (a.type === 'menu') fx.menu(this.finger.x, this.finger.y); else if (a.type !== 'hover') fx.cancel(); } if (this.log.length > 200) this.log.splice(0, 100);
       switch (a.type) {
         case 'hover': this.mouse('mousemove', a.x, a.y, 0, 0); break;
         case 'click':

@@ -1,6 +1,6 @@
 /** Hotkey glyphs drawn in TS (no Jagex art): simple strokes in the 623 stone palette, rendered into a canvas at device resolution.
  *  An overlay asset pack (docs/MOBILE-PLAN.md section 9) may replace them later. */
-export type Glyph = 'keyboard' | 'chat' | 'panel' | 'drag' | 'plugins' | 'more' | 'collapse' | 'expand';
+export type Glyph = 'keyboard' | 'chat' | 'panel' | 'drag' | 'plugins' | 'more' | 'collapse' | 'expand' | 'fullscreen' | 'settings' | 'logout' | 'world-switch';
 export const STONE_BG = '#3e3529', STONE_EDGE = '#1c150c', STONE_HI = '#5a4a36', GOLD = '#ff981f', PARCH = '#e8d9b0';
 
 export function drawGlyph(c: CanvasRenderingContext2D, g: Glyph, size: number, on = false) {
@@ -38,6 +38,21 @@ export function drawGlyph(c: CanvasRenderingContext2D, g: Glyph, size: number, o
     case 'plugins': {
       for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; c.moveTo(12 * u + Math.cos(a) * 6 * u, 12 * u + Math.sin(a) * 6 * u); c.lineTo(12 * u + Math.cos(a) * 9 * u, 12 * u + Math.sin(a) * 9 * u); }
       c.stroke(); c.beginPath(); c.arc(12 * u, 12 * u, 6 * u, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.arc(12 * u, 12 * u, 2.5 * u, 0, Math.PI * 2); c.stroke(); break;
+    }
+    case 'fullscreen': {
+      for (const [x, y, dx, dy] of [[4, 4, 1, 1], [20, 4, -1, 1], [4, 20, 1, -1], [20, 20, -1, -1]] as const) { c.moveTo(...P(x + 6 * dx, y)); c.lineTo(...P(x, y)); c.lineTo(...P(x, y + 6 * dy)); }
+      c.stroke(); break;
+    }
+    case 'settings': {
+      for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; c.moveTo(12 * u + Math.cos(a) * 6.5 * u, 12 * u + Math.sin(a) * 6.5 * u); c.lineTo(12 * u + Math.cos(a) * 9 * u, 12 * u + Math.sin(a) * 9 * u); }
+      c.stroke(); c.beginPath(); c.arc(12 * u, 12 * u, 6 * u, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.arc(12 * u, 12 * u, 2.5 * u, 0, Math.PI * 2); c.stroke(); break;
+    }
+    case 'logout': {
+      c.moveTo(...P(10, 4)); c.lineTo(...P(4, 4)); c.lineTo(...P(4, 20)); c.lineTo(...P(10, 20)); c.moveTo(...P(9, 12)); c.lineTo(...P(20, 12)); c.moveTo(...P(16, 8)); c.lineTo(...P(20, 12)); c.lineTo(...P(16, 16)); c.stroke(); break;
+    }
+    case 'world-switch': {
+      c.arc(12 * u, 12 * u, 8 * u, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.ellipse(12 * u, 12 * u, 3.5 * u, 8 * u, 0, 0, Math.PI * 2); c.stroke();
+      c.beginPath(); c.moveTo(...P(4, 12)); c.lineTo(...P(20, 12)); c.stroke(); break;
     }
     case 'more': { for (const x of [6, 12, 18]) { c.beginPath(); c.arc(x * u, 12 * u, 2 * u, 0, Math.PI * 2); c.fill(); } break; }
     case 'collapse': case 'expand': {

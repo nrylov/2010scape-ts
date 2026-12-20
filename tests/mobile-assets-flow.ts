@@ -21,12 +21,13 @@ function solid(w: number, h: number, [r, g, b]: number[]): Buffer {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 const MAGENTA = [255, 0, 255], STONE = [20, 60, 200], SEL = [20, 200, 60];
-const HOT = ['keyboard', 'chat', 'panel', 'drag', 'plugins', 'more', 'collapse', 'expand'];
+const HOT = ['keyboard', 'chat', 'panel', 'drag', 'plugins', 'more', 'collapse', 'expand', 'fullscreen', 'settings', 'logout', 'world-switch'];
 
 function makePack(): string {
   const src = 'local/_mobile-assets-src', out = 'local/mobile-assets-test';
   rmSync(src, { recursive: true, force: true }); mkdirSync(src, { recursive: true });
   for (const h of HOT) writeFileSync(`${src}/hotkey-${h}.png`, solid(32, 32, MAGENTA));
+  writeFileSync(`${src}/tap-marker.png`, solid(26, 26, [255, 255, 0])); writeFileSync(`${src}/long-press-ring.png`, solid(26, 26, [255, 128, 0]));
   writeFileSync(`${src}/stone-bg.png`, solid(44, 54, STONE)); writeFileSync(`${src}/stone-bg-selected.png`, solid(44, 54, SEL));
   const real = 'local/mobile-assets';
   if (existsSync(`${real}/manifest.json`)) { mkdirSync(`${src}/real`); for (const n of ['plugin-xp-overall', 'plugin-config', 'skill-attack']) cpSync(`${real}/${n}.png`, `${src}/real/${n}.png`); }
@@ -38,7 +39,7 @@ function server(dir: string): Promise<ChildProcess> {
   const c = spawn('bunx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], { env: { ...process.env, PREVIEW_PORT: String(PORT), MOBILE_ASSETS_DIR: dir }, stdio: 'ignore' });
   return new Promise((res, rej) => { const t0 = Date.now(), poll = async () => { try { if ((await fetch(`http://127.0.0.1:${PORT}/`)).ok) return res(c); } catch { /* not yet */ } if (Date.now() - t0 > 20000) return rej(new Error('preview did not start')); setTimeout(poll, 300); }; poll(); });
 }
-const hotHas = (p: Page, k: string, rgb: number[]) => p.evaluate(([k, rgb]) => { const c = document.querySelector<HTMLCanvasElement>(`[data-hot="${k}"] canvas`)!; const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; for (let i = 0; i < d.length; i += 4) if (d[i] === rgb[0] && d[i + 1] === rgb[1] && d[i + 2] === rgb[2] && d[i + 3] > 200) return true; return false; }, [k, rgb] as const);
+const hotHas = (p: Page, k: string, rgb: number[], sel = 'hot') => p.evaluate(([k, rgb, sel]) => { const c = document.querySelector<HTMLCanvasElement>(`[data-${sel}="${k}"] canvas`)!; const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; for (let i = 0; i < d.length; i += 4) if (d[i] === rgb[0] && d[i + 1] === rgb[1] && d[i + 2] === rgb[2] && d[i + 3] > 200) return true; return false; }, [k, rgb, sel] as const);
 
 async function variant(tag: 'with' | 'without', dir: string, b: Awaited<ReturnType<typeof webkit.launch>>) {
   const srv = await server(dir);
@@ -84,6 +85,15 @@ async function variant(tag: 'with' | 'without', dir: string, b: Awaited<ReturnTy
     const tb = await p.evaluate(() => ({ packCanvases: document.querySelectorAll('.rsb-tools canvas.rsb-pack').length, xp: !!document.querySelector('.rsb-tools [data-panel$="panel"] canvas.rsb-pack'), buttons: document.querySelectorAll('.rsb-tools button').length }));
     check(`${tag}: plugin toolbar ${pack ? 'shows pack icons (xp tracker + configuration)' : 'keeps text/gear icons'}`, pack ? tb.xp && tb.packCanvases >= 1 : tb.packCanvases === 0, JSON.stringify(tb));
     await p.screenshot({ path: `local/mobile-assets-${tag}-plugins.png` });
+    // More menu quick row (settings/logout icons) and the long-press ring
+    await p.locator('[data-hot="more"]').tap(); await wait(p, 500);
+    check(`${tag}: More menu quick row ${pack ? 'uses the pack icons' : 'keeps the code-drawn glyphs'} (settings, logout)`, (await hotHas(p, 'settings', MAGENTA, 'quick')) === pack && (await hotHas(p, 'logout', MAGENTA, 'quick')) === pack);
+    await p.locator('[data-hot="more"]').tap(); await wait(p, 300);
+    const st0 = await p.evaluate(() => { const r = document.getElementById('stage')!.getBoundingClientRect(); return { x: r.left + r.width / 3, y: r.top + r.height / 3 }; });
+    await p.evaluate(([x, y]) => document.getElementById('stage')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true })), [st0.x, st0.y] as const); await wait(p, 150);
+    const ring = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-mobile-shell]')].some(e => e.tagName === 'CANVAS' && e.style.zIndex === '60' && e.style.display === 'block'));
+    check(`${tag}: long-press ring ${pack ? 'shows while a finger is held' : 'is absent'}`, ring === pack);
+    await p.evaluate(([x, y]) => document.getElementById('stage')!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true })), [st0.x, st0.y] as const);
     await ctx.close();
   } finally { srv.kill(); }
 }
