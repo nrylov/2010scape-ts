@@ -4,6 +4,7 @@ import { crc32 } from './crc32.ts';
 import { whirlpool } from './whirlpool.ts';
 import { time } from '../scene/prof.ts';
 import { decodeReferenceTable, splitGroup, type ReferenceTable } from './reference.ts';
+import { openGroupStore, type GroupStore } from './store.ts';
 
 export interface PublicKey { modulus: string; exponent?: string; }
 export interface GroupSource { request(archive: number, group: number): Promise<Uint8Array>; }
@@ -33,7 +34,24 @@ export class CacheRepository {
   private master?: MasterEntry[];
   private tables = new Map<number, Promise<ReferenceTable>>();
   private groups = new Map<string, Promise<Map<number, Uint8Array>>>();
-  constructor(private readonly source: GroupSource, private readonly signingKey: PublicKey) {}
+  /** network requests vs. containers served by the persistent store (verified the same way) */
+  readonly stats = { network: 0, stored: 0, storeRejected: 0 };
+  /** `store`: persistent raw-container store (IndexedDB in browsers, see store.ts); null disables it */
+  constructor(private readonly source: GroupSource, private readonly signingKey: PublicKey, private readonly store: GroupStore | null | undefined = openGroupStore()) { if (typeof window !== 'undefined') (window as any).__js5 = this; }
+  get storeStats() { return this.store?.stats; }
+  /**
+   * The raw container of (archive, group) whose reference entry has `crc`: from the persistent store when it holds a copy that passes
+   * `verify`, else from the server (stored after it passes `verify`). `verify` throws on a mismatch.
+   */
+  private async fetchVerified(archive: number, group: number, crc: number, verify: (raw: Uint8Array) => void): Promise<Uint8Array> {
+    const kept = await this.store?.get(archive, group, crc);
+    if (kept) { try { verify(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } }
+    this.stats.network++;
+    const raw = await this.source.request(archive, group);
+    verify(raw);
+    this.store?.put(archive, group, crc, raw);
+    return raw;
+  }
   async initialise() { this.master = verifyMaster(await decodeContainer(await this.source.request(255, 255)), this.signingKey); return this.master.length; }
   table(archive: number): Promise<ReferenceTable> {
     let table = this.tables.get(archive);
@@ -41,8 +59,7 @@ export class CacheRepository {
       table = (async () => {
         const entry = this.master?.[archive];
         if (!entry || !entry.crc && entry.hash.every(byte => byte === 0)) throw new Error(`Archive ${archive} is absent`);
-        const raw = await this.source.request(255, archive);
-        if (crc32(raw) !== entry.crc || !same(time('cache.whirlpool(table)', () => whirlpool(raw)), entry.hash)) throw new Error(`Archive ${archive} checksum failed`);
+        const raw = await this.fetchVerified(255, archive, entry.crc, raw => { if (crc32(raw) !== entry.crc || !same(time('cache.whirlpool(table)', () => whirlpool(raw)), entry.hash)) throw new Error(`Archive ${archive} checksum failed`); });
         const plain = await decodeContainer(raw), decoded = time('cache.refTable', () => decodeReferenceTable(plain));
         if (decoded.version !== entry.version) throw new Error(`Archive ${archive} version mismatch`);
         return decoded;
@@ -59,8 +76,7 @@ export class CacheRepository {
       result = (async () => {
         const table = await this.table(archive), entry = table.groups.get(group);
         if (!entry) throw new Error(`Cache group ${cacheKey} is absent`);
-        const raw = await this.source.request(archive, group);
-        if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`);
+        const raw = await this.fetchVerified(archive, group, entry.crc, raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`); });
         let bytes = raw;
         if (key && (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295))) throw new Error('Invalid map XTEA key');
         if (key?.some(k => k !== 0)) {
@@ -72,7 +88,7 @@ export class CacheRepository {
         }
         const plain = await decodeContainer(bytes); return time('cache.split', () => splitGroup(plain, entry.files));
       })();
-      if (this.groups.size >= 64) this.groups.delete(this.groups.keys().next().value!);
+      if (this.groups.size >= 256) this.groups.delete(this.groups.keys().next().value!);
       this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));
     }
     return result;

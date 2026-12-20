@@ -874,9 +874,10 @@ export class SceneData {
   async warmModels(sx: number, sy: number, plane = 0, placements?: Placement[]) {
     const ps = placements ?? (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
     const ids = new Set<number>(); const types = new Map<number, LocType>();
-    await limited([...new Set(ps.map(p => p.id))], 8, async id => { const t = await this.resolveLoc(id); if (t) types.set(id, t); });
+    // wide fan-out: every group is one JS5 round trip or one IndexedDB read (both latency-bound, ~10 ms); 64 in flight keeps them overlapped
+    await limited([...new Set(ps.map(p => p.id))], 64, async id => { const t = await this.resolveLoc(id); if (t) types.set(id, t); });
     for (const t of types.values()) for (const list of t.models) for (const m of list) ids.add(m);
-    await limited([...ids], 8, id => this.model(id));
+    await limited([...ids], 64, id => this.model(id));
     this.modelSync = this.modelSync ?? new Map();
     for (const id of ids) this.modelSync.set(id, await this.model(id));
   }

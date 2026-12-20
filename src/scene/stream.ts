@@ -9,6 +9,18 @@ import type { SceneRenderer } from '../render/index.ts';
 import { composeSquare, destinationSquares, squareSignature } from './dynamic.ts';
 import type { LiveLoc } from './region.ts';
 
+/**
+ * Radius (tiles) around the player that must be meshed before the world is shown, in every camera direction (the camera turns faster than a
+ * square meshes): the renderer's radial draw reach from the eye (high: GL_FAR + 512 units = 33 tiles). With the eye behind the player and a
+ * horizontal half-FOV under 60 degrees, every drawn point is within the reach of the player too; +2 tiles for the interpolated follow point.
+ */
+export const VISIBLE_RADIUS_TILES = 35;
+/** Tile distance from (x, y) to the nearest point of map square (sx, sy). */
+export function squareDistance(sx: number, sy: number, x: number, y: number): number {
+  const dx = Math.max(sx * 64 - x, 0, x - (sx * 64 + 64)), dy = Math.max(sy * 64 - y, 0, y - (sy * 64 + 64));
+  return Math.hypot(dx, dy);
+}
+
 export interface StreamRebuild {
   keys: ReadonlyMap<number, readonly number[]>;
   baseX: number; baseY: number;
@@ -39,6 +51,11 @@ export class RegionStreamer {
   private windowRun: Promise<void> = Promise.resolve();
   private windowToken = 0;
   private dirtyMeta = new Map<number, number>();
+  /** the region packet whose window has been applied (squares evicted / queued) */
+  private applied?: StreamRebuild | null = null;
+  private current?: Task;
+  /** camera yaw (radians, 0 = north, see SceneRenderer camera) for the view-cone build priority; set by the view */
+  cameraYaw?: () => number;
 
   constructor(private readonly scene: SceneRenderer, private readonly src: StreamSource) {
     const o = scene.data.options;
@@ -46,9 +63,13 @@ export class RegionStreamer {
     o.varp = id => src.varps.get(id) ?? 0;
   }
 
+  /** walking direction (tiles, decayed) for the build priority of squares outside the visible radius */
+  private headX = 0; private headY = 0; private lastX = 0; private lastY = 0;
   /** Cheap; call on every world change. Applies plane changes at once and a new region packet asynchronously. */
   sync() {
     const w = this.src; if (!w.x && !w.y) return;
+    const mx = w.x - this.lastX, my = w.y - this.lastY; this.lastX = w.x; this.lastY = w.y;
+    if (Math.abs(mx) <= 2 && Math.abs(my) <= 2) { this.headX = this.headX * 0.8 + mx; this.headY = this.headY * 0.8 + my; } else { this.headX = 0; this.headY = 0; }
     this.scene.setPlane(w.plane);
     const px = w.x >> 6, py = w.y >> 6;
     if (px !== this.px || py !== this.py) { this.px = px; this.py = py; this.scene.setEnvironment(px, py); }
@@ -56,7 +77,7 @@ export class RegionStreamer {
     if (rb !== this.seen || (!rb && !this.seen && this.target.size === 0)) {
       this.seen = rb;
       const token = ++this.windowToken;
-      this.windowRun = this.windowRun.then(() => (token === this.windowToken ? this.applyWindow(rb) : undefined)).catch(e => { this.stats.failed++; console.error('region window failed', e); });
+      this.windowRun = this.windowRun.then(() => (token === this.windowToken ? this.applyWindow(rb, token) : undefined)).catch(e => { this.stats.failed++; console.error('region window failed', e); });
     }
   }
   /** Resolves once every queued build finished (the window applied and meshed). */
@@ -67,6 +88,33 @@ export class RegionStreamer {
   }
   /** Squares of the current window (sx << 8 | sy). */
   get window(): ReadonlySet<number> { return this.target; }
+  /**
+   * Squares within `radius` tiles of the player that are (or, for a region packet not applied yet, will be) in the window and still have a
+   * render level to mesh. 0 = everything the camera can reach from the player is on the GPU (or known to be empty): the loading gate.
+   * A region packet that is not applied yet counts its near squares as missing unless they are already meshed (teleports: the old scene
+   * around the old position must not be revealed at the new position).
+   */
+  /** the gate radius for the renderer's current draw distance */
+  radius(): number { const r = (this.scene as { reachTiles?: number }).reachTiles; return r ? r + 2 : VISIBLE_RADIUS_TILES; }
+  missingNear(radius = this.radius()): number {
+    const w = this.src; if (!w.x && !w.y) return 1;
+    const rb = w.lastRebuild;
+    if (rb !== this.applied) {
+      if (rb?.dynamic) return 1; // composed squares are only known once applied
+      let n = 0;
+      for (const sq of rb ? rb.keys.keys() : []) if (squareDistance(sq >> 8, sq & 255, w.x, w.y) <= radius && !this.scene.hasSquare(sq >> 8, sq & 255, 0)) n++;
+      return n || (rb ? 0 : 1);
+    }
+    let n = 0;
+    for (const sq of this.target) {
+      const sx = sq >> 8, sy = sq & 255; if (squareDistance(sx, sy, w.x, w.y) > radius) continue;
+      for (let level = 0; level < 4; level++) {
+        const k = tkey(level, sx, sy), t = this.queue.get(k);
+        if ((t && t.kind === 'build') || (this.current && this.current.kind === 'build' && tkey(this.current.level, this.current.sx, this.current.sy) === k) || (!this.attempted.has(k) && !this.scene.hasSquare(sx, sy, level))) { n++; break; }
+      }
+    }
+    return n;
+  }
 
   // ---- live changes ---------------------------------------------------------------------------------------------
   /** ObjectAdd / ObjectRemove from the world model: re-mesh the level of the touched square. */
@@ -97,7 +145,7 @@ export class RegionStreamer {
   }
 
   // ---- window --------------------------------------------------------------------------------------------------
-  private async applyWindow(rb: StreamRebuild | undefined) {
+  private async applyWindow(rb: StreamRebuild | undefined, token: number) {
     const scene = this.scene, data = scene.data, t0 = performance.now();
     await scene.prepare();
     let squares: number[];
@@ -131,11 +179,27 @@ export class RegionStreamer {
     const need = new Set<number>(); for (const sq of squares) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) need.add((((sq >> 8) + dx) << 8) | ((sq & 255) + dy));
     const sources = new Set<number>();
     if (rb?.dynamic && rb.templates) for (const d of rb.templates) if (d !== null) sources.add((((d >>> 14) & 0x3ff) >> 3 << 8) | (((d >>> 3) & 0x7ff) >> 3));
-    const needList = [...need];
-    const [, terrains] = await Promise.all([Promise.all(squares.map(sq => data.placements(sq >> 8, sq & 255))), Promise.all(needList.map(sq => data.terrain(sq >> 8, sq & 255)))]);
-    needList.forEach((sq, i) => data.terrainSync.set(sq, terrains[i]));
+    // Two phases: the squares within the visible radius (and their ring) are fetched, decoded and queued first, so the first mesh does not
+    // wait for the loc/terrain files of the whole window (cold JS5: ~1 s for 9 + 16 files); the rest follows while those build.
+    const w = this.src, near = squares.filter(sq => squareDistance(sq >> 8, sq & 255, w.x, w.y) <= this.radius());
+    const far = squares.filter(sq => !near.includes(sq));
+    const ringOf = (list: number[]) => { const r = new Set<number>(); for (const sq of list) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) r.add((((sq >> 8) + dx) << 8) | ((sq & 255) + dy)); return [...r]; };
+    const load = async (list: number[]) => {
+      const ring = ringOf(list);
+      const [, terrains] = await Promise.all([Promise.all(list.map(sq => data.placements(sq >> 8, sq & 255))), Promise.all(ring.map(sq => data.terrain(sq >> 8, sq & 255)))]);
+      ring.forEach((sq, i) => data.terrainSync.set(sq, terrains[i]));
+    };
+    await load(near);
+    this.queueSquares(near, changedDyn);
+    this.applied = rb; void this.pump();
+    if (far.length && token === this.windowToken) { await load(far); this.queueSquares(far, changedDyn); }
     // drop decode caches outside the window ring
     for (const sq of data.cachedSquareKeys()) if (!need.has(sq) && !sources.has(sq) && !target.has(sq)) data.evictSquare(sq >> 8, sq & 255);
+    this.stats.window = squares.slice(); this.stats.lastEvent = `window ${rb?.dynamic ? 'dynamic' : 'normal'} ${squares.length} squares (${near.length} near) in ${(performance.now() - t0).toFixed(0)}ms`;
+    void this.pump();
+  }
+  private queueSquares(squares: number[], changedDyn: number[]) {
+    const scene = this.scene;
     for (const sq of squares) {
       for (let level = 0; level < 4; level++) {
         const replace = changedDyn.includes(sq) && scene.hasSquare(sq >> 8, sq & 255, level);
@@ -144,8 +208,6 @@ export class RegionStreamer {
       }
       this.known.add(sq);
     }
-    this.stats.window = squares.slice(); this.stats.lastEvent = `window ${rb?.dynamic ? 'dynamic' : 'normal'} ${squares.length} squares in ${(performance.now() - t0).toFixed(0)}ms`;
-    void this.pump();
   }
 
   // ---- queue ---------------------------------------------------------------------------------------------------
@@ -154,11 +216,21 @@ export class RegionStreamer {
     if (old?.kind === 'rebuild') return;
     this.queue.set(k, t);
   }
+  /**
+   * Lower runs first. Live-state rebuilds first; then every level of the squares within the visible radius (nearest edge first, the player's
+   * plane before the others: the loading gate waits for these); then the rest, ground level first, squares in front of the camera and in the
+   * walking direction before those behind.
+   */
   private priority(t: Task): number {
-    const d = Math.hypot(t.sx - (this.src.x / 64), t.sy - (this.src.y / 64));
-    if (t.kind === 'rebuild') return d * 0.01;
-    if (t.level === 0) return 1 + d;
-    return 10 + Math.abs(t.level - this.src.plane) * 20 + d;
+    const w = this.src, d = squareDistance(t.sx, t.sy, w.x, w.y);
+    if (t.kind === 'rebuild') return d * 0.001;
+    const lv = Math.abs(t.level - w.plane);
+    if (d <= this.radius()) return 1 + d * 0.01 + (t.level === 0 ? 0 : 0.5 + lv * 0.1);
+    const cx = t.sx * 64 + 32 - w.x, cy = t.sy * 64 + 32 - w.y, cl = Math.hypot(cx, cy) || 1;
+    let ahead = 0;
+    const yaw = this.cameraYaw?.(); if (yaw !== undefined) ahead += (-Math.sin(yaw) * cx + Math.cos(yaw) * cy) / cl; // camera forward = (-sin yaw, cos yaw) in tiles (x east, y north)
+    const hl = Math.hypot(this.headX, this.headY); if (hl > 0.5) ahead += (this.headX * cx + this.headY * cy) / (hl * cl);
+    return (t.level === 0 ? 10 : 100 + lv * 20) + d / 64 - ahead * 0.5;
   }
   private async pump() {
     if (this.running) return;
@@ -169,11 +241,28 @@ export class RegionStreamer {
         for (const t of this.queue.values()) { const p = this.priority(t); if (p < bp) { bp = p; best = t; } }
         if (!best) break;
         this.queue.delete(tkey(best.level, best.sx, best.sy)); this.stats.queue = this.queue.size;
-        await this.run(best);
+        this.current = best;
+        this.prefetchNext();
+        try { await this.run(best); } finally { this.current = undefined; }
       }
     } finally {
       this.running = false; this.stats.queue = this.queue.size;
       if (!this.queue.size) { const w = this.waiters.splice(0); for (const r of w) r(); } else void this.pump();
+    }
+  }
+  /**
+   * I/O of the next queued squares (loc definitions and models: JS5 / IndexedDB round trips) overlaps the CPU-bound meshing of the current
+   * one, so each build finds its inputs decoded instead of waiting 50-250 ms on fetches. Only fetches; meshing stays serial and sliced.
+   */
+  private warming = new Set<number>();
+  private prefetchNext() {
+    const data = this.scene.data as { warmModels?: (sx: number, sy: number, level: number) => Promise<void> };
+    if (!data.warmModels) return;
+    const next = [...this.queue.values()].filter(t => t.kind === 'build').sort((a, b) => this.priority(a) - this.priority(b)).slice(0, 2);
+    for (const t of next) {
+      const k = tkey(t.level, t.sx, t.sy); if (this.warming.has(k)) continue;
+      this.warming.add(k);
+      void data.warmModels(t.sx, t.sy, t.level).catch(() => {}).finally(() => this.warming.delete(k));
     }
   }
   private async run(t: Task) {

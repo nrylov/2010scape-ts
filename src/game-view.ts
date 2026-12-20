@@ -6,6 +6,7 @@ import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { RegionStreamer } from './scene/stream.ts';
+import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
@@ -336,6 +337,7 @@ export class GameView {
     scene.start();
     const stream = this.stream = new RegionStreamer(scene, world);
     (window as any).__stream = stream;
+    stream.cameraYaw = () => scene.getCamera().yaw;
     stream.onSquare = (sx, sy, what) => {
       if (what === 'loaded') { void this.buildMinimapSquare(sx, sy); void this.picker?.prepareSquare(sx, sy).catch(() => {}); }
       else { this.minimapTiles.delete((sx << 8) | sy); this.minimapIcons.delete((sx << 8) | sy); this.minimapIconRev++; }
@@ -349,7 +351,7 @@ export class GameView {
     await this.revealWhenReady();
   }
   // ---- loading screen (original: 'Loading - please wait.' on black until the map region's scene is built) ----
-  private loadingEl?: HTMLDivElement; private loadingSeen: unknown; private loadingToken = 0;
+  private loadingEl?: HTMLDivElement; private loadingToken = 0;
   private showLoading() {
     if (!this.loadingEl) {
       const d = this.loadingEl = document.createElement('div');
@@ -357,21 +359,36 @@ export class GameView {
       d.innerHTML = '<div>Loading - please wait.</div><div style="margin-top:6px;width:150px;height:18px;border:1px solid #8c1111"><div style="width:100%;height:100%;background:#8c1111"></div></div>';
       this.stage.appendChild(d);
     }
-    this.loadingEl.style.display = 'flex'; this.loadingSeen = this.session.world.lastRebuild; this.placeLoading();
+    this.loadingEl.style.display = 'flex'; this.placeLoading(); setSliceBudget(LOADING_SLICE_MS);
   }
   private placeLoading() {
     const d = this.loadingEl, v = this.viewport, f = this.frameLayout; if (!d || !v || !f) return;
     Object.assign(d.style, { left: `${f.left + v.x * f.scale}px`, top: `${f.top + v.y * f.scale}px`, width: `${v.width * f.scale}px`, height: `${v.height * f.scale}px` });
   }
-  /** Hides the loading screen once the window's meshes are built and a frame has been drawn (a new region packet shows it again). */
+  /**
+   * Loading gate (src/scene/stream.ts missingNear): the loading screen covers the 3D view while any square within the visible radius of the
+   * player (every camera direction) still has a render level to mesh, or a region packet's near squares are not built yet (teleports). It is
+   * shown only when needed (a region packet whose near squares are already meshed does not flash it) and hidden after a complete frame.
+   * Checked synchronously on every world update, so a teleport never renders a frame of the old/empty scene at the new position.
+   */
+  private gating = false;
+  private gateCheck() {
+    const stream = this.stream; if (!stream || this.gating) return;
+    if (this.loadingEl?.style.display !== 'none' || stream.missingNear() > 0) void this.revealWhenReady();
+  }
   private async revealWhenReady() {
     const token = ++this.loadingToken, stream = this.stream; if (!stream) return;
-    // the squares around the player (the visible part of the window) are enough; the rest keeps streaming behind the revealed view
-    const w = this.session.world, scene = this.scene, t0 = performance.now(), px = w.x >> 6, py = w.y >> 6;
-    let done = false; void stream.settled().then(() => { done = true; });
-    while (!done && scene && token === this.loadingToken && performance.now() - t0 < 20000 && !scene.hasSquare(px, py)) await new Promise<void>(r => requestAnimationFrame(() => r()));
-    await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-    if (token === this.loadingToken && this.loadingEl) this.loadingEl.style.display = 'none';
+    this.gating = true;
+    try {
+      const t0 = performance.now(), frame = () => new Promise<void>(r => requestAnimationFrame(() => r()));
+      while (token === this.loadingToken && performance.now() - t0 < 20000 && stream.missingNear() > 0) {
+        if (this.loadingEl?.style.display === 'none') this.showLoading();
+        await frame();
+      }
+      if (this.loadingEl?.style.display !== 'none') await frame(); // one frame drawn with the complete scene behind the overlay
+      if (token === this.loadingToken && this.loadingEl && stream.missingNear() === 0 || performance.now() - t0 >= 20000) { if (this.loadingEl) this.loadingEl.style.display = 'none'; setSliceBudget(); }
+    } finally { if (token === this.loadingToken) this.gating = false; }
+    if (token === this.loadingToken && stream.missingNear() > 0) this.gateCheck(); // something left the radius complete during the last frame
   }
   private off2?: () => void;
   private minimapPlane = 0;
@@ -388,8 +405,8 @@ export class GameView {
     const w = this.session.world;
     if (!this.scene || !this.stream) return;
     if (w.plane !== this.minimapPlane) { this.minimapPlane = w.plane; this.minimapTiles.clear(); this.minimapIcons.clear(); this.minimapIconRev++; this.scene.setPlane(w.plane); for (const sq of this.scene.loadedSquares()) void this.buildMinimapSquare(sq >> 8, sq & 255); }
-    if (this.session.world.lastRebuild !== this.loadingSeen) { this.showLoading(); this.stream.sync(); void this.revealWhenReady(); return; }
     this.stream.sync();
+    this.gateCheck();
   }
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {

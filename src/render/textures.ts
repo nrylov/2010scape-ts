@@ -9,6 +9,8 @@
 import type { SceneCache } from '../scene/region.ts';
 import { time } from '../scene/prof.ts';
 import { slice } from '../scene/sched.ts';
+import { crc32 } from '../cache/crc32.ts';
+import { openDerivedStore } from '../cache/derived.ts';
 import type { Material, MaterialTable } from '../scene/materials.ts';
 import { ByteBuffer } from './texgen/ByteBuffer.ts';
 import { IndexedSprite } from './texgen/IndexedSprite.ts';
@@ -23,7 +25,10 @@ const LAYERS = 512;
 /** Material ids addressable by the layer map (the 623 material table has 876 entries). */
 const MAP_SLOTS = 1024;
 
-interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; }
+interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; /** CRC of the definition and every texture/sprite file it is generated from (persistent-cache key) */ sig?: number; }
+/** generated ARGB pixels persist per client build (src/cache/derived.ts): a warm login skips ~0.5 s of procedural generation */
+const generatedStore = openDerivedStore('tex', import.meta.url);
+if (typeof window !== 'undefined') (window as any).__texStore = generatedStore;
 
 /** GL material textures are generated with brightness 0.7 (tfa.a(..., 0.7f) from bj/id/cb: channel = 255 * (v/255)^0.7); only sky cube faces use 1.0. */
 const MATERIAL_BRIGHTNESS = 0.7;
@@ -164,8 +169,17 @@ export class TextureAtlas implements TextureLoader {
   }
 
   // ---- loading ----
-  private async load(id: number): Promise<Definition | null> {
-    if (this.defs.has(id)) return this.defs.get(id)!;
+  private loading = new Map<number, Promise<Definition | null>>();
+  private spriteSig = new Map<number, number>();
+  /** Resolves once the definition AND its texture/sprite dependencies are loaded (concurrent callers share one load; `stack` breaks cycles). */
+  private load(id: number, stack?: Set<number>): Promise<Definition | null> {
+    const inflight = this.loading.get(id);
+    if (inflight) return stack?.has(id) ? Promise.resolve(this.defs.get(id) ?? null) : inflight;
+    if (this.defs.has(id)) return Promise.resolve(this.defs.get(id)!);
+    const p = this.loadOnce(id, new Set(stack).add(id)); this.loading.set(id, p); void p.finally(() => this.loading.delete(id));
+    return p;
+  }
+  private async loadOnce(id: number, stack: Set<number>): Promise<Definition | null> {
     let def: Definition | null = null;
     try {
       const file = (await this.cache.files(9, id)).get(0);
@@ -176,11 +190,15 @@ export class TextureAtlas implements TextureLoader {
         const animU = buf.readByte(), animV = buf.readByte();
         def = { id, texture, flipV, animU, animV };
         this.defs.set(id, def);
-        for (const dep of texture.textureDependencies) await this.load(dep);
-        for (const s of texture.spriteDependencies) if (!this.sprites.has(s)) {
+        await Promise.all([...texture.textureDependencies.map(dep => this.load(dep, stack)), ...texture.spriteDependencies.map(async s => {
+          if (this.sprites.has(s)) return;
           const f = (await this.cache.files(8, s)).get(0);
-          if (f) this.sprites.set(s, time('tex.decodeSprite', () => decodeSprite(f)));
-        }
+          if (f && !this.sprites.has(s)) { this.sprites.set(s, time('tex.decodeSprite', () => decodeSprite(f))); this.spriteSig.set(s, crc32(f)); }
+        })]);
+        let sig = crc32(file);
+        for (const dep of texture.textureDependencies) sig = (Math.imul(sig, 31) + (this.defs.get(dep)?.sig ?? -1)) | 0;
+        for (const sp of texture.spriteDependencies) sig = (Math.imul(sig, 31) + (this.spriteSig.get(sp) ?? -1)) | 0;
+        def.sig = sig;
       }
     } catch (e) { console.warn('texture', id, e); def = null; this.failed.add(id); }
     this.defs.set(id, def);
@@ -231,8 +249,23 @@ export class TextureAtlas implements TextureLoader {
   prepareIds(wanted: number[], owner?: unknown): Promise<void> {
     this.pin(owner, wanted);
     for (const id of wanted) this.touched.set(id, ++this.clock);
+    // definitions + sprite dependencies of every missing material are requested at once (one JS5 round trip each, ~10 ms; fetched one by one
+    // inside the serial generation loop they cost seconds per square); generation below stays serial and time-sliced
+    for (const id of wanted) if (!this.layerOf.has(id) && !this.failed.has(id) && id < MAP_SLOTS && !this.defs.has(id)) void this.load(id);
+    // previously generated pixels of this build: one batched IndexedDB read for the whole list, started now (not when this call's turn in the
+    // serial generation queue comes: dozens of queued calls each waiting on its own read would serialise their latencies)
+    const keyOf = (id: number, def: Definition) => { const md = this.materials?.get(id); return `${id}:${md?.small ? SIZE >> 1 : SIZE}:${(md ? md.flipV : def.flipV) ? 1 : 0}:${def.sig}`; };
+    const todo = wanted.filter(id => !this.layerOf.has(id) && !this.failed.has(id) && id < MAP_SLOTS);
+    const storedP: Promise<Map<number, Int32Array>> = !generatedStore || !todo.length ? Promise.resolve(new Map()) : (async () => {
+      const stored = new Map<number, Int32Array>();
+      const defs = await Promise.all(todo.map(id => this.load(id)));
+      const ids = todo.filter((_, i) => defs[i]?.sig !== undefined), got = await generatedStore.getMany(ids.map(id => keyOf(id, this.defs.get(id)!)));
+      ids.forEach((id, i) => { const b = got[i]; if (b) stored.set(id, new Int32Array(b)); });
+      return stored;
+    })().catch(() => new Map());
     const run = async () => {
       const gl = this.gl;
+      const stored = await storedP;
       for (const id of wanted) {
         await slice();
         if (this.layerOf.has(id) || this.failed.has(id) || id >= MAP_SLOTS) continue;
@@ -244,7 +277,12 @@ export class TextureAtlas implements TextureLoader {
         // ALWAYS mirrored in x (both the ARGB and the RGB variant walk each row from the last column), REPEAT or CLAMP_TO_EDGE per axis
         // (ah.h = S, ah.e = T), mipmapped only when ah.q != 0
         const md = this.materials?.get(id), size = md?.small ? SIZE >> 1 : SIZE;
-        try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, size, size, true, md ? md.flipV : def.flipV, MATERIAL_BRIGHTNESS)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
+        const kept = stored.get(id);
+        if (kept && kept.length === size * size) argb = kept;
+        else {
+          try { argb = time('tex.generate', () => def.texture.getPixelsArgb(this.generator, size, size, true, md ? md.flipV : def.flipV, MATERIAL_BRIGHTNESS)); } catch (e) { console.warn('texture gen', id, e); this.failed.add(id); continue; }
+          if (generatedStore && def.sig !== undefined) generatedStore.put(keyOf(id, def), argb.slice().buffer as ArrayBuffer);
+        }
         const layer = this.allocLayer();
         if (layer === undefined) { console.warn('texture atlas: every layer is pinned, material', id, 'stays untextured'); continue; }
         const mode = alphaMode(this.materials?.get(id));

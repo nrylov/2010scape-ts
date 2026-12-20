@@ -160,6 +160,8 @@ export class SceneRenderer {
     return true;
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
+  /** Radial draw reach of the current quality/view settings in tiles (the far plane + 512 units; cells beyond it are never drawn). */
+  get reachTiles(): number { const q = QUALITY[this.quality], vs = this.viewSettings; return (Math.min(SCENE_TILES, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128 + 512) / 128; }
   /** Squares (any level) currently on the GPU, as `sx << 8 | sy`. */
   loadedSquares(): number[] { return [...new Set([...this.batches.keys()].map(k => k & 0xffff))]; }
   /** Frees every level mesh of a square, its shadow map and its decode caches. */
