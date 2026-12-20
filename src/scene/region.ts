@@ -24,7 +24,7 @@ export interface SceneCache {
   table(archive: number): Promise<ReferenceTable>;
   files(archive: number, group: number, xteaKey?: readonly number[]): Promise<Map<number, Uint8Array>>;
   /** raw-container transport for the scene workers (CacheRepository.remote); absent = meshing stays on the main thread */
-  remote?(): { source: import('../cache/repository.ts').GroupSource; key: import('../cache/repository.ts').PublicKey };
+  remote?(): { source: import('../cache/repository.ts').GroupSource; key: import('../cache/repository.ts').PublicKey; store?: import('../cache/store.ts').GroupStore };
 }
 
 const TILE = 128;
@@ -264,7 +264,8 @@ export class SceneData {
       p = (async () => {
         try {
           const g = await this.groupFor(bed ? 'ul' : 'l', sx, sy); if (g === undefined) return [];
-          const f = await this.cache.files(5, g, bed ? undefined : this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
+          const xk = bed ? undefined : this.options.keys?.get(key); this.placementKeys.set(key, xk);
+          const f = await this.cache.files(5, g, xk); const bytes = f.get(0) ?? f.values().next().value;
           return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
         } catch (e) { this.diagnostics.push(`locs ${sx}_${sy}: ${(e as Error).message}`); return []; }
       })();
@@ -290,7 +291,7 @@ export class SceneData {
   evictSquare(sx: number, sy: number) {
     const key = (sx << 8) | sy;
     this.onEvict?.(sx, sy);
-    this.terrains.delete(key); this.placementsCache.delete(key); this.terrainSync.delete(key);
+    this.terrains.delete(key); this.placementsCache.delete(key); this.terrainSync.delete(key); this.placementKeys.delete(key);
     this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.live.delete(key);
     for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); if (this.animLocs.delete((level << 16) | key)) this.animRev++; }
   }
@@ -935,6 +936,9 @@ export class SceneData {
     for (const [k, t] of dyn.terrains) this.dynTerrain.set(k, t);
     if (dyn.placements) this.dynPlacements.set((sx << 8) | sy, dyn.placements);
   }
+  /** XTEA key each square's placements were read with (the server's key map is replaced by every region packet; worker builds must use
+   *  the key the main thread's placements came from, not whatever the live map holds when the build is dispatched) */
+  readonly placementKeys = new Map<number, readonly number[] | undefined>();
   /** Called by evictSquare (worker pool: the workers drop the same square). */
   onEvict?: (sx: number, sy: number) => void;
   /** The underwater tint table buildSquare creates on the first surface build (worker builds: the main thread renders with it). */

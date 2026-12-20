@@ -53,17 +53,22 @@ export interface WireBuild {
 }
 
 export type ToWorker =
-  | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string }
+  | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string; store: boolean }
   | { t: 'raw'; id: number; raw?: Uint8Array; err?: string }
   | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
   | { t: 'evict'; client: number; sx: number; sy: number }
   | { t: 'dispose'; client: number }
   | { t: 'forget'; client: number; keys: string[] }
+  | { t: 'probe' }
+  | { t: 'sget'; id: number; raw?: Uint8Array }
   | { t: 'recycle'; buf: ArrayBuffer }
   | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }
   | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
 export type FromWorker =
   | { t: 'hello' }
+  | { t: 'sget'; id: number; archive: number; group: number; crc: number }
+  | { t: 'sput'; archive: number; group: number; crc: number; raw: Uint8Array }
+  | { t: 'probe'; info: Record<string, unknown> }
   | { t: 'raw'; id: number; archive: number; group: number }
   | { t: 'meshes'; client: number; list: [string, LocMesh][] }
   | { t: 'built'; id: number; result?: WireBuild; err?: string }

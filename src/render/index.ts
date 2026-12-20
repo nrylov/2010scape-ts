@@ -207,7 +207,7 @@ export class SceneRenderer {
     const d = this.data, sq = (sx << 8) | sy, vars = d.options.vars?.();
     await d.effectivePlacements(sx, sy); // the static placements setLive compares against (main thread)
     if (level === 0) await d.ensureWaterTable();
-    const state: BuildState = { key: d.options.keys?.get(sq), live: d.liveEntries(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
+    const state: BuildState = { key: d.placementKeys.has(sq) ? d.placementKeys.get(sq) : d.options.keys?.get(sq), live: d.liveEntries(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
       animForce: [...d.animForce], shadows: d.shadows, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
     const t0 = performance.now();
     const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);

@@ -35,7 +35,7 @@ export class CacheRepository {
   private tables = new Map<number, Promise<ReferenceTable>>();
   private groups = new Map<string, Promise<Map<number, Uint8Array>>>();
   /** network requests vs. containers served by the persistent store (verified the same way) */
-  readonly stats = { network: 0, stored: 0, storeRejected: 0, remote: 0 };
+  readonly stats = { network: 0, stored: 0, storeRejected: 0, remote: 0, storeTimeouts: 0 };
   /** `store`: persistent raw-container store (IndexedDB in browsers, see store.ts); null disables it */
   constructor(private readonly source: GroupSource, private readonly signingKey: PublicKey, private readonly store: GroupStore | null | undefined = openGroupStore()) { if (typeof window !== 'undefined') (window as any).__js5 = this; }
   get storeStats() { return this.store?.stats; }
@@ -46,17 +46,27 @@ export class CacheRepository {
   private async fetchVerified(archive: number, group: number, crc: number, verify: (raw: Uint8Array) => void): Promise<Uint8Array> {
     // A cold store (most recent lookups missed: first visit, new area) costs one IndexedDB round trip (20-30 ms under load) before every
     // network request; then the request is sent at once, in parallel with the lookup, and the lookup only saves the store write.
-    const cold = this.store && this.storeMisses > 24;
+    const cold = this.store && !this.storeStalled && this.storeMisses > 24;
     const early = cold ? this.source.request(archive, group) : undefined;
     early?.catch(() => {});
-    const kept = await this.store?.get(archive, group, crc);
+    // a lookup that does not settle (IndexedDB transactions stalled across threads: seen in WebKit with several scene workers) counts as
+    // a miss after 2 s instead of holding the request forever
+    // ... and the first such stall turns the store off for this repository (it stalls every later lookup too): network only from then on
+    const kept = this.store && !this.storeStalled ? await this.storeGet(archive, group, crc) : undefined;
     if (kept) { this.storeMisses = Math.max(0, this.storeMisses - 4); try { verify(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } }
     else if (this.store) this.storeMisses = Math.min(32, this.storeMisses + 1);
     this.stats.network++;
     const raw = await (early ?? this.source.request(archive, group));
     verify(raw);
-    this.store?.put(archive, group, crc, raw);
+    if (!this.storeStalled) this.store?.put(archive, group, crc, raw);
     return raw;
+  }
+  private storeStalled = false;
+  private storeGet(archive: number, group: number, crc: number): Promise<Uint8Array | undefined> {
+    return new Promise<Uint8Array | undefined>(resolve => {
+      const timer = setTimeout(() => { this.stats.storeTimeouts++; if (!this.storeStalled) console.warn('JS5 store lookups stalled: persistent cache off for this session (network only)'); this.storeStalled = true; resolve(undefined); }, 2000);
+      this.store!.get(archive, group, crc).then(v => { clearTimeout(timer); resolve(v); }, () => { clearTimeout(timer); resolve(undefined); });
+    });
   }
   /** recent persistent-store misses (decays on hits): above the threshold network requests do not wait for the store lookup */
   private storeMisses = 0;
@@ -67,8 +77,11 @@ export class CacheRepository {
    * them against its own copy of the signed master index and reference tables exactly like this repository) and the master index this
    * repository already fetched. `stats.remote` counts the containers it carried.
    */
-  remote(): { source: GroupSource; key: PublicKey } {
-    return { key: this.signingKey, source: { request: (a, g) => { this.stats.remote++; return a === 255 && g === 255 && this.masterRaw ? Promise.resolve(this.masterRaw.slice()) : this.source.request(a, g); } } };
+  remote(): { source: GroupSource; key: PublicKey; store?: GroupStore } {
+    return { key: this.signingKey, source: { request: (a, g) => { this.stats.remote++; return a === 255 && g === 255 && this.masterRaw ? Promise.resolve(this.masterRaw.slice()) : this.source.request(a, g); } },
+      // the persistent store, used from this (main) thread only: IndexedDB opened inside WebKit workers stalled (lookups and opens that never
+      // settle, worker threads that never answer again), so workers read and write it through here
+      store: this.store ? { stats: this.store.stats, get: (a, g, crc) => this.storeStalled ? Promise.resolve(undefined) : this.storeGet(a, g, crc), put: (a, g, crc, raw) => { if (!this.storeStalled) this.store?.put(a, g, crc, raw); } } : undefined };
   }
   table(archive: number): Promise<ReferenceTable> {
     let table = this.tables.get(archive);

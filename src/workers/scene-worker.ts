@@ -6,7 +6,7 @@
  * build (live locs, var state, composed squares) and evictions as squares leave the window.
  */
 import { CacheRepository } from '../cache/repository.ts';
-import { openGroupStore } from '../cache/store.ts';
+import type { GroupStore } from '../cache/store.ts';
 import { SceneData, type LocMesh } from '../scene/region.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { bucketIntoCells, recycleVertexBuffer } from '../scene/mesh.ts';
@@ -26,6 +26,8 @@ setSliceBudget(40);
 let repo: CacheRepository | undefined;
 let ready: Promise<number> | undefined;
 let rawId = 0;
+const storeWait = new Map<number, (b: Uint8Array | undefined) => void>();
+let ownState = (): string => 'none';
 const rawWait = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void }>();
 const cache = {
   table: async (a: number) => { await ready; return repo!.table(a); },
@@ -51,6 +53,7 @@ let queue: Promise<void> = Promise.resolve();
 
 async function build(m: Extract<ToWorker, { t: 'build' }>) {
   const t0 = performance.now(), c = client(m.client), d = c.data, s: BuildState = m.state, sq = (m.sx << 8) | m.sy;
+  const diag0 = d.diagnostics.length, bedDiag0 = d.bedScene().diagnostics.length;
   if (s.key) c.keys.set(sq, s.key); else c.keys.delete(sq);
   c.vars = { varps: s.varps, varbits: s.varbits };
   if (s.materials && !d.options.materials) d.options.materials = await (c.materials ??= cache.files(26, 0).then(f => MaterialTable.decode(f.get(0)!)).catch(() => undefined));
@@ -86,7 +89,8 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
     while (i < fresh.length && (bytes < 1 << 20 || !list.length)) { bytes += fresh[i][1].faces * 140; list.push(fresh[i++]); }
     post({ t: 'meshes', client: m.client, list });
   }
-  const out: WireBuild = { sx: m.sx, sy: m.sy, level: m.level, deps: d.locDeps.get(k) ?? [], anim: wanim, pick, pickKeys, pickContours, diagnostics: mesh.diagnostics, ms: 0 };
+  const out: WireBuild = { sx: m.sx, sy: m.sy, level: m.level, deps: d.locDeps.get(k) ?? [], anim: wanim, pick, pickKeys, pickContours, diagnostics: [...d.diagnostics.slice(diag0), ...bed.diagnostics.slice(bedDiag0)], ms: 0 }; // only what this build reported
+  if (d.diagnostics.length > 100) d.diagnostics.length = 0; if (bed.diagnostics.length > 100) bed.diagnostics.length = 0;
   // the worker keeps none of the per-build outputs (the main thread owns them)
   d.locDeps.delete(k); d.animLocs.delete(k); d.pickLocs.delete(k); if (m.level === 0) { bed.animLocs.delete(sq); bed.pickLocs.delete(sq); bed.locDeps.delete(sq); }
   const transfer: Transferable[] = [pick.buffer];
@@ -109,10 +113,14 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
 let textures: Promise<TextureSource> | undefined;
 async function texture(m: Extract<ToWorker, { t: 'tex' }>) {
   let argb: Int32Array | null = null;
+  const t0 = performance.now(); let t1 = t0;
   try {
     const src = await (textures ??= cache.files(26, 0).then(f => MaterialTable.decode(f.get(0)!), () => undefined).then(mt => new TextureSource(cache, mt)));
+    t1 = performance.now();
     argb = await src.generateArgb(m.tex, m.size, m.flipV, m.brightness);
   } catch { argb = null; }
+  const ms = performance.now() - t0;
+  if (ms > 3000) console.warn(`scene worker: texture ${m.tex} took ${ms.toFixed(0)} ms (source ${(t1 - t0).toFixed(0)} ms, ready=${!!repo})`);
   post({ t: 'tex', id: m.id, argb }, argb ? [argb.buffer] : []);
 }
 
@@ -127,14 +135,23 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       let own: CacheConnection | undefined;
       const drop = (e: unknown) => { if (own) console.warn('scene worker: own JS5 connection dropped, using the page connection:', (e as Error)?.message ?? e); own = undefined; };
       if (m.socket) try { own = new CacheConnection(m.socket, () => {}, 8000); own.ready.catch(drop); } catch (e) { drop(e); }
+      ownState = () => (own ? 'open' : 'dropped');
       const source = { request: (archive: number, group: number) => (archive === 255 && group === 255) || !own ? viaMain(archive, group) : own.request(archive, group).catch(e => { drop(e); return viaMain(archive, group); }) };
-      repo = new CacheRepository(source, m.key, m.nocache ? null : openGroupStore());
+      // the persistent store lives on the main thread (see CacheRepository.remote): lookups / writes are messages
+      const store: GroupStore | null = m.store && !m.nocache ? {
+        stats: { hits: 0, misses: 0, writes: 0, errors: 0 },
+        get: (archive, group, crc) => new Promise<Uint8Array | undefined>(resolve => { const id = ++rawId; storeWait.set(id, resolve); post({ t: 'sget', id, archive, group, crc }); }),
+        put: (archive, group, crc, raw) => { const copy = raw.slice(); post({ t: 'sput', archive, group, crc, raw: copy }, [copy.buffer]); },
+      } : null;
+      repo = new CacheRepository(source, m.key, store);
       ready = repo.initialise(); ready.catch(() => {});
       break;
     }
     case 'raw': { const w = rawWait.get(m.id); rawWait.delete(m.id); if (!w) break; if (m.raw) w.resolve(m.raw); else w.reject(new Error(m.err ?? 'raw request failed')); break; }
     case 'build': queue = queue.then(() => build(m)).catch(err => post({ t: 'built', id: m.id, err: String((err as Error)?.stack ?? err) })); break;
     case 'evict': queue = queue.then(() => { const c = clients.get(m.client); if (!c) return; c.data.evictSquare(m.sx, m.sy); c.data.bedScene().evictSquare(m.sx, m.sy); c.keys.delete((m.sx << 8) | m.sy); }); break;
+    case 'sget': { const r = storeWait.get(m.id); storeWait.delete(m.id); r?.(m.raw); break; }
+    case 'probe': post({ t: 'probe', info: { ready: !!repo, rawWaiting: rawWait.size, own: ownState(), repo: repo?.stats, store: repo?.storeStats, clients: clients.size } }); break;
     case 'forget': { const c = clients.get(m.client); if (c) for (const k of m.keys) c.sent.delete(k); break; }
     case 'dispose': queue = queue.then(() => { clients.delete(m.client); }); break;
     case 'recycle': recycleVertexBuffer(m.buf); break;
