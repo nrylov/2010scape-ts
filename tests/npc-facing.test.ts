@@ -37,13 +37,13 @@ test('face-entity and face-tile masks are recorded; face tile carries an arrival
   expect(w.npcs.get(10)!.faceEntity).toBe(null);
 });
 
-test('captured scratch-server packet (Lumbridge login): Doomsayer is added facing north with an east face tile', async () => {
+test('captured scratch-server packet (Lumbridge login): Doomsayer is added facing north with a south-west face tile (spawn data SOUTH_WEST since server e9573d27)', async () => {
   const [pkt] = JSON.parse(await Bun.file(new URL('./fixtures/npc-info-lumbridge.json', import.meta.url).pathname).text());
   const w = new ClientWorld(); w.x = pkt.x; w.y = pkt.y;
   w.apply(ServerOp.NpcInfo, Uint8Array.from(Buffer.from(pkt.hex, 'hex')));
   const d = [...w.npcs.values()].find(n => n.id === 3777)!;
-  expect([d.x, d.y, d.faceDirection]).toEqual([3237, 3227, 1024]); // server spawnDirection is always 0 (north)
-  expect(d.faceTile).toMatchObject({ x: 2 * 3238 + 1, y: 2 * 3227 + 1 }); // spawn data EAST -> tile 3238,3227 in half tiles
+  expect([d.x, d.y, d.faceDirection]).toEqual([3237, 3227, 1024]); // the add-block direction is always 0 (north); the compass facing travels in the face-tile mask
+  expect(d.faceTile).toMatchObject({ x: 2 * 3236 + 1, y: 2 * 3226 + 1 }); // spawn data SOUTH_WEST -> tile 3236,3226 in half tiles (was EAST on the older server copy)
 });
 
 const cache = await openCache();
