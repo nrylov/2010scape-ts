@@ -9,6 +9,7 @@ import { GameView } from './game-view.ts';
 import { installAudio } from './audio/index.ts';
 import { PluginManager } from './plugins/manager.ts';
 import { WasdCameraPlugin } from './plugins/wasd-camera.ts';
+import { clientPrefs } from './ui/prefs.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -26,7 +27,9 @@ async function boot() {
   (window as any).__cache = cache;
   const login = new Login623(cache, stage, params.has('directlogin'));
   (window as any).__login = login;
+  login.session.loadPrefs(clientPrefs.all()); // persisted client preferences (volumes, chat, screen size...) before the audio engine reads them
   installAudio(cache, login.session);
+  { const audioHook = login.session.onPreferenceChange; login.session.onPreferenceChange = (g, v) => { audioHook?.(g, v); clientPrefs.set(g, v); }; }
   const titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]])));
   (window as any).__titleScene = titleScene;
   login.ui.canvas.style.zIndex = '1';

@@ -8,5 +8,5 @@ export const ServerOp = {
   VarbitSmall: 12, VarbitLarge: 25, VarpSmall: 107, VarpLarge: 72, VarcSmall: 50, VarcLarge: 70,
   VarcStrSmall: 93, VarcStrLarge: 58, IfOpenSub: 35, IfSetText: 95, RunClientScript: 79, IfOpenTop: 51,
   IfCloseSub: 82, UpdateInvFull: 110, Skill: 117, IfSetNpcHead: 106, IfSetPlayerHead: 84, IfSetAnim: 63,
-  IfSetItem: 27, IfSetModel: 90, IfSetColour: 8, IfSetHide: 64, IfSetEvents: 34, UpdateInvPartial: 1,
+  IfSetItem: 27, IfSetModel: 90, IfSetColour: 8, IfSetHide: 64, IfSetEvents: 34, UpdateInvPartial: 1, IfSetPosition: 91,
 } as const;

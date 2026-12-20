@@ -176,6 +176,8 @@ export class ClientCommands {
     /** 7005 / 7007 (ig.c.E): graphics-preset slot. */
     private presetSlot = 0;
 
+    /** W14: persistence hook, called with (getter or sink setter key, value) whenever a stored preference changes. */
+    onPreference?: (key: number, value: number) => void;
     /** Read a stored preference by its getter opcode (host tools and tests). */
     preference(getter: number): number | undefined { return this.prefs.get(getter); }
     seedPreference(getter: number, value: number) { this.prefs.set(getter, value); }
@@ -205,12 +207,12 @@ export class ClientCommands {
         // ---- preferences ----
         for (const p of PREFS) {
             if (opcode === p.set) {
-                const v = p.clamp(pi()); this.prefs.set(p.get, v); this.host.preference?.(opcode, v); return true;
+                const v = p.clamp(pi()); this.prefs.set(p.get, v); this.onPreference?.(p.get, v); this.host.preference?.(opcode, v); return true;
             }
             if (opcode === p.get) { s.pushInt(this.prefs.get(p.get) ?? 0); return true; }
         }
         const sink = PREF_SINKS.get(opcode);
-        if (sink) { const v = sink(pi()); this.prefs.set(opcode, v); this.host.preference?.(opcode, v); return true; }
+        if (sink) { const v = sink(pi()); this.prefs.set(opcode, v); this.onPreference?.(opcode, v); this.host.preference?.(opcode, v); return true; }
         if (opcode === 6023) { // ot.java 6023: pushes 0 only when wda.q < 96 (capability limit), else 1; the browser renderer has no such limit
             const v = Math.min(2, Math.max(0, pi())); this.host.preference?.(opcode, v); s.pushInt(1); return true;
         }
@@ -220,7 +222,7 @@ export class ClientCommands {
         if (opcode === 7000) { const g = this.graphics(); this.host.preference?.(7000, g); s.pushInt(g); s.pushInt(0); return true; }
         if (opcode === 7005) { this.presetSlot = 0; this.host.preference?.(7005, 0); return true; }
         if (opcode === 7007) { s.pushInt(this.presetSlot); return true; }
-        if (opcode === 7008) { s.pushInt(this.graphics() === 0 ? 1 : 4); return true; } // wda.q < 96 assumed false
+        if (opcode === 7008) { s.pushInt(4); return true; } // ot.java 7008: 1 only when taa.G == 0 AND wda.q < 96 (hardware below the GL limit); this client has no such limit, so every preset (1-4) is available in either renderer
         // ---- 1211 / 2211: model type 5 with the client's default model (pv.q == -1) ----
         if ((opcode === 1211 || opcode === 2211) && widgetOps) {
             const w = opcode === 2211 ? await widgetOps.require(pi()) : widgetOps.active(secondary);
@@ -230,6 +232,8 @@ export class ClientCommands {
         const spec = CLIENT_SPECS.get(opcode);
         if (!spec) return false;
         const args: (number | string)[] = new Array(spec.sig.length);
+        // fp.f/h/c/c(true) (7001-7004) apply the highest..lowest graphics preset and leave E = 4..1 (read back by 7007)
+        if (opcode >= 7001 && opcode <= 7004) this.presetSlot = 5 - (opcode - 7000);
         for (let i = spec.sig.length - 1; i >= 0; i--) args[i] = (spec.sig[i] as Arg) === "s" ? ps() : pi();
         let results: readonly (number | string)[] | undefined;
         if (spec.kind === "query") results = this.host.query?.(opcode, args);

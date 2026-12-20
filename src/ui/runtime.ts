@@ -20,7 +20,7 @@ import { InterfaceItems } from './item-queries';
 import { InterfaceAssets } from './assets';
 import { measureText, wrapText } from './font';
 
-const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.RunClientScript,
+const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.IfSetPosition,ServerOp.RunClientScript,
   ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill]);
 const sentinel = (value: number) => value === 65535 ? -1 : value;
 export interface NativeInterfaceOptions {
@@ -268,6 +268,8 @@ export class NativeInterfaces {
         case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
         case ServerOp.IfSetEvents: {
           const id = r.inverse32(), settings = r.i32(), from = sentinel(r.add16()); counter(r.addLe16()); const to = sentinel(r.add16());
+        // W14: signed add16 x, u16 counter, inverse32 id, signed le16 y: absolute offsets, both alignment modes reset (deferred state 11)
+        case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.state.relayout(); this.state.changed(widget); break; }
           if (from > to) throw new Error('Invalid native widget event range');
           const ranges: {from:number;to:number;settings:number}[] = [];
           for (const old of this.masks.get(id) ?? []) {

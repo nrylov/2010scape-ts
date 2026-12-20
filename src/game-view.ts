@@ -1,13 +1,17 @@
 import type { Session } from './game/session.ts';
 import type { ScriptCache } from './ui/script.ts';
 import { Huffman, decodeText } from './game/shared/huffman.ts';
-import { Reader } from './game/shared/binary.ts';
+import { Reader, Writer } from './game/shared/binary.ts';
 import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
 import type { SceneCache } from './scene/region.ts';
 import { RegionStreamer } from './scene/stream.ts';
 import { createMedia } from './media/index.ts';
-import { Rs623Ui, FIXED_WIDTH, FIXED_HEIGHT } from './ui/Rs623Ui.ts';
+import { Rs623Ui } from './ui/Rs623Ui.ts';
+import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
+import { clientPrefs } from './ui/prefs.ts';
+import { PREF_DEFAULTS } from './login/session.ts';
+import type { ScriptStacks } from './ui/vm.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
 import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
@@ -65,7 +69,14 @@ export class GameView {
   /** The original client's follow/scripted camera (src/camera); plugins adjust the result after its update. */
   readonly gcam = new GameCamera();
   private frameDt = 16;
-  quality: Quality = (new URLSearchParams(location.search).get('quality') === 'safe' ? 'safe' : 'high');
+  /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
+  quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality'));
+  /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (6101) is the mode to return to. */
+  mode: DisplayMode = initialMode(clientPrefs.get(6101));
+  frameLayout?: FrameLayout;
+  private reported = '';
+  private reportTimer?: number;
+  private readonly onFullscreen = () => { if (!document.fullscreenElement && this.mode === 3) this.setDisplayMode(this.screenPref()); };
   constructor(private readonly stage: HTMLElement, private readonly session: Session, private readonly cache: ScriptCache & SceneCache, readonly plugins: PluginManager) {
     // Registered before the interface input so plugins see keys first.
     window.addEventListener('keydown', this.onKeyDown, true);
@@ -79,6 +90,7 @@ export class GameView {
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
+    this.initSettings();
     stage.appendChild(this.sceneCanvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
@@ -91,6 +103,7 @@ export class GameView {
     this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
     window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
+    this.layout();
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
     this.ui.sceneMenu = () => this.sceneEntries();
     this.ui.attachInput(stage);
@@ -114,6 +127,7 @@ export class GameView {
     if (!option || option.toLowerCase() === 'null') this.playerOpts.delete(slot);
     else this.playerOpts.set(slot, { text: option, cursor: cursor === 65535 ? -1 : cursor, priority: priority !== 0 });
   }
+    document.addEventListener('fullscreenchange', this.onFullscreen);
   private playerOpts = new Map<number, PlayerOption>();
   private huffman?: Huffman;
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
@@ -282,12 +296,71 @@ export class GameView {
     scene.setCamera({ fov: 2 * Math.atan(pose.tanHalfFov) });
     scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
-  /** Fixed 765x503 frame, aspect-fitted and centred. (Resizable mode comes with the interface-size milestone.) */
+  // ---- W14: display modes, settings persistence, graphics presets ----
+  private screenPref(): DisplayMode { return this.ui.commands.client.preference(6101) === 2 ? 2 : 1; }
+  /** Restores the persisted preferences into the client-command store and wires the options interfaces to real settings. */
+  private initSettings() {
+    this.session.displayMode = this.mode;
+    const client = this.ui.commands.client, stored = clientPrefs.all();
+    for (const [g, v] of Object.entries(PREF_DEFAULTS)) if (Number(g) !== 6131 && Number(g) !== 6144) client.seedPreference(Number(g), v);
+    for (const [g, v] of Object.entries(stored)) client.seedPreference(Number(g), v);
+    client.seedPreference(6101, stored[6101] === 2 ? 2 : 1);
+    client.onPreference = (key, value) => clientPrefs.set(key, value);
+    client.host.graphicsMode = () => this.quality === 'safe' ? 0 : 1;
+    // 6031 selects the renderer (0 = safe/low detail, 1 = GL/high detail; other toolkits do not exist here, so 6131 stays and the script reports it);
+    // 7001-7004 are the presets highest..lowest (fp.f/h/c): the top two map to high detail, the bottom two to low detail.
+    client.host.preference = (op, v) => { if (op === 6031) { if (v === 0) this.setQuality('safe'); else if (v === 1) this.setQuality('high'); } };
+    client.host.request = (op) => { if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
+    this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
+  }
+  /** Switches the renderer preset at runtime (no reload) and remembers the choice. */
+  setQuality(q: Quality) { if (q === this.quality) return; this.quality = q; this.scene?.setQuality(q); clientPrefs.setQuality(q); }
+  /** CS2 display-mode commands (ot.java 5300-5309), the part of ds.a/la.a that is browser-visible. */
+  private displayCommand(op: number, s: ScriptStacks): boolean {
+    switch (op) {
+      case 5300: { s.popInt(); s.popInt(); s.pushInt(this.enterFullscreen() ? 1 : 0); return true; }
+      case 5301: if (this.mode === 3) { void document.exitFullscreen?.().catch(() => {}); this.setDisplayMode(this.screenPref()); } return true;
+      case 5302: s.pushInt(1); return true; // one fullscreen "resolution": this screen
+      case 5303: { s.popInt(); s.pushInt(window.screen.width); s.pushInt(window.screen.height); return true; }
+      case 5305: s.pushInt(0); return true;
+      case 5307: { const m = s.popInt(); if (m === 1 || m === 2) this.setDisplayMode(m); return true; }
+      case 5308: s.pushInt(this.screenPref()); return true;
+      case 5309: { const m = s.popInt(); if (m === 1 || m === 2) { this.ui.commands.client.seedPreference(6101, m); clientPrefs.set(6101, m); } return true; }
+      default: return false;
+    }
+  }
+  private enterFullscreen(): boolean {
+    if (!document.fullscreenEnabled) return false;
+    void document.documentElement.requestFullscreen().catch(() => { if (this.mode === 3) this.setDisplayMode(this.screenPref()); });
+    this.setDisplayMode(3);
+    return true;
+  }
+  /** Changes the display mode: the interface space is resized first (CS2 reads 5306 while the new frame opens), then the server re-opens 548/746. */
+  setDisplayMode(mode: DisplayMode) {
+    if (mode === this.mode) return;
+    this.mode = mode; this.layout(); this.reportSize(true);
+  }
+  private reportSize(immediate = false) {
+    const f = this.frameLayout; if (!f) return;
+    const w = f.mode === 1 ? FIXED_WIDTH : f.logicalWidth, h = f.mode === 1 ? FIXED_HEIGHT : f.logicalHeight, key = `${f.mode}:${w}x${h}`;
+    this.session.displayMode = f.mode; this.session.windowWidth = w; this.session.windowHeight = h;
+    if (key === this.reported) return;
+    const send = () => {
+      if (this.session.status !== 'playing') return;
+      this.reported = key;
+      this.session.send(58, new Writer().u8(f.mode).u16(w).u16(h).u8(this.ui.commands.client.preference(6116) ?? 0).finish());
+    };
+    clearTimeout(this.reportTimer);
+    if (immediate) send(); else this.reportTimer = window.setTimeout(send, 250);
+  }
+  /** Interface space + canvases for the current mode (src/layout/display.ts): fixed frame centred at a crisp scale, or the whole window. */
   private layout() {
-    const s = Math.min(this.stage.clientWidth / FIXED_WIDTH, this.stage.clientHeight / FIXED_HEIGHT);
-    const v = this.viewport;
+    const f = this.frameLayout = computeLayout(this.mode, this.stage.clientWidth, this.stage.clientHeight, window.devicePixelRatio || 1);
+    this.ui.displayMode = this.mode;
+    if (f.logicalWidth !== this.ui.logicalWidth || f.logicalHeight !== this.ui.logicalHeight) this.ui.setLogicalSize(f.logicalWidth, f.logicalHeight);
+    const s = f.scale, ox = f.left, oy = f.top, v = this.viewport;
     if (v && this.scene) {
-      const sc = this.sceneCanvas.style, ox = (this.stage.clientWidth - FIXED_WIDTH * s) / 2, oy = (this.stage.clientHeight - FIXED_HEIGHT * s) / 2;
+      const sc = this.sceneCanvas.style;
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`;
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
@@ -296,13 +369,14 @@ export class GameView {
       this.hints.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
     }
     const c = this.ui.canvas.style;
-    c.position = 'absolute'; c.width = `${FIXED_WIDTH * s}px`; c.height = `${FIXED_HEIGHT * s}px`;
-    c.left = `${(this.stage.clientWidth - FIXED_WIDTH * s) / 2}px`; c.top = `${(this.stage.clientHeight - FIXED_HEIGHT * s) / 2}px`;
+    c.position = 'absolute'; c.width = `${f.logicalWidth * s}px`; c.height = `${f.logicalHeight * s}px`; c.left = `${ox}px`; c.top = `${oy}px`;
+    c.imageRendering = f.crisp ? 'pixelated' : 'auto';
+    this.reportSize();
   }
   private update() {
     const w = this.session.world;
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
+  dispose() { const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.ui.dispose(); }
 }

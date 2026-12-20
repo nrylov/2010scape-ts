@@ -69,10 +69,12 @@ export class Session {
   readonly loginReady: Promise<void>;
   private resolveReady!: () => void;
   private rejectReady!: (e: Error) => void;
+  /** Window size reported in the login block and DisplayMode 58 (W14: the interface space of resizable mode). */
+  windowWidth = 765; windowHeight = 503;
   private resolveLoginReady!: () => void;
   private rejectLoginReady!: (e: Error) => void;
 
-  constructor(private transport: ClientTransport, credentials: Credentials, private readonly key: ServerKey, readonly displayMode = 1,
+  constructor(private transport: ClientTransport, credentials: Credentials, private readonly key: ServerKey, public displayMode = 1,
     private readonly reconnect?: Session, loginTimeoutMs = 15_000) {
     this.world = reconnect?.world ?? new ClientWorld();
     this.credentials = { username: credentials.username, password: credentials.password };
@@ -209,7 +211,7 @@ export class Session {
     secure.i32(Number(name >> 32n)).i32(Number(name & 0xffffffffn));
     secure.text(credentials.password).i32(0).i32(0).i32(0).i32(0);
     const encrypted = rsa(secure.finish(), BigInt('0x' + (this.key.exponent ?? '10001')), BigInt('0x' + this.key.modulus));
-    const body = new Writer().i32(623).u8(0).u8(this.displayMode).u16(765).u16(503).u8(0)
+    const body = new Writer().i32(623).u8(0).u8(this.displayMode).u16(this.windowWidth).u16(this.windowHeight).u8(0)
       .raw(new Uint8Array(24)).text('').i32(0).u8(0).raw(new Uint8Array(19)).u16(0).i32(0).i32(0).u8(0);
     for (let i = 0; i < 34; i++) body.i32(0);
     body.u16(encrypted.length).raw(encrypted);

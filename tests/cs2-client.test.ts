@@ -53,7 +53,7 @@ describe('preferences (ot.java 6001-6039 / 6101-6143)', () => {
     const c = new ClientCommands(); c.host.graphicsMode = () => 0;
     let st = stack([1]); await c.execute(6023, false, st.s); expect(st.ints).toEqual([1]);
     st = stack(); await c.execute(6131, false, st.s); expect(st.ints).toEqual([0]);
-    st = stack(); await c.execute(7008, false, st.s); expect(st.ints).toEqual([1]);
+    st = stack(); await c.execute(7008, false, st.s); expect(st.ints).toEqual([4]); // W14: presets 1-4 stay available in the safe renderer (no wda.q < 96 limit here)
     c.host.graphicsMode = () => 1;
     st = stack(); await c.execute(7008, false, st.s); expect(st.ints).toEqual([4]);
   });

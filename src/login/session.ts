@@ -83,7 +83,7 @@ export type LoginHostEvent =
  * setter is `setterFor`. Defaults are the first-run values of the client minus the hardware-specific ones: the
  * graphics options are fixed by this client (GPU always on, Low / High detail only).
  */
-const PREF_DEFAULTS: Record<number, number> = {
+export const PREF_DEFAULTS: Record<number, number> = {
     6101: 1,   // W: screen size mode (1 = fixed)
     6102: 1, 6103: 0, 6105: 1, 6106: 1, 6107: 0, 6108: 1, 6109: 1, 6110: 1, 6111: 3, 6112: 1, 6114: 1, 6115: 0,
     6116: 0,   // D: anti-aliasing
@@ -158,6 +158,8 @@ export class LoginSession {
         return true;
     }
     hasPref(getter: number) { return this.prefs.has(getter); }
+    /** W14: restore the persisted client preferences (only getters this client knows). */
+    loadPrefs(stored: Record<number, number>) { for (const [g, v] of Object.entries(stored)) if (Number(g) in PREF_DEFAULTS && Number(g) !== 6144) this.prefs.set(Number(g), v); }
 
     /** Called by the transport layer when the server answered a login attempt. */
     receiveResponse(code: number, extra = 0) {
