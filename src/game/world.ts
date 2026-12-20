@@ -13,6 +13,10 @@ export interface RemoteNpc { index: number; id: number; x: number; y: number; pl
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
 export interface GroundItem { id: number; amount: number; x: number; y: number; plane: number; }
+export interface ProjectileEvent {
+  id: number; x: number; y: number; plane: number; dx: number; dy: number; target: number;
+  startHeight: number; endHeight: number; delay: number; arrival: number; slope: number; offset: number; flag: boolean;
+}
 export interface HintArrow {
   type: number; sprite: number; model: number;
   entity?: number; x?: number; y?: number; plane?: number; height?: number; radius?: number;
@@ -81,6 +85,16 @@ export class ClientWorld {
   onZoneClear?: (x: number, y: number, plane: number) => void;
   onVar?: (kind: 'varp' | 'varbit', id: number) => void;
   readonly groundItems: GroundItem[] = [];
+  /** Effects (W09): bumped whenever `groundItems` changes (add / remove / amount update / zone clear). */
+  groundRev = 0;
+  /** Actor spot animation masks (player 0x8 slot 0, 0x1000 slot 1, NPC 0x800 slot 1): client ec.a(height << 16 | delay, id, rotation). */
+  onGraphic?: (npc: boolean, index: number, slot: number, id: number, height: number, delay: number, rotation: number) => void;
+  /** Projectile packet 86 (client rca.a / kh). Tile coordinates are absolute; heights in 128-unit model space. */
+  onProjectile?: (p: ProjectileEvent) => void;
+  /** SpotGraphic packet 101 (client es.J / vr): height byte is in client units (4 per scene unit), delay in 20 ms cycles. */
+  onSpotGraphic?: (id: number, x: number, y: number, plane: number, height: number, delay: number, rotation: number) => void;
+  /** ObjectAnim packet 16 (client ko.n / bga.a). */
+  onObjectAnim?: (x: number, y: number, plane: number, shape: number, rotation: number, anim: number) => void;
   /** Packets decoded so far, by opcode (diagnostics). */
   readonly hits: { npc: boolean; index: number; damage: number; type: number }[] = [];
   /** Force-chat update mask (player 0x800, NPC 0x20): server-set overhead text. */
@@ -228,7 +242,7 @@ export class ClientWorld {
         const y = this.baseY + (r.add8() << 3), x = this.baseX + (r.u8() << 3), plane = r.u8();
         for (let i = this.groundItems.length - 1; i >= 0; i--) {
           const g = this.groundItems[i];
-          if (g.plane === plane && g.x >= x && g.x < x + 8 && g.y >= y && g.y < y + 8) this.groundItems.splice(i, 1);
+          if (g.plane === plane && g.x >= x && g.x < x + 8 && g.y >= y && g.y < y + 8) { this.groundItems.splice(i, 1); this.groundRev++; }
         }
         for (const [k, o] of this.objects) if (o.plane === plane && o.x >= x && o.x < x + 8 && o.y >= y && o.y < y + 8) this.objects.delete(k);
         this.onZoneClear?.(x, y, plane);
@@ -246,22 +260,43 @@ export class ClientWorld {
       }
       case ServerOp.GroundItemAdd: {
         const amount = r.u16(), id = r.le16(), pos = r.u8();
-        this.groundItems.push({ id, amount, ...this.tileOf(pos) });
+        this.groundItems.push({ id, amount, ...this.tileOf(pos) }); this.groundRev++;
         return;
       }
       case ServerOp.Projectile: {
-        const pos = r.u8(); r.u8(); r.u8();
+        // client rca.a (un.U): u8 pos (bit 7 = ground-following flag), s8 dx, s8 dy, s16 target, u16 gfx, u8 h0, u8 h1, u16 delay, u16 arrival, u8 slope (255 = none), u16 offset
+        const pos = r.u8(), dx = (r.u8() << 24) >> 24, dy = (r.u8() << 24) >> 24;
         const rawTarget = r.u16(), target = rawTarget > 32767 ? rawTarget - 65536 : rawTarget;
         const id = r.u16(), startHeight = r.u8() * 4, endHeight = r.u8() * 4, delay = r.u16(), arrival = r.u16();
-        this.projectiles.push({ id, x: this.baseX + this.zoneX + ((pos >> 3) & 7), y: this.baseY + this.zoneY + (pos & 7), target, startHeight, endHeight, delay, arrival });
+        const slope = r.u8(), offset = r.u16();
+        const x = this.baseX + this.zoneX + ((pos >> 3) & 7), y = this.baseY + this.zoneY + (pos & 7);
+        this.projectiles.push({ id, x, y, target, startHeight, endHeight, delay, arrival });
         if (this.projectiles.length > 1024) this.projectiles.shift();
+        this.onProjectile?.({ id, x, y, plane: this.zonePlane, dx, dy, target, startHeight, endHeight, delay, arrival, slope: slope === 255 ? -1 : slope, offset, flag: (pos & 128) !== 0 });
         return;
       }
       case ServerOp.GroundItemRemove: {
         const id = r.le16(), pos = r.add8();
         const t = this.tileOf(pos);
         const i = this.groundItems.findIndex(g => g.id === id && g.x === t.x && g.y === t.y && g.plane === t.plane);
-        if (i >= 0) this.groundItems.splice(i, 1);
+        if (i >= 0) { this.groundItems.splice(i, 1); this.groundRev++; }
+        return;
+      }
+      case ServerOp.GroundItemUpdate: {
+        // client ie.q: u8 pos, u16 id, u16 old amount, u16 new amount; the matching stack changes in place
+        const t = this.tileOf(r.u8()), id = r.u16(), oldAmount = r.u16(), newAmount = r.u16();
+        const g = this.groundItems.find(g => g.id === (id & 32767) && g.amount === oldAmount && g.x === t.x && g.y === t.y && g.plane === t.plane);
+        if (g) { g.amount = newAmount; this.groundRev++; }
+        return;
+      }
+      case ServerOp.SpotGraphic: {
+        const t = this.tileOf(r.u8()), id = r.u16(), height = r.u8(), delay = r.u16(), rotation = r.u8();
+        this.onSpotGraphic?.(id, t.x, t.y, t.plane, height, delay, rotation);
+        return;
+      }
+      case ServerOp.ObjectAnim: {
+        const anim = r.u16(), t = this.tileOf(r.sub8()), attr = r.sub8();
+        this.onObjectAnim?.(t.x, t.y, t.plane, attr >> 2, attr & 3, anim === 0xffff ? -1 : anim);
         return;
       }
     }
@@ -462,8 +497,8 @@ export class ClientWorld {
     if (mask & 0x200) { r.addLe16(); r.u8(); r.neg8(); }
     if (mask & 0x800) this.onForceChat?.(false, i, r.text());
     if (mask & 0x2) { const h = readPlayerHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
-    if (mask & 0x1000) { r.addLe16(); r.i32(); r.add8(); }
-    if (mask & 0x8) { r.u16(); r.i32(); r.neg8(); }
+    if (mask & 0x1000) { const id = r.addLe16(), v = r.i32(), rot = r.add8(); this.onGraphic?.(false, i, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
+    if (mask & 0x8) { const id = r.u16(), v = r.i32(), rot = r.neg8(); this.onGraphic?.(false, i, 0, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
     if (mask & 0x40000) r.take(8);
     if (mask & 0x20000) { const h = readSecondHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
   }
@@ -533,7 +568,7 @@ export class ClientWorld {
     for (const index of flagged) {
       let mask = r.u8();
       if (mask & 1) mask |= r.u8() << 8;
-      if (mask & 0x800) { r.addLe16(); r.inverse32(); r.u8(); }
+      if (mask & 0x800) { const id = r.addLe16(), v = r.inverse32(), rot = r.u8(); this.onGraphic?.(true, index, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
       if (mask & 0x20) this.onForceChat?.(true, index, r.text());
       if (mask & 2) this.npcs.get(index)!.id = r.u16();
       if (mask & 4) {

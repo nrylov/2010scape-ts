@@ -1,0 +1,115 @@
+/**
+ * Small dynamic models for effects (spot animations, projectiles, ground items, animated locs): the same vertex layout, lighting and
+ * texture path as actors (src/render/actors), one VAO per instance so every instance can be posed on its own frame.
+ */
+import { litMesh, type LocMesh } from '../scene/region.ts';
+import { VERTEX_STRIDE, VertexWriter } from '../scene/mesh.ts';
+import type { DecodedModel } from '../scene/model.ts';
+import type { MaterialTable } from '../scene/materials.ts';
+import type { TextureAtlas } from '../render/textures.ts';
+import { skinLabels } from '../render/actors/anim.ts';
+
+export interface TemplateSource {
+  mesh: DecodedModel;
+  ambient: number; contrast: number;
+  /** directional light vector, RS axes; actors use (-30, -50, -30) */
+  light?: number[];
+  /** override the vertex positions used for lighting / rest pose (same vertex count as `mesh`) */
+  pos?: { x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number> };
+}
+
+/** Lit geometry of one model: faces ordered opaque first, then alpha blended; shared by every instance of it. */
+export class ModelTemplate {
+  constructor(
+    /** vertex bytes in the world-shader layout (positions in GL axes: x, -y, -z of the RS model) */
+    readonly data: Uint8Array, readonly vertexCount: number, readonly opaqueCount: number,
+    /** RS-model vertex index of each emitted corner */
+    readonly corner: Int32Array,
+    readonly base: DecodedModel, readonly labels: number[][],
+  ) {}
+
+  static async build(textures: TextureAtlas, src: TemplateSource, materials?: MaterialTable): Promise<ModelTemplate | undefined> {
+    const mesh = src.mesh, nf = mesh.a.length;
+    if (!nf) return undefined;
+    const alphas = new Uint8Array(nf); if (mesh.alphas) for (let i = 0; i < nf; i++) alphas[i] = mesh.alphas[i] & 255;
+    const p = src.pos ?? mesh;
+    const lit: LocMesh = litMesh({ x: p.x, y: p.y, z: p.z, a: mesh.a, b: mesh.b, c: mesh.c, colors: mesh.colors, alphas, tex: mesh.textures ?? new Int16Array(nf).fill(-1), texCoord: mesh.texCoords ?? new Int8Array(nf).fill(-1), render: mesh.renderTypes ?? new Int8Array(nf), texP: mesh.texP ?? [], texM: mesh.texM ?? [], texN: mesh.texN ?? [] }, src.ambient, src.contrast, src.light ?? [-30, -50, -30], materials);
+    const w = new VertexWriter(), opaque: number[] = [], blended: number[] = [];
+    for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);
+    const order = [...opaque, ...blended];
+    for (const f of order) for (let k = 0; k < 3; k++) {
+      const i = f * 3 + k;
+      w.vertex(lit.x[i], -lit.y[i], -lit.z[i], lit.nx[i], -lit.ny[i], -lit.nz[i], lit.unlit[i], lit.baked[i], lit.alpha[f], 255, lit.u[i], lit.v[i], lit.material[f], 0);
+    }
+    const corner = new Int32Array(order.length * 3);
+    order.forEach((f, o) => { for (let k = 0; k < 3; k++) corner[o * 3 + k] = lit.corner[f * 3 + k]; });
+    const data = w.finish(); await textures.prepare(data); textures.remap(data);
+    return new ModelTemplate(new Uint8Array(data), w.count, opaque.length * 3, corner, mesh, skinLabels(mesh));
+  }
+}
+
+/** Rotation about the GL x axis taking the model's front (+z) up by `pitch` radians. */
+export function pitchMatrix(pitch: number): number[] { const c = Math.cos(pitch), s = Math.sin(pitch); return [1, 0, 0, 0, c, s, 0, -s, c]; }
+/** Tilt of a flat model onto sloping ground: rotation about the east axis (north end up by `rise`) then about the north axis (east end up by `roll`). */
+export function groundMatrix(rise: number, roll: number): number[] {
+  const a = Math.cos(rise), b = Math.sin(rise), c = Math.cos(roll), d = Math.sin(roll);
+  // Rx: y' = y a - z b, z' = y b + z a;  Rz: x' = x c - y d, y' = x d + y c   (Rz after Rx)
+  return [c, -d * a, d * b, d, c * a, -c * b, 0, b, a];
+}
+
+export interface Pose { x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number> }
+
+/** One drawable copy of a template with its own vertex buffer. */
+export class ModelInstance {
+  readonly vao: WebGLVertexArrayObject; private readonly vbo: WebGLBuffer;
+  private readonly data: Uint8Array; private readonly f32: Float32Array; private readonly i8: Int8Array;
+  private disposed = false;
+  constructor(private readonly gl: WebGL2RenderingContext, readonly tpl: ModelTemplate) {
+    this.data = new Uint8Array(tpl.data);
+    this.f32 = new Float32Array(this.data.buffer, this.data.byteOffset, this.data.byteLength >> 2);
+    this.i8 = new Int8Array(this.data.buffer, this.data.byteOffset, this.data.byteLength);
+    this.vao = gl.createVertexArray()!; this.vbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferData(gl.ARRAY_BUFFER, this.data, gl.DYNAMIC_DRAW);
+    const S = VERTEX_STRIDE;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, S, 20);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Re-uploads vertex positions. `pose` = RS-axis vertex arrays (x east, y down, z north) of the whole model (rest pose when omitted);
+   * `mat` = row-major 3x3 rotation applied in GL axes (x east, y up, z south) to positions and normals (projectile pitch, ground tilt);
+   * `post` adjusts a GL-axis position in place (terrain contouring of animated locs).
+   */
+  upload(pose?: Pose, mat?: ArrayLike<number>, post?: (out: number[], v: number) => void) {
+    const t = this.tpl, c = t.corner, f = this.f32, base = t.base;
+    const px = pose?.x ?? base.x, py = pose?.y ?? base.y, pz = pose?.z ?? base.z;
+    const out = [0, 0, 0];
+    for (let i = 0; i < c.length; i++) {
+      const v = c[i], w = i * 9;
+      let x = px[v], y = -py[v], z = -pz[v];
+      if (mat) { const nx = mat[0] * x + mat[1] * y + mat[2] * z, ny = mat[3] * x + mat[4] * y + mat[5] * z, nz = mat[6] * x + mat[7] * y + mat[8] * z; x = nx; y = ny; z = nz; }
+      if (post) { out[0] = x; out[1] = y; out[2] = z; post(out, v); x = out[0]; y = out[1]; z = out[2]; }
+      f[w] = x; f[w + 1] = y; f[w + 2] = z;
+      if (mat) {
+        const b = (w + 3) * 4, ox = t.data[b] << 24 >> 24, oy = t.data[b + 1] << 24 >> 24, oz = t.data[b + 2] << 24 >> 24;
+        this.i8[b] = Math.round(mat[0] * ox + mat[1] * oy + mat[2] * oz); this.i8[b + 1] = Math.round(mat[3] * ox + mat[4] * oy + mat[5] * oz); this.i8[b + 2] = Math.round(mat[6] * ox + mat[7] * oy + mat[8] * oz);
+      }
+    }
+    const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data);
+  }
+
+  draw(pass: number) {
+    const gl = this.gl, t = this.tpl;
+    gl.bindVertexArray(this.vao);
+    if (pass === 0) { if (t.opaqueCount) gl.drawArrays(gl.TRIANGLES, 0, t.opaqueCount); }
+    else if (t.vertexCount > t.opaqueCount) gl.drawArrays(gl.TRIANGLES, t.opaqueCount, t.vertexCount - t.opaqueCount);
+  }
+  hasPass(pass: number) { return pass === 0 ? this.tpl.opaqueCount > 0 : this.tpl.vertexCount > this.tpl.opaqueCount; }
+
+  free() { if (this.disposed) return; this.disposed = true; this.gl.deleteVertexArray(this.vao); this.gl.deleteBuffer(this.vbo); }
+}

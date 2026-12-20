@@ -230,6 +230,13 @@ export class ActorSystem {
     out.x = e.x + size / 2; out.y = e.y + size / 2; out.top = t ?? 200;
     return true;
   }
+  /** Where `draw` places an actor: world-unit centre (x east, z north; GL z = -z), GL ground height and yaw (effects attach spot animations to it). */
+  placementOf(id: string | number, out: { x: number; z: number; ground: number; yaw: number }): boolean {
+    const e = this.entries.get(id); if (!e) return false;
+    const size = e.models?.size ?? 1, wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
+    out.x = wx; out.z = wz; out.ground = -this.scene.groundHeight(wx, wz); out.yaw = e.yaw;
+    return true;
+  }
   /** Current (posed) model bounds for picking, GL axes, with the placement used by `draw`; false while the model is not ready. */
   pickBody(id: string | number, out: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; pc: number; yaw: number; ox: number; oy: number; oz: number; plane: number }): boolean {
     const e = this.entries.get(id); if (!e || !e.ready || !e.base || !e.pose) return false;

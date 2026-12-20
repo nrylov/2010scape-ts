@@ -85,6 +85,8 @@ export class SceneRenderer {
   cameraHook?: (timeMs: number) => void;
   /** Optional per-frame hook for actors / overlays drawn after the world (receives the world view-projection matrix). */
   onDrawActors?: (gl: WebGL2RenderingContext, viewProj: Float32Array, eye: [number, number, number]) => void;
+  /** Effect models (src/effects): updated after the actors, drawn right after them in both passes with the world program bound. */
+  effects?: { update(timeMs: number): void; draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void): void };
 
   constructor(readonly canvas: HTMLCanvasElement, cache: SceneCache, options: RendererOptions = {}) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -376,6 +378,7 @@ export class SceneRenderer {
 
     if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
     this.actors.update(timeMs);
+    this.effects?.update(timeMs);
     this.cameraHook?.(timeMs);
     // camera
     if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
@@ -460,11 +463,13 @@ export class SceneRenderer {
     };
     drawCells(visibleOpaque);
     this.actors.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    this.effects?.draw(0, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     drawCells(visibleAlpha);
     this.actors.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
+    this.effects?.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
     this.onDrawActors?.(gl, this.viewProj, eye);

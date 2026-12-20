@@ -123,6 +123,11 @@ export class SceneData {
   private locMeshes = new Map<string, LocMesh | null>();
   /** Drawn loc meshes per built map square (key `sx << 8 | sy`) for model-accurate picking (src/pick). */
   readonly pickLocs = new Map<number, import('../pick/types.ts').PickLocRaw[]>();
+  /** Effects (W09): locs left out of the baked mesh because src/effects animates them (default loc sequence, or an ObjectAnim override in `animForce`), per built level of a square. `animRev` changes with it. */
+  readonly animLocs = new Map<number, import('../effects/types.ts').AnimLoc[]>();
+  animRev = 0;
+  /** `plane:x:y:layer` of locs forced into the animated path by ObjectAnim (layer: 0 wall, 1 wall decor, 2 scenery, 3 ground decor). */
+  readonly animForce = new Set<string>();
   readonly diagnostics: string[] = [];
   /** dynamic (instanced) region: composed terrain / placements of the destination squares, consulted before the cache */
   private dynTerrain = new Map<number, Terrain>();
@@ -200,7 +205,7 @@ export class SceneData {
     const key = (sx << 8) | sy;
     this.terrains.delete(key); this.placementsCache.delete(key); this.terrainSync.delete(key);
     this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.live.delete(key);
-    for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); }
+    for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); if (this.animLocs.delete((level << 16) | key)) this.animRev++; }
   }
   /** Installs the composed terrain/placements of an instanced destination square (replaces anything cached for it). */
   setDynamicSquare(sx: number, sy: number, terrain: Terrain, placements: Placement[]) {
@@ -519,13 +524,16 @@ export class SceneData {
     }
 
     // --- locs
+    const animated: import('../effects/types.ts').AnimLoc[] = [];
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
+      if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
       opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
 
+    if (animated.length || this.animLocs.has((plane << 16) | (sx << 8) | sy)) { if (animated.length) this.animLocs.set((plane << 16) | (sx << 8) | sy, animated); else this.animLocs.delete((plane << 16) | (sx << 8) | sy); this.animRev++; }
     this.pickLocs.set((plane << 16) | (sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
 
     // --- scenery shadows (GL toolkit only; plane 0 ground, ks.a: flag 0x10 for plane 0): silhouettes of shadow-casting locs

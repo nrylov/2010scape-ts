@@ -1,0 +1,158 @@
+/**
+ * Animated locs: scenery whose definition carries a sequence (fires, fountains, torches, banners ...) or that an ObjectAnim packet animates.
+ * The scene leaves them out of its baked meshes (`SceneData.animLocs`); here they are posed per frame from the loc sequence, which loops
+ * as the client's `wt` loop offset dictates. Vertex transforms replicate `SceneData.buildLocMesh` so the rest pose lines up with the baked one.
+ */
+import { GL_CONTRAST_BASE, type SceneData } from '../scene/region.ts';
+import type { DecodedModel } from '../scene/model.ts';
+import type { LocType } from '../scene/defs.ts';
+import type { TextureAtlas } from '../render/textures.ts';
+import { poseModel, type Animations, type Seq } from '../render/actors/anim.ts';
+import type { AnimLoc } from './types.ts';
+import { ModelInstance, ModelTemplate } from './gpu.ts';
+import { seqLoopFrame } from './motion.ts';
+
+const layerOf = (shape: number) => (shape <= 3 ? 0 : shape <= 8 ? 1 : shape <= 21 ? 2 : 3);
+export const animKey = (plane: number, x: number, y: number, shape: number) => `${plane}:${x}:${y}:${layerOf(shape)}`;
+
+/** Merges the models of a loc shape the way `buildLocMesh` does (mirroring flips z and the face winding). */
+function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
+  let nv = 0, nf = 0; for (const m of parts) { nv += m.x.length; nf += m.a.length; }
+  const x = new Int32Array(nv), y = new Int32Array(nv), z = new Int32Array(nv), a = new Int32Array(nf), b = new Int32Array(nf), c = new Int32Array(nf);
+  const colors = new Uint16Array(nf), alphas = new Int8Array(nf), textures = new Int16Array(nf).fill(-1), texCoords = new Int8Array(nf).fill(-1), renderTypes = new Int8Array(nf);
+  const vertexSkins = new Uint8Array(nv).fill(255);
+  const texP: number[] = [], texM: number[] = [], texN: number[] = [];
+  let vo = 0, fo = 0;
+  for (const m of parts) {
+    const to = texP.length;
+    for (let i = 0; i < m.x.length; i++) { x[vo + i] = m.x[i]; y[vo + i] = m.y[i]; z[vo + i] = mirrored ? -m.z[i] : m.z[i]; if (m.vertexSkins) vertexSkins[vo + i] = m.vertexSkins[i] as number; }
+    for (let i = 0; i < m.a.length; i++) {
+      if (mirrored) { a[fo + i] = m.c[i] + vo; b[fo + i] = m.b[i] + vo; c[fo + i] = m.a[i] + vo; } else { a[fo + i] = m.a[i] + vo; b[fo + i] = m.b[i] + vo; c[fo + i] = m.c[i] + vo; }
+      colors[fo + i] = m.colors[i];
+      if (m.alphas) alphas[fo + i] = m.alphas[i];
+      if (m.textures) textures[fo + i] = m.textures[i];
+      if (m.texCoords && m.texCoords[i] >= 0) texCoords[fo + i] = to + m.texCoords[i];
+      if (m.renderTypes) renderTypes[fo + i] = m.renderTypes[i];
+    }
+    if (m.texP) for (let i = 0; i < m.texP.length; i++) { texP.push(m.texP[i] + vo); texM.push(m.texM![i] + vo); texN.push(m.texN![i] + vo); }
+    vo += m.x.length; fo += m.a.length;
+  }
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+}
+
+/** Rotation / scale / offset steps of `buildLocMesh` after merging, applied to `pre` (RS axes) into `out`. */
+export function placeLocVertices(lt: LocType, type: number, rotation: number, pre: { x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number> }, out: { x: Int32Array; y: Int32Array; z: Int32Array }) {
+  const n = out.x.length, { x, y, z } = out;
+  for (let i = 0; i < n; i++) { x[i] = pre.x[i]; y[i] = pre.y[i]; z[i] = pre.z[i]; }
+  const rotY = (fn: (px: number, pz: number) => [number, number]) => { for (let i = 0; i < n; i++) { const [px, pz] = fn(x[i], z[i]); x[i] = px; z[i] = pz; } };
+  const s = Math.sin(Math.PI / 4), co = Math.cos(Math.PI / 4);
+  if (type === 4 && rotation > 3) { rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]); for (let i = 0; i < n; i++) { x[i] += 45; z[i] -= 45; } }
+  const r = rotation & 3;
+  if (r === 1) rotY((px, pz) => [pz, -px]); else if (r === 2) rotY((px, pz) => [-px, -pz]); else if (r === 3) rotY((px, pz) => [-pz, px]);
+  if (lt.scaleX !== 128 || lt.scaleY !== 128 || lt.scaleZ !== 128) for (let i = 0; i < n; i++) { x[i] = Math.trunc(x[i] * lt.scaleX / 128); y[i] = Math.trunc(y[i] * lt.scaleY / 128); z[i] = Math.trunc(z[i] * lt.scaleZ / 128); }
+  if (lt.offsetX || lt.offsetY || lt.offsetZ) for (let i = 0; i < n; i++) { x[i] += lt.offsetX; y[i] += lt.offsetY; z[i] += lt.offsetZ; }
+  if (type === 10 && rotation > 3) rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
+}
+
+interface Entity {
+  key: string; al: AnimLoc; fk: string;
+  state: 'loading' | 'ready' | 'failed';
+  tpl?: ModelTemplate; inst?: ModelInstance;
+  pre?: { x: Int32Array; y: Int32Array; z: Int32Array }; posed?: { x: Int32Array; y: Int32Array; z: Int32Array }; fin?: { x: Int32Array; y: Int32Array; z: Int32Array };
+  seqId: number; seq?: Seq; start: number; lastFrame: number;
+}
+
+export class AnimatedLocs {
+  private entities = new Map<string, Entity>();
+  private rev = -1;
+  /** ObjectAnim overrides by `plane:x:y:layer`; -1 stops the animation. */
+  readonly overrides = new Map<string, number>();
+  readonly draws: { inst: ModelInstance }[] = [];
+  stats = { entities: 0, ready: 0, drawn: 0 };
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly data: SceneData, private readonly textures: TextureAtlas, private readonly anims: Animations) {}
+
+  /** Seq an entity at this placement currently plays (diagnostics / ObjectAnim of an already animated loc). */
+  setOverride(plane: number, x: number, y: number, shape: number, anim: number, now: number) {
+    const k = animKey(plane, x, y, shape);
+    this.overrides.set(k, anim);
+    let hit = false;
+    for (const e of this.entities.values()) if (animKey(e.al.p.plane, e.al.p.x, e.al.p.y, e.al.p.shape) === k) { hit = true; this.setSeq(e, anim, now); }
+    return hit;
+  }
+  private setSeq(e: Entity, seqId: number, now: number) {
+    e.seqId = seqId; e.seq = undefined; e.start = now; e.lastFrame = -1;
+    if (seqId >= 0) void this.anims.ensure(seqId).then(s => { if (e.seqId === seqId) e.seq = s; });
+  }
+
+  private sync(now: number) {
+    this.rev = this.data.animRev;
+    const want = new Map<string, AnimLoc>();
+    for (const list of this.data.animLocs.values()) for (const al of list) want.set(`${al.level}:${al.p.plane}:${al.p.x}:${al.p.y}:${al.p.shape}:${al.modelType}:${al.rotation}:${al.lt.id}`, al);
+    for (const [k, e] of this.entities) if (!want.has(k)) { e.inst?.free(); this.entities.delete(k); }
+    for (const [k, al] of want) {
+      const old = this.entities.get(k);
+      if (old) { old.al = al; continue; }
+      const e: Entity = { key: k, al, fk: animKey(al.p.plane, al.p.x, al.p.y, al.p.shape), state: 'loading', seqId: -1, start: now, lastFrame: -1 };
+      this.entities.set(k, e);
+      const ov = this.overrides.get(e.fk);
+      this.setSeq(e, ov !== undefined ? ov : al.lt.seqId, now);
+      void this.load(e);
+    }
+  }
+
+  private async load(e: Entity) {
+    try {
+      const { lt, modelType: type, rotation } = e.al;
+      let ids: number[] | undefined;
+      if (!lt.types) ids = type === 10 ? lt.models[0] : undefined; else { const i = lt.types.indexOf(type); ids = i >= 0 ? lt.models[i] : undefined; }
+      if (!ids?.length) { e.state = 'failed'; return; }
+      const parts: DecodedModel[] = [];
+      for (const id of ids) { const m = await this.data.model(id); if (!m) { e.state = 'failed'; return; } parts.push(m); }
+      const mirrored = lt.isRotated || (type === 2 && rotation > 3);
+      const merged = mergeLoc(parts, mirrored);
+      for (let i = 0; i < merged.colors.length; i++) { const ri = lt.recolorFrom.indexOf(merged.colors[i]); if (ri >= 0) merged.colors[i] = lt.recolorTo[ri]; }
+      if (merged.textures) for (let i = 0; i < merged.textures.length; i++) if (merged.textures[i] !== -1) { const ti = lt.retextureFrom.indexOf(merged.textures[i]); if (ti >= 0) merged.textures[i] = lt.retextureTo[ti]; }
+      const n = merged.x.length, mk = () => ({ x: new Int32Array(n), y: new Int32Array(n), z: new Int32Array(n) });
+      const fin = mk(); placeLocVertices(lt, type, rotation, merged, fin);
+      const tpl = await ModelTemplate.build(this.textures, { mesh: merged, pos: fin, ambient: lt.ambient + 64, contrast: lt.contrast + GL_CONTRAST_BASE, light: [-50, -10, -50] }, this.data.options.materials);
+      if (!tpl) { e.state = 'failed'; return; }
+      e.pre = { x: merged.x, y: merged.y, z: merged.z }; e.posed = mk(); e.fin = fin; e.tpl = tpl; e.state = 'ready';
+    } catch (err) { console.warn('animated loc', e.al.lt.id, err); e.state = 'failed'; }
+  }
+
+  update(now: number, plane: number, eye?: { x: number; z: number }) {
+    if (this.rev !== this.data.animRev) this.sync(now);
+    this.draws.length = 0; let ready = 0;
+    const gl = this.gl, reach = 34 * 128;
+    for (const e of this.entities.values()) {
+      if (e.state !== 'ready') continue;
+      ready++;
+      const al = e.al;
+      if (al.level > plane) continue;
+      if (eye && Math.hypot(al.px - eye.x, -al.pz - eye.z) > reach) continue;
+      if (!e.inst) { e.inst = new ModelInstance(gl, e.tpl!); e.lastFrame = -1; }
+      let frame = 0;
+      if (e.seq && e.seq.frameIds.length) frame = seqLoopFrame(e.seq, now - e.start);
+      const fk = e.seq ? frame : -2;
+      if (fk !== e.lastFrame) {
+        e.lastFrame = fk;
+        let pose: { x: Int32Array; y: Int32Array; z: Int32Array } = e.fin!;
+        const fr = e.seq ? this.anims.frame(e.seq.frameIds[frame]) : undefined;
+        if (fr && e.tpl!.labels.length) {
+          poseModel(e.tpl!.base, fr, e.tpl!.labels, e.posed!);
+          placeLocVertices(al.lt, al.modelType, al.rotation, e.posed!, e.fin!); pose = e.fin!;
+        } else placeLocVertices(al.lt, al.modelType, al.rotation, e.pre!, e.fin!);
+        const { px, py, pz, contour } = al, data = this.data;
+        e.inst.upload(pose, undefined, (o) => {
+          const x = o[0], z = -o[2];
+          const c = contour ? data.groundHeight(px + x, pz + z) - py : 0;
+          o[0] = x + px; o[1] = o[1] - py - c; o[2] = o[2] - pz;
+        });
+      }
+      this.draws.push({ inst: e.inst });
+    }
+    this.stats = { entities: this.entities.size, ready, drawn: this.draws.length };
+  }
+
+  dispose() { for (const e of this.entities.values()) e.inst?.free(); this.entities.clear(); }
+}

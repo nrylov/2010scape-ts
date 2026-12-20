@@ -1,0 +1,59 @@
+import { describe, expect, test } from 'bun:test';
+import { Flight, seqLoopFrame, seqOnceFrame } from '../src/effects/motion.ts';
+import { decodeGroundItem, decodeSpotAnim, stackVariant } from '../src/effects/defs.ts';
+import type { Seq } from '../src/render/actors/anim.ts';
+
+const flat = () => 0;
+const seq = (lengths: number[], loopOffset = -1): Seq => ({ id: 0, frameLengths: lengths, frameIds: lengths.map((_, i) => i), loopOffset, maxLoops: 99 });
+
+describe('projectile flight (client kh)', () => {
+  test('straight flight (no slope) reaches the target height and tile at the arrival cycle', () => {
+    const f = new Flight({ x: 0, z: 0, startHeight: 40, groundAtStart: 0, startCycle: 100, endCycle: 130, slope: -1, offset: 0, groundFollow: false });
+    f.aim(640, 0, 20, 100, flat);
+    for (let c = 100; c < 130; c++) { f.aim(640, 0, 20, c, flat); f.step(1, flat); }
+    expect(Math.abs(f.x - 640)).toBeLessThan(25); expect(Math.abs(f.h - 20)).toBeLessThan(2);
+    expect(f.yaw).toBeCloseTo(Math.atan2(1, -0), 5); // heading east = actor yaw pi/2
+  });
+  test('curved flight with a slope rises first and lands on the target', () => {
+    const f = new Flight({ x: 0, z: 0, startHeight: 0, groundAtStart: 0, startCycle: 0, endCycle: 20, slope: 16, offset: 64, groundFollow: false });
+    f.aim(0, 1280, 0, 0, flat);
+    let peak = 0;
+    for (let c = 0; c <= 20; c++) { f.aim(0, 1280, 0, c, flat); f.step(1, flat); peak = Math.max(peak, f.h); }
+    expect(peak).toBeGreaterThan(50);
+    expect(Math.abs(f.z - 1280)).toBeLessThan(80); expect(Math.abs(f.h)).toBeLessThan(10);
+    expect(f.x).toBe(0);
+  });
+  test('start offset moves the start towards the target', () => {
+    const f = new Flight({ x: 0, z: 0, startHeight: 0, groundAtStart: 0, startCycle: 0, endCycle: 10, slope: -1, offset: 64, groundFollow: false });
+    f.aim(0, 640, 0, 0, flat); expect(f.z).toBeCloseTo(64);
+  });
+});
+
+describe('sequence timing', () => {
+  test('once: ends after the sum of the frame lengths', () => {
+    const s = seq([5, 5, 5]);
+    expect(seqOnceFrame(s, 0)).toEqual({ frame: 0, done: false });
+    expect(seqOnceFrame(s, 5 * 20)).toEqual({ frame: 1, done: false });
+    expect(seqOnceFrame(s, 15 * 20).done).toBe(true);
+  });
+  test('loop returns to length - loopOffset when set, else frame 0', () => {
+    const s = seq([2, 2, 2, 2], 2);
+    expect(seqLoopFrame(s, 8 * 20)).toBe(2); // wrapped past the end -> frame 2
+    expect(seqLoopFrame(seq([2, 2, 2, 2]), 8 * 20)).toBe(0);
+    expect(seqLoopFrame(s, 12 * 20)).toBe(2); expect(seqLoopFrame(s, 10 * 20)).toBe(3);
+  });
+});
+
+describe('definition decoders', () => {
+  test('spot animation opcodes', () => {
+    const b = Uint8Array.of(1, 0x12, 0x34, 2, 0x01, 0x02, 4, 0, 64, 5, 0, 96, 6, 0, 90, 7, 10, 8, 20, 40, 1, 0, 1, 0, 2, 0);
+    const d = decodeSpotAnim(7, b);
+    expect(d).toMatchObject({ model: 0x1234, seq: 0x102, scaleXZ: 64, scaleY: 96, rotation: 90, ambient: 10, contrast: 20, recolor: [[1, 2]] });
+  });
+  test('item ground model fields and stack variants', () => {
+    const b = Uint8Array.of(1, 0, 5, 11, 12, 0, 0, 0, 9, 100, 0, 10, 0, 3, 101, 0, 11, 0, 50, 110, 0, 64, 113, 0xfe, 114, 2, 0);
+    const d = decodeGroundItem(1, b);
+    expect(d).toMatchObject({ model: 5, stackable: true, value: 9, resizeX: 64, ambient: -2, contrast: 10 });
+    expect(stackVariant(d, 1)).toBe(-1); expect(stackVariant(d, 3)).toBe(10); expect(stackVariant(d, 60)).toBe(11);
+  });
+});

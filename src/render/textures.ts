@@ -18,7 +18,7 @@ import type { TextureLoader } from './texgen/TextureLoader.ts';
 import type { TextureMaterial } from './texgen/TextureMaterial.ts';
 
 const SIZE = 128;
-const LAYERS = 256;
+const LAYERS = 512; // was 256: a streamed window of Lumbridge alone fills 256, leaving no layer for effect / item models (W09)
 
 interface Definition { id: number; texture: ProceduralTexture; flipV: boolean; animU: number; animV: number; }
 
