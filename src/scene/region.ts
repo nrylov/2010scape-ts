@@ -251,8 +251,9 @@ export class SceneData {
   }
   realPlacements(sx: number, sy: number): Promise<Placement[]> {
     const key = (sx << 8) | sy;
-    // outside the server's region window there is no key, so nothing to decrypt: the original client never reads these landscapes
-    if (this.options.keys && !this.options.keys.has(key)) return Promise.resolve([]);
+    // A square without a key is read unencrypted (the client decrypts with a zero key = none): the title scenes' centre squares 37_69,
+    // 53_57, 53_58 and e.g. Varrock 50_53 / Al Kharid 51_49 are plain `l` files that the key file has no entry for; they used to come out
+    // empty (every loc of the first title scene's own square was missing). An unreadable group still yields an empty square.
     const bed = !!this.bedOf; // underwater locs `ul<x>_<y>` are not encrypted (vr: kba.J.b(0, gq.G[n], ..) without a key)
     let p = this.placementsCache.get(key);
     if (!p) {
@@ -266,6 +267,20 @@ export class SceneData {
       this.placementsCache.set(key, p);
     }
     return p;
+  }
+  /**
+   * Client-side NPC spawns `n<x>_<y>` (lu loads them with the map, og.b spawns them; key = the square's map key, plain without one):
+   * 4-byte records, u16 plane << 14 | localX << 7 | localY, u16 npc id. The client spawns an entry only on the current plane and when
+   * the NPC type's opcode-119 byte has bit 0 (og: (mb & 1) > 0). Used by the title scenes (Zanaris fairies, Daemonheim's Fremennik).
+   */
+  async mapNpcs(sx: number, sy: number): Promise<{ id: number; x: number; y: number; plane: number }[]> {
+    try {
+      const g = await this.groupFor('n', sx, sy); if (g === undefined) return [];
+      const f = await this.cache.files(5, g, this.options.keys?.get((sx << 8) | sy)); const b = f.get(0) ?? f.values().next().value; if (!b) return [];
+      const out: { id: number; x: number; y: number; plane: number }[] = [];
+      for (let i = 0; i + 4 <= b.length; i += 4) { const v = (b[i] << 8) | b[i + 1]; out.push({ id: (b[i + 2] << 8) | b[i + 3], plane: v >> 14, x: sx * 64 + ((v >> 7) & 63), y: sy * 64 + (v & 63) }); }
+      return out;
+    } catch (e) { this.diagnostics.push(`npcs ${sx}_${sy}: ${(e as Error).message}`); return []; }
   }
   /** Drops everything cached for a square that left the loaded window (terrain, placements, picking data, live loc state). */
   evictSquare(sx: number, sy: number) {

@@ -26,6 +26,8 @@ export interface NpcType {
   recolorPalette: number[] | null;
   /** Opcode 93 (eb=false): hidden on the minimap. */
   minimapVisible: boolean;
+  /** Opcode 125 (rb.g, signed byte, default 4): facing of a map-spawned NPC, ((g + 4) & 7) * 256 (RS 2048 units; og.b). */
+  spawnDirection?: number;
   /** Opcode 95 (I): combat level, 0 = none. */
   level: number;
   /** Opcodes 97 / 98 (x / lb): horizontal / vertical resize, 128 = none. */
@@ -132,7 +134,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     else if (op === 122) d.hpBarSprite = r.u16();
     else if (op === 139) d.timerBarSprite = r.u16();
     else if (op === 123 || op === 138 || op === 142) r.u16();
-    else if (op === 125) r.u8();
+    else if (op === 125) d.spawnDirection = (r.u8() << 24) >> 24;
     else if (op === 127) d.renderAnim = n16(r.u16());
     else if (op === 128) d.byte128 = r.u8();
     else if (op === 134) { d.sounds = [n16(r.u16()), n16(r.u16()), n16(r.u16()), n16(r.u16())]; d.soundRange = r.u8(); }

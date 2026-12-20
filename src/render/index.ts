@@ -19,6 +19,7 @@ import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, rollV
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
 import { WaterResources } from './waterGpu.ts';
+import { LocAnimator } from './locAnimator.ts';
 import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
@@ -45,7 +46,7 @@ export const QUALITY: Record<Quality, QualitySettings> = {
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
-export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh all four planes (streamed world); default: just `plane` */ allPlanes?: boolean; onProgress?: (done: number, total: number) => void; }
+export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh all four planes (streamed world); default: just `plane` */ allPlanes?: boolean; onProgress?: (done: number, total: number) => void; /** spawn the map's client-side NPCs (`n` files, og.b) when no actor provider is set; default true */ mapNpcs?: boolean; }
 export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; hiddenRoofTiles?: number; }
 
 /** One built (map square, render level) mesh. `triTags` (tile per triangle) + `ebo` implement roof removal: cells with hidden tiles draw from a filtered index list. */
@@ -148,6 +149,24 @@ export class SceneRenderer {
       options.onProgress?.(++done, squares.length);
     }));
     if (!this.follow) this.setCamera({ x: regionX * 64 + 32, y: regionY * 64 + 32 });
+    if (options.mapNpcs !== false && !this.actorProvider) await this.spawnMapNpcs(squares, plane);
+  }
+  /** Map-spawned NPCs of the squares loaded by loadRegion (og.b: `n` files, current plane, type opcode 119 bit 0), shown as actors. */
+  private mapNpcs = new Map<number, ActorInput[]>();
+  private async spawnMapNpcs(squares: [number, number][], plane: number) {
+    for (const [sx, sy] of squares) {
+      const key = (sx << 8) | sy; if (this.mapNpcs.has(key)) continue;
+      const list: ActorInput[] = [];
+      for (const [i, n] of (await this.data.mapNpcs(sx, sy)).entries()) {
+        if (n.plane !== plane) continue;
+        const t = await this.actors.npcType(n.id).catch(() => undefined);
+        if (!t || !(t.walkMask & 1)) continue;
+        list.push({ id: `map${key}_${i}`, kind: 'npc', npcId: n.id, x: n.x, y: n.y, plane, faceDirection: (((t.spawnDirection ?? 4) + 4) & 7) * 256 });
+      }
+      this.mapNpcs.set(key, list);
+    }
+    for (const k of this.mapNpcs.keys()) if (!this.batches.has(batchKey(0, k >> 8, k & 255))) this.mapNpcs.delete(k);
+    this.setActors([...this.mapNpcs.values()].flat());
   }
   /** Meshes and uploads one render level of a square unless already present (`replace`: build the new mesh first, then swap it in). Returns false when nothing was drawn. */
   async buildLevel(sx: number, sy: number, level: number, replace = false): Promise<boolean> {
@@ -176,6 +195,13 @@ export class SceneRenderer {
     this.batches.delete(key); this.roofDirty = true; if (release) { this.textures.release(key); this.particles.removeSquare(key); }
   }
   /** The player's plane: ground queries, picking and roof removal follow it. */
+  private locAnimator?: LocAnimator;
+  /** The attached game effects, else (title scenes) a LocAnimator for the scene's animated locs (they are not in the baked meshes). */
+  private fx() {
+    if (this.effects) { if (this.locAnimator) { this.locAnimator.dispose(); this.locAnimator = undefined; } return this.effects; }
+    if (!this.locAnimator && this.data.animLocs.size) this.locAnimator = new LocAnimator(this.gl, this.data, this.textures, this.data.cache, () => (this.freeCamera ? { x: this.freeCamera.x, z: this.freeCamera.z } : undefined), () => this.plane);
+    return this.locAnimator;
+  }
   setPlane(plane: number) { if (plane === this.plane) return; this.plane = plane; this.data.viewPlane = plane; this.roofDirty = true; }
   get currentPlane() { return this.plane; }
   /** Sets the lighting/fog record of the square the player stands in. */
@@ -326,7 +352,7 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
-    if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters);
+    if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     recycleVertexBuffer(data.buffer); // bufferSubData copied it
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
@@ -431,7 +457,7 @@ export class SceneRenderer {
 
     if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
     this.actors.update(timeMs);
-    this.effects?.update(timeMs);
+    this.fx()?.update(timeMs);
     this.cameraHook?.(timeMs);
     // camera
     if (this.follow) { const f = this.follow(); if (f) { this.camera.x = f.x; this.camera.y = f.y; } }
@@ -548,17 +574,18 @@ export class SceneRenderer {
     const setModel = (x: number, y: number, z: number, yaw: number) => { gl.uniform3f(u.u_origin, x - ex0, y - ey0, z - ez0); gl.uniform1f(u.u_yaw, yaw); };
     drawCells(vo);
     this.actors.draw(0, setModel);
-    this.effects?.draw(0, setModel);
+    this.fx()?.draw(0, setModel);
     gl.uniform1f(u.u_yaw, 0);
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     drawCells(va);
     this.actors.draw(1, setModel);
-    this.effects?.draw(1, setModel);
+    this.fx()?.draw(1, setModel);
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
     if (q.particles) {
+      this.particles.setRoofState(this.plane, this.roofHidden);
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
       this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fogOn ? fogStart : 1e9, far: fogOn ? fogEnd : 1e9 + 1 });

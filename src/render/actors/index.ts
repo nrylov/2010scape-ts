@@ -87,6 +87,8 @@ export class ActorSystem {
     this.anims = new Animations(cache);
   }
 
+  /** NPC type (archive 18) as the actor models decode it. */
+  npcType(id: number) { return this.models.npcType(id); }
   /** Replaces the actor set. Cheap to call every frame; unchanged actors keep their state. */
   setActors(list: readonly ActorInput[], now = performance.now()) {
     const seen = new Set<string | number>();
