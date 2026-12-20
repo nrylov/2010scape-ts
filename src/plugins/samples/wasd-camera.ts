@@ -1,8 +1,8 @@
 import type { ConfigSchema, KeyInfo, Plugin, PluginContext } from '../api.ts';
 
 const schema = [
-  { key: 'yawSpeed', type: 'number', label: 'Rotation speed', description: 'Camera units per millisecond (a full turn is 2048).', default: 0.8, min: 0.1, max: 3, step: 0.1 },
-  { key: 'pitchSpeed', type: 'number', label: 'Tilt speed', default: 1.0, min: 0.1, max: 3, step: 0.1 },
+  { key: 'yawSpeed', type: 'number', label: 'Rotation speed', description: 'Camera units per millisecond (a full turn is 2048).', default: 0.5, min: 0.1, max: 3, step: 0.1 },
+  { key: 'pitchSpeed', type: 'number', label: 'Tilt speed', description: 'Default matches the arrow keys.', default: 0.25, min: 0.1, max: 3, step: 0.1 },
   { key: 'zoomSpeed', type: 'number', label: 'Zoom speed', default: 0.0012, min: 0.0002, max: 0.005, step: 0.0002 },
 ] as const satisfies ConfigSchema;
 
@@ -31,7 +31,7 @@ export class WasdCameraPlugin implements Plugin {
     if (!this.held.size || this.ctx.isTyping()) { if (this.ctx.isTyping()) this.held.clear(); return false; }
     const c = this.ctx.camera, h = this.held, cfg = this.ctx.config as { yawSpeed: number; pitchSpeed: number; zoomSpeed: number }, lim = this.ctx.cameraLimits;
     let { yaw, pitch, zoom } = c;
-    // Speeds are units per millisecond: yaw 0.8 -> about 800 units/s (a full turn is 2048).
+    // Speeds are units per millisecond: yaw 0.5 / pitch 0.25 equal the arrow keys' steady speed (24 / 12 client units per 20 ms cycle, /8) (a full turn is 2048).
     if (h.has('KeyA')) yaw += cfg.yawSpeed * dtMs;
     if (h.has('KeyD')) yaw -= cfg.yawSpeed * dtMs;
     if (h.has('KeyW')) pitch += cfg.pitchSpeed * dtMs;
