@@ -95,6 +95,7 @@ export class GameView {
     this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, models: { render: (w, ww, hh, f) => media?.models.render(w, ww, hh, f), frameLengths: a => media?.models.frameLengths(a), revision: () => media?.models.revision() ?? 0 } }, {});
     media = createMedia({ cache, assets: this.ui.runtime.assets, localIndex: () => session.world.index, appearance: i => (i < 0 || i === session.world.index ? session.world.appearance : session.world.players.get(i)?.appearance) });
     (window as any).__media = media;
+    this.ui.membersWorld = () => session.world.members;
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
