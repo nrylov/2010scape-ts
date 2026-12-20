@@ -14,6 +14,7 @@ export class WasdCameraPlugin implements Plugin {
   readonly version = '1.1.0';
   readonly tags = ['camera', 'input'];
   readonly enabledByDefault = true;
+  readonly keys = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'] as const;
   readonly config = schema;
   private ctx!: PluginContext;
   private readonly held = new Set<string>();

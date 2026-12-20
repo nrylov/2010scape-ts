@@ -3,7 +3,7 @@
 RuneLite/Scorpia-style plugins for the 623 web client. A plugin is a plain object (or class instance) with metadata and optional hook
 methods; the host (`src/plugins/`) dispatches to enabled plugins only, isolates their errors and gives each one a private
 `PluginContext` in `start(ctx)`. Types: `src/plugins/api.ts` (the contract), `manager.ts` (registry/dispatch), `host.ts` (glue to the
-running game), `world-api.ts` / `observer.ts` / `overlay.ts` / `menu-api.ts` (implementations), `loader.ts`, `panel.ts`.
+running game), `world-api.ts` / `observer.ts` / `overlay.ts` / `menu-api.ts` (implementations), `loader.ts`, `panel.ts`, `settings.ts`.
 
 ```ts
 export default {
@@ -63,8 +63,12 @@ export default {
   auto-disable it (not persisted; re-enabling resets the counter). A failing `start` leaves it disabled. A throwing `onMenu` restores the menu as it was.
 - **Config**: schema of typed fields (`boolean`, `number` with min/max/step/integer, `string` with maxLength/multiline, `select`, `color`). Values live in `ctx.config`
   (a live object; writes validate, clamp and persist to `rs623-plugin:<id>:config`); invalid stored values fall back to the default.
-- **Settings panel** (`panel.ts`): a "Plugins" button (top right, in the world) or **Alt+P**. Lists plugins with toggle, tags, description, errors/disable reason,
-  generated config editors, "reset to defaults" and the loader. Plain DOM on `document.body`, not original UI art. Keys typed into the panel never reach the game.
+- **Settings panel** (`panel.ts`, helpers in `settings.ts`): a small "PLUGINS" handle on the left screen edge (login screen and game; turns red when a plugin has errors) or **Alt+P**; Escape closes it. Overlay only (fixed position, never resizes the canvas); its DOM is built on first open, so a closed panel costs the handle, one window key listener (Alt+P/Escape) and a badge refresh. Open/closed state, page, search and tag filter persist in `rs623-plugins:ui`.
+  - **List**: search (name, description, tags, author), tag chips plus `enabled`, switches, status badges (ON, WAITING, N ERRORS/FAILED, KEY CONFLICT, RESTART NEEDED, LOADED).
+  - **Settings page** per plugin: version/author/dependencies, switch, controls from the config schema (number with min and max = slider + numeric box applying live, toggle, select, colour picker + hex, text, key capture), per-field and whole-plugin reset, error text with **Disable plugin** / **Clear error**, key-conflict warnings, "Restart plugin" hint.
+  - **Backup & install** tab: Export (JSON in a box, Download), Import (paste or file; unknown plugins skipped, values clamped), Reset all (config and enabled state; loaded plugins stay), and the loader below.
+  - Additive schema/metadata for the UI: `ConfigField.ui: 'key'` (value is a `KeyboardEvent.code`, `'None'` = unbound; select fields keep their allowed options), `ConfigField.restart: true` (read only in `start`: the panel offers to restart the plugin when it changes while running), `PluginMeta.keys` (fixed bindings). Two **enabled** plugins claiming the same key (fixed or configured) are flagged on both. `PluginManager.clearErrors(id)` is new.
+  - Plain DOM on `document.body` in a brown stone palette (not original sprite art). Keys typed into the panel never reach the game; with the panel closed nothing but Alt+P is intercepted.
 
 ## Packet policy (owner question Q6 is open)
 
@@ -75,7 +79,7 @@ Without the policy, `ctx.unsafe` is `undefined` and drop requests are ignored. T
 
 ## Dynamic loading (`loader.ts`)
 
-The panel's "Load a plugin" box (or `addDynamicPlugin(manager, {kind, source, mode, autoload})`):
+The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as an ES module; always a clear warning, trusted modes ask for confirmation) (or `addDynamicPlugin(manager, {kind, source, mode, autoload})`):
 - **Pasted code, sandboxed (default)**: the source is a function body that `return`s a plugin object or calls `definePlugin({...})`. It is evaluated with
   `window, document, globalThis, self, localStorage, fetch, XMLHttpRequest, WebSocket, Worker, navigator, location, Function, Reflect, Proxy...` shadowed to `undefined`, and sources using
   `import(`, `.constructor`, `__proto__`, `Function(` or `eval(` are rejected. **This is best effort, not a security boundary**: hooks run synchronously in the page realm
@@ -105,8 +109,8 @@ The panel's "Load a plugin" box (or `addDynamicPlugin(manager, {kind, source, mo
 
 ## Tests
 
-`tests/plugins.test.ts`, `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-flow.ts`
-(WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`).
+`tests/plugins.test.ts`, `plugins-settings.test.ts` (export/import/conflicts), `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-flow.ts`
+(WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`) and `tests/plugins-ui-flow.ts` (panel UI on the login screen and in game, screenshots `local/plugins-ui-*.png`).
 
 ## Known limits
 

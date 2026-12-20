@@ -71,8 +71,10 @@ export class PluginManager {
     this.entries.splice(this.entries.indexOf(e), 1); this.changed();
   }
   list(): PluginInfo[] {
-    return this.order().map((e, i) => ({ id: e.plugin.id, name: e.plugin.name, description: e.plugin.description, version: e.plugin.version, author: e.plugin.author, tags: e.plugin.tags, dependencies: e.plugin.dependencies, enabledByDefault: e.plugin.enabledByDefault, config: e.plugin.config, capabilities: e.plugin.capabilities, enabled: e.running, pending: e.wanted && !e.running, errors: e.errors, lastError: e.lastError, disabledReason: e.disabledReason, order: i, source: e.source }));
+    return this.order().map((e, i) => ({ id: e.plugin.id, name: e.plugin.name, description: e.plugin.description, version: e.plugin.version, author: e.plugin.author, tags: e.plugin.tags, dependencies: e.plugin.dependencies, enabledByDefault: e.plugin.enabledByDefault, config: e.plugin.config, capabilities: e.plugin.capabilities, keys: e.plugin.keys, enabled: e.running, pending: e.wanted && !e.running, errors: e.errors, lastError: e.lastError, disabledReason: e.disabledReason, order: i, source: e.source }));
   }
+  /** Forgets recorded errors (the plugin stays as it is); lets the panel dismiss a status after the user looked at it. */
+  clearErrors(id: string) { const e = this.find(id); if (!e) return; e.errors = 0; e.recent = []; e.lastError = undefined; if (!e.running) e.disabledReason = undefined; this.changed(); }
   isEnabled(id: string) { return !!this.find(id)?.running; }
   get(id: string): Plugin | undefined { return this.find(id)?.plugin; }
   private find(id: string) { return this.entries.find(e => e.plugin.id === id); }

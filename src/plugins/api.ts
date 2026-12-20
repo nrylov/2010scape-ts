@@ -54,7 +54,13 @@ export interface MenuEntry {
 
 // ---- config ----
 export type ConfigValue = number | boolean | string;
-interface FieldBase { key: string; label: string; description?: string }
+interface FieldBase {
+  key: string; label: string; description?: string;
+  /** UI hint: `key` edits a string/select field by capturing a key press (value = KeyboardEvent.code, 'None' = unbound); used for key-conflict warnings. */
+  ui?: 'key';
+  /** The plugin only reads this value in `start`: the panel shows a "restart the plugin" hint when it is changed while running. */
+  restart?: boolean;
+}
 export type ConfigField =
   | (FieldBase & { type: 'boolean'; default: boolean })
   | (FieldBase & { type: 'number'; default: number; min?: number; max?: number; step?: number; integer?: boolean })
@@ -79,6 +85,8 @@ export interface PluginMeta {
   readonly enabledByDefault?: boolean;
   readonly config?: ConfigSchema;
   readonly capabilities?: readonly Capability[];
+  /** KeyboardEvent.code values the plugin claims with fixed (non-configurable) bindings; the panel warns when two enabled plugins claim the same key. */
+  readonly keys?: readonly string[];
 }
 
 // ---- world views (read-only snapshots, safe to keep) ----
