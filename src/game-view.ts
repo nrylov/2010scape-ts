@@ -95,8 +95,8 @@ export class GameView {
     this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, models: { render: (w, ww, hh, f) => media?.models.render(w, ww, hh, f), frameLengths: a => media?.models.frameLengths(a), revision: () => media?.models.revision() ?? 0 } }, {});
     media = createMedia({ cache, assets: this.ui.runtime.assets, localIndex: () => session.world.index, appearance: i => (i < 0 || i === session.world.index ? session.world.appearance : session.world.players.get(i)?.appearance) });
     (window as any).__media = media;
+    this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
-    Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
     this.social = new SocialClient({
       chat: this.ui.commands.chat, huffman: () => this.huffman, localName: () => this.session.world.name || this.username, rights: () => this.session.world.rights,
@@ -107,22 +107,22 @@ export class GameView {
     const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
     this.ui.commands.client.host = socialHost(socialTable, this.ui.commands.client.host);
     this.ui.extensions.push(socialExtension(socialTable));
+    Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
+    this.layout();
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
-    this.initSettings();
     stage.appendChild(this.sceneCanvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     session.world.onHit = (npc, index, hit) => this.hitsplats.add(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, npc, hit);
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
-    session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer });
+    session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
     window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
-    this.layout();
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
     this.ui.sceneMenu = () => this.sceneEntries();
     this.ui.attachInput(stage);
@@ -133,6 +133,7 @@ export class GameView {
     const audio = getAudio();
     if (audio) audio.onMusicFinished = track => { if (track !== audio.titleTrack) this.session.send(52, Uint8Array.of(track >>> 24, (track >>> 16) & 255, (track >>> 8) & 255, track & 255)); }; // client packet 52: the requested music track ended (wda.a)
     window.addEventListener('resize', this.onResize);
+    document.addEventListener('fullscreenchange', this.onFullscreen);
   }
   show() {
     this.ui.canvas.style.display = ''; this.hud.style.display = ''; this.layout(); this.update(); this.plugins.login();
@@ -146,7 +147,6 @@ export class GameView {
     if (!option || option.toLowerCase() === 'null') this.playerOpts.delete(slot);
     else this.playerOpts.set(slot, { text: option, cursor: cursor === 65535 ? -1 : cursor, priority: priority !== 0 });
   }
-    document.addEventListener('fullscreenchange', this.onFullscreen);
   private playerOpts = new Map<number, PlayerOption>();
   private huffman?: Huffman;
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */

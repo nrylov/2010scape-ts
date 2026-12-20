@@ -5,7 +5,7 @@ const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-
 const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
 const errors: string[] = [];
 p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
-await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug');
+await p.goto((process.argv[2] ?? 'http://127.0.0.1:59331/') + '?debug&directlogin=1');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 await p.waitForTimeout(800);
 await p.mouse.click(512, 438); await p.keyboard.type('demo' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');

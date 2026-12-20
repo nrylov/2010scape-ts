@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 const quality = process.argv[3] ?? 'high';
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: 1280, height: 800 } });
-await p.goto(`${process.argv[2] ?? 'http://127.0.0.1:59331/'}?debug&quality=${quality}`);
+await p.goto(`${process.argv[2] ?? 'http://127.0.0.1:59331/'}?debug&directlogin=1&quality=${quality}`);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
 const measure = (ms: number) => p.evaluate(ms => new Promise<{ fps: number; worst: number }>(res => { let n = 0, last = performance.now(), worst = 0; const t0 = last; const f = (t: number) => { n++; worst = Math.max(worst, t - last); last = t; if (t - t0 < ms) requestAnimationFrame(f); else res({ fps: n / ((t - t0) / 1000), worst }); }; requestAnimationFrame(f); }), ms);
 await p.waitForTimeout(6000);

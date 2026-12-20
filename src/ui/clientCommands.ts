@@ -176,12 +176,12 @@ export class ClientCommands {
     /** Opcode -> times its backing state was not provided (stack effect honoured, nothing else happened). */
     readonly unsupported = new Map<number, number>();
     private readonly prefs = new Map<number, number>();
+    /** W14: persistence hook, called with (getter or sink setter key, value) whenever a stored preference changes. */
+    onPreference?: (key: number, value: number) => void;
     private readonly warned = new Set<number>();
     /** 7005 / 7007 (ig.c.E): graphics-preset slot. */
     private presetSlot = 0;
 
-    /** W14: persistence hook, called with (getter or sink setter key, value) whenever a stored preference changes. */
-    onPreference?: (key: number, value: number) => void;
     /** Read a stored preference by its getter opcode (host tools and tests). */
     preference(getter: number): number | undefined { return this.prefs.get(getter); }
     seedPreference(getter: number, value: number) { this.prefs.set(getter, value); }
@@ -232,12 +232,12 @@ export class ClientCommands {
             const w = opcode === 2211 ? await widgetOps.require(pi()) : widgetOps.active(secondary);
             w.modelType = 5; w.model = -1; widgetOps.changed(w); return true;
         }
+        // fp.f/h/c/c(true) (7001-7004) apply the highest..lowest graphics preset and leave E = 4..1 (read back by 7007)
+        if (opcode >= 7001 && opcode <= 7004) this.presetSlot = 5 - (opcode - 7000);
         // ---- table-driven state ops ----
         const spec = CLIENT_SPECS.get(opcode);
         if (!spec) return false;
         const args: (number | string)[] = new Array(spec.sig.length);
-        // fp.f/h/c/c(true) (7001-7004) apply the highest..lowest graphics preset and leave E = 4..1 (read back by 7007)
-        if (opcode >= 7001 && opcode <= 7004) this.presetSlot = 5 - (opcode - 7000);
         for (let i = spec.sig.length - 1; i >= 0; i--) args[i] = (spec.sig[i] as Arg) === "s" ? ps() : pi();
         let results: readonly (number | string)[] | undefined;
         if (spec.kind === "query") results = this.host.query?.(opcode, args);
