@@ -187,7 +187,6 @@ export class EffectSystem {
         ps.moveEmitter(`${p.key}:${i}`, em[i].type, t);
       }
     }
-    ps.endMovingFrame();
   }
 
   /** Advances a spot animation once through its sequence; 'done' after the last frame. Allocates its GPU copy on first use. */

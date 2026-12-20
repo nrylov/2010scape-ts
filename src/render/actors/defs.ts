@@ -354,8 +354,11 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
   const texP: number[] = [], texM: number[] = [], texN: number[] = [];
   let faceUv: Float32Array | undefined;
   let vertexAt = 0, faceAt = 0;
+  const emitters: { type: number; face: number }[] = [];
   for (const part of parts) {
     const texAt = texP.length;
+    // particle emitter faces (worn halos / faithful shield / dungeoneering master cape, Pest Queen, strykewyrms): kept with the merged faces
+    if (part.emitters) for (const e of part.emitters) if (e.face < part.a.length) emitters.push({ type: e.type, face: e.face + faceAt });
     x.set(part.x, vertexAt); y.set(part.y, vertexAt); z.set(part.z, vertexAt);
     for (let i = 0; i < part.a.length; i++) {
       a[faceAt + i] = part.a[i] + vertexAt; b[faceAt + i] = part.b[i] + vertexAt; c[faceAt + i] = part.c[i] + vertexAt;
@@ -371,7 +374,7 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
     if (part.texP) for (let i = 0; i < part.texP.length; i++) { texP.push(part.texP[i] + vertexAt); texM.push(part.texM![i] + vertexAt); texN.push(part.texN![i] + vertexAt); }
     vertexAt += part.x.length; faceAt += part.a.length;
   }
-  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, ...(faceUv ? { faceUv } : {}), ...(emitters.length ? { emitters } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 function parsePairs(r: DataReader): [number, number][] {

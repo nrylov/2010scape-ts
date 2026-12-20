@@ -3,6 +3,7 @@
  * skeletal-label animation (idle / walk / run from the BAS set, server animation masks), movement interpolation between
  * the 600 ms server ticks and facing. One dynamic vertex buffer per actor, drawn with the world shader.
  */
+import { facingYaw, faceTileYaw, faceEntityYaw } from '../../game/facing';
 import type { SceneCache, SceneData } from '../../scene/region.ts';
 import { litMesh, type LocMesh } from '../../scene/region.ts';
 import { hslPalette } from '../../scene/color.ts';
@@ -11,7 +12,7 @@ import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
-import { Animations, poseModel, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
+import { Animations, actionFrameAt, poseModel, replayStart, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
 
@@ -24,9 +25,11 @@ export interface ActorInput {
   appearance?: Uint8Array;
   npcId?: number;
   /** server animation mask; a new `version` restarts the animation even when the id repeats */
-  animation?: { id: number; version: number } | null;
+  animation?: { id: number; version: number; delay?: number } | null;
   /** RS orientation 0..2047 (0 = south, 512 = west); overrides the facing derived from movement while standing still */
   faceDirection?: number | null;
+  /** player face-direction mask arrivals (client rda.md, one-shot): when set, `faceDirection` is applied once while standing, even if the value repeats */
+  faceDirectionV?: number;
   /** id (as used in this list) of the actor being faced (server face-entity mask); turned towards while standing still */
   faceTarget?: string | number | null;
   /** tile to face (NPC face-tile mask) */
@@ -60,7 +63,7 @@ interface Entry {
   /** sequence hand overrides ("left,right") -> model built with them; null while loading or after a failure */
   variants: Map<string, Gpu | null>;
   // movement
-  plane: number; x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number; lastFaceDir: number | null | undefined; lastFaceTile: string; pendingTile?: { x: number; y: number };
+  plane: number; x: number; y: number; fromX: number; fromY: number; toX: number; toY: number; moveStart: number; moveEnd: number; yaw: number; targetYaw: number; lastFaceDir: number | null | undefined; lastFaceDirV?: number; pendingDir?: number; lastFaceTile: string; pendingTile?: { x: number; y: number };
   // animation
   /** resolved NPC definition id (after transforms), whether it came from a transform chain, last re-check time */
   rid?: number; multi?: boolean; checked?: number; checking?: boolean;
@@ -115,9 +118,12 @@ export class ActorSystem {
         e.toX = a.x; e.toY = a.y;
       }
       e.plane = a.plane ?? 0;
-      if (a.faceDirection !== e.lastFaceDir) {
+      if (a.faceDirectionV != null) {
+        // Face-direction mask (client jc.a 0x10 / eu.a): stored as a pending heading and applied once the actor stands (Qc == 0).
+        if (a.faceDirectionV !== e.lastFaceDirV) { e.lastFaceDirV = a.faceDirectionV; e.pendingDir = a.faceDirection != null && a.faceDirection >= 0 ? a.faceDirection : undefined; }
+      } else if (a.faceDirection !== e.lastFaceDir) {
         e.lastFaceDir = a.faceDirection;
-        if (a.faceDirection != null && a.faceDirection >= 0) { e.targetYaw = -a.faceDirection * Math.PI * 2 / 2048; if (!e.moveEnd) e.yaw = e.targetYaw; }
+        if (a.faceDirection != null && a.faceDirection >= 0) { e.targetYaw = facingYaw(a.faceDirection); if (!e.moveEnd) e.yaw = e.targetYaw; }
       }
       const ft = a.faceTile ? `${a.faceTile.x},${a.faceTile.y},${a.faceTile.v ?? 0}` : '';
       if (ft !== e.lastFaceTile) { e.lastFaceTile = ft; e.pendingTile = a.faceTile ? { x: a.faceTile.x, y: a.faceTile.y } : undefined; }
@@ -126,9 +132,26 @@ export class ActorSystem {
           // animation mask -1 (65535): stop the current animation, back to the render set (client: seq reset)
           e.action = { id: -1, version: a.animation.version, start: now, seq: undefined };
         } else {
-          const act = { id: a.animation.id, version: a.animation.version, start: now, seq: undefined as Seq | undefined };
-          e.action = act;
-          void this.anims.ensure(a.animation.id).then(s => { act.seq = s; });
+          // Same id re-sent while it is still playing (client jfa.a): the sequence's replay mode decides - 1 restarts, 2 (default) only
+          // resets the loop counter so the animation carries on, 0 ignores it. Otherwise (other id or already stopped) it starts afresh.
+          const cur = e.action, delay = Math.max(0, a.animation.delay ?? 0);
+          if (cur && cur.id === a.animation.id && cur.seq && !actionFrameAt(cur.seq, now - cur.start).done) {
+            const ns = replayStart(cur.seq, cur.start, now, delay);
+            if (ns !== null) cur.start = ns;
+            cur.version = a.animation.version;
+          } else {
+            const act = { id: a.animation.id, version: a.animation.version, start: now + delay * 20, seq: undefined as Seq | undefined };
+            e.action = act;
+            const en = e, gen = e.gen;
+            void this.anims.ensure(a.animation.id).then(s => {
+              act.seq = s;
+              // load the hand-override model (emote hides the held weapon) before the first frame, so the weapon never flashes
+              if (s && en.input.kind === 'player' && (s.leftHand >= 0 || s.rightHand >= 0) && en.input.appearance && this.alive(en, gen)) {
+                const h = `${s.leftHand},${s.rightHand}`;
+                if (!en.variants.has(h)) { en.variants.set(h, null); void this.loadVariant(en, h, s.leftHand, s.rightHand, gen); }
+              }
+            });
+          }
         }
       }
     }
@@ -289,17 +312,18 @@ export class ActorSystem {
       // Client eu.a: an actor whose turn speed (NPC def opcode 103 << 3) is 0 never turns to a face entity or face tile; the add-block
       // orientation and movement still set its heading.
       const turns = e.input.kind !== 'npc' || (e.models?.turn ?? 1) !== 0;
+      if (!moving && e.pendingDir != null) { if (turns) e.targetYaw = facingYaw(e.pendingDir); e.pendingDir = undefined; }
       if (!moving && e.pendingTile && e.models) {
         // Face-tile mask (client kfa.Xc/od): one-shot, applied while standing; value 2 * tile + size is the aimed point in half tiles.
         const t = e.pendingTile; e.pendingTile = undefined;
-        if (turns) { const fx = t.x / 2 - (e.x + e.models.size / 2), fy = t.y / 2 - (e.y + e.models.size / 2); if (fx || fy) e.targetYaw = Math.atan2(fx, -fy); }
+        if (turns) { const y = faceTileYaw(t.x, t.y, e.x, e.y, e.models.size); if (y !== undefined) e.targetYaw = y; }
       }
       if (!moving && turns && e.input.faceTarget != null) {
         const t = this.entries.get(e.input.faceTarget);
         if (t && t !== e) {
           const sa = e.models?.size ?? 1, sb = t.models?.size ?? 1;
-          const fx = (t.x + sb / 2) - (e.x + sa / 2), fy = (t.y + sb / 2) - (e.y + sa / 2);
-          if (Math.abs(fx) > 0.01 || Math.abs(fy) > 0.01) e.targetYaw = Math.atan2(fx, -fy);
+          const y = faceEntityYaw(e.x, e.y, sa, t.x, t.y, sb);
+          if (y !== undefined) e.targetYaw = y;
         }
       }
       let d = e.targetYaw - e.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -312,10 +336,16 @@ export class ActorSystem {
       const fast = Math.hypot(e.toX - e.fromX, e.toY - e.fromY) > 1.5;
       let seqId = moving ? (fast && m.run >= 0 ? m.run : m.walk >= 0 ? m.walk : m.idle) : m.idle;
       let seq: Seq | undefined; let looping = true, start = e.seqStart;
-      if (e.action?.seq && !moving) {
-        const f = seqFrameAt(e.action.seq, now - e.action.start, false);
-        if (!f.done) { seq = e.action.seq; seqId = e.action.id; looping = false; start = e.action.start; }
-        else e.action = { ...e.action, seq: undefined }; // played once: back to the render set (stand/walk/run)
+      let actFrame = -1, actLoop = 0;
+      if (e.action?.seq) {
+        const as = e.action.seq, dt = Math.max(0, now - this.lastNow);
+        if (moving && as.walkPrecedence === 3) e.action = { ...e.action, seq: undefined }; // client il.java: movement precedence 3 cancels it
+        else if (moving && as.walkPrecedence === 1) e.action.start += dt; // precedence 1: paused while walking, resumes standing
+        else if (now >= e.action.start && !moving) {
+          const f = actionFrameAt(as, now - e.action.start);
+          if (!f.done) { seq = as; seqId = e.action.id; looping = false; start = e.action.start; actFrame = f.frame; actLoop = f.loop; }
+          else e.action = { ...e.action, seq: undefined }; // maxLoops reached: back to the render set (stand/walk/run)
+        } else if (now >= e.action.start && actionFrameAt(as, now - e.action.start).done) e.action = { ...e.action, seq: undefined };
       }
       // the playing sequence's hand overrides replace the shield / weapon (client jaa.a uses the primary sequence only)
       const hands = !looping && seq && e.input.kind === 'player' && (seq.leftHand >= 0 || seq.rightHand >= 0) ? `${seq.leftHand},${seq.rightHand}` : NO_HANDS;
@@ -327,10 +357,10 @@ export class ActorSystem {
       }
       if (gpu !== e.gpu) { e.gpu = gpu; e.lastFrame = -1; }
       if (!seq) seq = this.anims.seqIfLoaded(seqId);
-      const key = `${seqId}:${looping ? 'l' : e.action?.version}`;
+      const key = `${seqId}:${looping ? 'l' : 'a'}`;
       if (key !== e.seqKey) { e.seqKey = key; e.seqStart = start = looping ? now : start; }
       if (!seq) continue;
-      const { frame, loop } = seqFrameAt(seq, now - (looping ? e.seqStart : start), looping);
+      const { frame, loop } = actFrame >= 0 ? { frame: actFrame, loop: actLoop } : seqFrameAt(seq, now - (looping ? e.seqStart : start), looping);
       const fk = seqId * 1000 + frame;
       if (seq.sounds && frameSoundHook.sink) {
         // client lj.a: the frame's sound is requested each time the sequence enters the frame (also on every loop)
@@ -372,6 +402,31 @@ export class ActorSystem {
     gl.bindVertexArray(null);
   }
 
+  /**
+   * Particle emitters of actor models (client ec.Rc: the au system of a player / NPC, fed with the emitters of its transformed model every frame):
+   * worn items with emitter faces (god halos 18744-18746, faithful shield 18747, dungeoneering master cape 19709/19710) and NPCs such as the
+   * Pest Queen and the strykewyrms. Same placement as draw(): scene coordinates (x east, y down, z north).
+   */
+  emitParticles(ps: { moveEmitter(key: string, type: number, tri: number[]): void }) {
+    const t = this.emitTri;
+    for (const e of this.entries.values()) {
+      const g = e.gpu; if (!e.ready || !g || e.hidden) continue;
+      const em = g.mesh.emitters; if (!em) continue;
+      const size = e.models!.size, wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128, ground = this.scene.groundHeight(wx, wz);
+      const posed = g.posedKey !== -1, X = posed ? g.pose.x : g.mesh.x, Y = posed ? g.pose.y : g.mesh.y, Z = posed ? g.pose.z : g.mesh.z;
+      const c = Math.cos(e.yaw), s = Math.sin(e.yaw), m = g.mesh;
+      for (let i = 0; i < em.length; i++) {
+        const f = em[i].face, vs = [m.a[f], m.b[f], m.c[f]];
+        for (let k = 0; k < 3; k++) {
+          const v = vs[k], x = X[v], z = -Z[v]; // GL axes, rotated by the world shader's yaw, then back to scene axes
+          t[k * 3] = x * c + z * s + wx; t[k * 3 + 1] = Y[v] + ground; t[k * 3 + 2] = -(-x * s + z * c) + wz;
+        }
+        ps.moveEmitter(`a${String(e.input.id)}:${i}`, em[i].type, t);
+      }
+    }
+  }
+  private readonly emitTri = new Array<number>(9).fill(0);
+
   /** Tile position currently rendered for an actor (interpolated), for overlays such as hit splats and names. */
   positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
   /** NPC head icon index (definition opcode 102, after transforms), or undefined. */
@@ -406,7 +461,7 @@ export class ActorSystem {
     return true;
   }
   /** Diagnostics: current movement/facing/animation state of an actor. */
-  debugOf(id: string | number) { const e = this.entries.get(id); return e && { x: e.x, y: e.y, toX: e.toX, toY: e.toY, yaw: e.yaw, targetYaw: e.targetYaw, seqKey: e.seqKey, hands: e.gpu !== e.baseGpu, models: e.models && { idle: e.models.idle, walk: e.models.walk, run: e.models.run, size: e.models.size }, ready: e.ready }; }
+  debugOf(id: string | number) { const e = this.entries.get(id); return e && { x: e.x, y: e.y, toX: e.toX, toY: e.toY, yaw: e.yaw, targetYaw: e.targetYaw, seqKey: e.seqKey, frame: e.lastFrame, action: e.action && { id: e.action.id, version: e.action.version, start: e.action.start, loaded: !!e.action.seq }, hands: e.gpu !== e.baseGpu, models: e.models && { idle: e.models.idle, walk: e.models.walk, run: e.models.run, size: e.models.size }, ready: e.ready }; }
   /** Actors currently loading or failed (diagnostics). */
   get pending() { let n = 0; for (const e of this.entries.values()) if (!e.ready && !e.failed) n++; return n; }
 }

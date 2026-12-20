@@ -661,6 +661,8 @@ export class SceneRenderer {
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
     if (q.particles) {
       this.particles.setRoofState(this.plane, this.roofHidden);
+      this.actors.emitParticles(this.particles); // effects (spot animations, projectiles) feed theirs in fx().update
+      this.particles.endMovingFrame();
       this.particles.update(timeMs, eye);
       const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
       this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: fr.enabled ? fogStart : 1e9, far: fr.enabled ? fogEnd : 1e9 + 1, curve: fr.curve });
