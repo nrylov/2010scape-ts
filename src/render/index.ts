@@ -14,6 +14,9 @@ import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
 import { VERTEX_STRIDE, bucketIntoCells, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
+import { time } from '../scene/prof.ts';
+import { scenePool, type ScenePool } from '../workers/pool.ts';
+import { installBuild, type BuildState } from '../workers/scene-wire.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, rollView, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
@@ -117,6 +120,11 @@ export class SceneRenderer {
     this.gl = gl;
     this.quality = options.quality ?? 'high';
     this.data = new SceneData(cache, options);
+    this.pool = scenePool(cache.remote?.());
+    if (this.pool) {
+      const pool = this.pool, client = this.poolClient = pool.client((k, m) => this.data.adoptLocMesh(k, m));
+      this.data.onEvict = (sx, sy) => pool.evict(client, sx, sy);
+    }
     this.textures = new TextureAtlas(gl, cache, options.materials);
     this.waterGpu = new WaterResources(gl, this.textures);
     this.particles = new ParticleSystem(gl, cache, this.textures);
@@ -172,10 +180,39 @@ export class SceneRenderer {
   async buildLevel(sx: number, sy: number, level: number, replace = false): Promise<boolean> {
     const key = batchKey(level, sx, sy);
     if (!replace && this.batches.has(key)) return true;
+    if (this.pool?.size && !this.noWorkers) {
+      try { return await this.buildInWorker(sx, sy, level, key); }
+      catch (e) { console.warn(`worker build ${sx}_${sy}/${level} failed, meshing on the main thread`, e); }
+    }
     const mesh = await this.data.buildSquare(sx, sy, level);
     if (mesh.totalVertices === 0) { recycleVertexBuffer(mesh.data.buffer); this.dropBatch(key); return false; }
     await this.textures.prepare(mesh.data, key);
     await this.upload(mesh);
+    return true;
+  }
+  /** Scene workers (src/workers) or undefined (main-thread meshing); `noWorkers` forces the main-thread path (parity checks). */
+  readonly pool?: ScenePool;
+  private poolClient = 0;
+  noWorkers = false;
+  /** Concurrent level builds the streamer may run: one per worker. */
+  get buildConcurrency(): number { return this.pool?.size && !this.noWorkers ? this.pool.size : 1; }
+  /**
+   * buildLevel through a worker: the worker meshes and cell-orders the level from the state the main thread sends; here only its side
+   * outputs are installed (picking, animated locs, loc deps), the atlas layers are prepared and the buffer is uploaded time-sliced.
+   */
+  private async buildInWorker(sx: number, sy: number, level: number, key: number): Promise<boolean> {
+    const d = this.data, sq = (sx << 8) | sy, vars = d.options.vars?.();
+    await d.effectivePlacements(sx, sy); // the static placements setLive compares against (main thread)
+    if (level === 0) await d.ensureWaterTable();
+    const state: BuildState = { key: d.options.keys?.get(sq), live: d.liveEntries(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
+      animForce: [...d.animForce], shadows: d.shadows, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
+    const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);
+    if (r.anim?.some(a => a.contour?.bed)) { const bed = d.bedScene(); await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy); }
+    time('pool.install', () => installBuild(d, r));
+    if (!r.mesh) { this.dropBatch(key); return false; }
+    const mesh: SquareMesh = { ...r.mesh };
+    await this.textures.prepareIds(r.wanted ?? [], key);
+    await this.uploadCells(mesh, r.mesh.data, r.cells!, r.triTags, buf => this.pool!.recycle(slot, buf));
     return true;
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
@@ -336,12 +373,19 @@ export class SceneRenderer {
     this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
     const built = mesh.data, { data, cells, triTags } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices, mesh.tags);
     recycleVertexBuffer(built.buffer); // the builder's concatenation (pooled, scene/mesh.ts): consumed by the cell reorder
+    await this.uploadCells(mesh, data, cells, triTags, recycleVertexBuffer);
+  }
+  /** Upload budget per task (ms of bufferSubData before yielding): a frame never waits on more than one chunk. */
+  static uploadSliceMs = 2;
+  /** GPU upload of a cell-ordered level buffer (time-sliced chunks) and the atomic swap of the level's batch. `recycle` takes the CPU copy afterwards. */
+  private async uploadCells(mesh: SquareMesh, data: Uint8Array, cells: MeshCell[], triTags: Uint16Array | undefined, recycle: (b: ArrayBufferLike) => void) {
+    const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
     mesh.data = data; mesh.tags = undefined;
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
     // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
     const CHUNK = 1 << 20;
-    for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(); }
+    for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(SceneRenderer.uploadSliceMs); }
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     const S = VERTEX_STRIDE;
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
@@ -354,7 +398,7 @@ export class SceneRenderer {
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
     if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
-    recycleVertexBuffer(data.buffer); // bufferSubData copied it
+    recycle(data.buffer); // bufferSubData copied it
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
     this.roofDirty = true;
     if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow); mesh.shadow = undefined; }

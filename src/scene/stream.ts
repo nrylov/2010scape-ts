@@ -53,7 +53,8 @@ export class RegionStreamer {
   private dirtyMeta = new Map<number, number>();
   /** the region packet whose window has been applied (squares evicted / queued) */
   private applied?: StreamRebuild | null = null;
-  private current?: Task;
+  /** builds in flight (several with the scene workers, see SceneRenderer.buildConcurrency), by task key */
+  private current = new Map<number, Task>();
   /** camera yaw (radians, 0 = north, see SceneRenderer camera) for the view-cone build priority; set by the view */
   cameraYaw?: () => number;
 
@@ -61,6 +62,7 @@ export class RegionStreamer {
     const o = scene.data.options;
     o.varbit = id => src.varbits.get(id);
     o.varp = id => src.varps.get(id) ?? 0;
+    o.vars = () => ({ varps: src.varps, varbits: src.varbits });
   }
 
   /** walking direction (tiles, decayed) for the build priority of squares outside the visible radius */
@@ -110,7 +112,8 @@ export class RegionStreamer {
       const sx = sq >> 8, sy = sq & 255; if (squareDistance(sx, sy, w.x, w.y) > radius) continue;
       for (let level = 0; level < 4; level++) {
         const k = tkey(level, sx, sy), t = this.queue.get(k);
-        if ((t && t.kind === 'build') || (this.current && this.current.kind === 'build' && tkey(this.current.level, this.current.sx, this.current.sy) === k) || (!this.attempted.has(k) && !this.scene.hasSquare(sx, sy, level))) { n++; break; }
+        const cur = this.current.get(k);
+        if ((t && t.kind === 'build') || (cur && cur.kind === 'build') || (!this.attempted.has(k) && !this.scene.hasSquare(sx, sy, level))) { n++; break; }
       }
     }
     return n;
@@ -232,19 +235,28 @@ export class RegionStreamer {
     const hl = Math.hypot(this.headX, this.headY); if (hl > 0.5) ahead += (this.headX * cx + this.headY * cy) / (hl * cl);
     return (t.level === 0 ? 10 : 100 + lv * 20) + d / 64 - ahead * 0.5;
   }
+  /**
+   * Runs the queue, best priority first, with up to `buildConcurrency` builds in flight (1 on the main thread; one per scene worker).
+   * A task is never started while the same (square, level) is still building.
+   */
   private async pump() {
     if (this.running) return;
     this.running = true;
-    try {
+    const lanes = Math.max(1, (this.scene as { buildConcurrency?: number }).buildConcurrency ?? 1);
+    const lane = async () => {
       for (;;) {
         let best: Task | undefined, bp = Infinity;
-        for (const t of this.queue.values()) { const p = this.priority(t); if (p < bp) { bp = p; best = t; } }
-        if (!best) break;
-        this.queue.delete(tkey(best.level, best.sx, best.sy)); this.stats.queue = this.queue.size;
-        this.current = best;
-        this.prefetchNext();
-        try { await this.run(best); } finally { this.current = undefined; }
+        for (const t of this.queue.values()) { if (this.current.has(tkey(t.level, t.sx, t.sy))) continue; const p = this.priority(t); if (p < bp) { bp = p; best = t; } }
+        if (!best) return;
+        const k = tkey(best.level, best.sx, best.sy);
+        this.queue.delete(k); this.stats.queue = this.queue.size;
+        this.current.set(k, best);
+        if (lanes === 1) this.prefetchNext();
+        try { await this.run(best); } finally { this.current.delete(k); }
       }
+    };
+    try {
+      await Promise.all(Array.from({ length: lanes }, lane));
     } finally {
       this.running = false; this.stats.queue = this.queue.size;
       if (!this.queue.size) { const w = this.waiters.splice(0); for (const r of w) r(); } else void this.pump();

@@ -28,7 +28,7 @@ async function boot() {
   const repo = new CacheRepository({ request: (a, g) => conn.request(a, g) }, config.js5);
   status.textContent = 'verifying cache…';
   await repo.initialise();
-  const cache = { files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), table: (a: number) => repo.table(a) } satisfies ScriptCache & SceneCache;
+  const cache = { files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), table: (a: number) => repo.table(a), remote: () => repo.remote() } satisfies ScriptCache & SceneCache;
   (window as any).__cache = cache;
   const login = new Login623(cache, stage, params.has('directlogin'));
   (window as any).__login = login;

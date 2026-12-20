@@ -35,7 +35,7 @@ export class CacheRepository {
   private tables = new Map<number, Promise<ReferenceTable>>();
   private groups = new Map<string, Promise<Map<number, Uint8Array>>>();
   /** network requests vs. containers served by the persistent store (verified the same way) */
-  readonly stats = { network: 0, stored: 0, storeRejected: 0 };
+  readonly stats = { network: 0, stored: 0, storeRejected: 0, remote: 0 };
   /** `store`: persistent raw-container store (IndexedDB in browsers, see store.ts); null disables it */
   constructor(private readonly source: GroupSource, private readonly signingKey: PublicKey, private readonly store: GroupStore | null | undefined = openGroupStore()) { if (typeof window !== 'undefined') (window as any).__js5 = this; }
   get storeStats() { return this.store?.stats; }
@@ -52,7 +52,16 @@ export class CacheRepository {
     this.store?.put(archive, group, crc, raw);
     return raw;
   }
-  async initialise() { this.master = verifyMaster(await decodeContainer(await this.source.request(255, 255)), this.signingKey); return this.master.length; }
+  private masterRaw?: Uint8Array;
+  async initialise() { const raw = this.masterRaw = await this.source.request(255, 255); this.master = verifyMaster(await decodeContainer(raw), this.signingKey); return this.master.length; }
+  /**
+   * Transport for worker-side repositories (src/workers): the same server connection (raw containers, unverified: the worker verifies
+   * them against its own copy of the signed master index and reference tables exactly like this repository) and the master index this
+   * repository already fetched. `stats.remote` counts the containers it carried.
+   */
+  remote(): { source: GroupSource; key: PublicKey } {
+    return { key: this.signingKey, source: { request: (a, g) => { this.stats.remote++; return a === 255 && g === 255 && this.masterRaw ? Promise.resolve(this.masterRaw.slice()) : this.source.request(a, g); } } };
+  }
   table(archive: number): Promise<ReferenceTable> {
     let table = this.tables.get(archive);
     if (!table) {

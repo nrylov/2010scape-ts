@@ -101,13 +101,19 @@ export class CacheConnection {
     await this.ready;
     if (this.closed) throw new Error('Cache connection is closed');
     const key = `${archive}:${group}`;
-    if (this.requests.has(key)) throw new Error(`Duplicate pending cache request ${key}`);
+    // one request per group on the wire: concurrent callers (the main repository and the scene workers' repositories) share the response
+    const pending = this.inflight.get(key); if (pending) return pending;
     const bytes = cacheRequest(archive, group);
-    return new Promise((resolve, reject) => {
+    const p = new Promise<Uint8Array>((resolve, reject) => {
       const timer = setTimeout(() => this.fail(new Error(`Cache request ${key} timed out`)), this.timeoutMs);
       this.requests.set(key, { resolve, reject, timer }); this.socket!.send(bytes);
     });
+    this.inflight.set(key, p);
+    const done = () => { if (this.inflight.get(key) === p) this.inflight.delete(key); };
+    p.then(done, done);
+    return p;
   }
+  private inflight = new Map<string, Promise<Uint8Array>>();
   private fail(error: Error) {
     if (this.closed) return;
     this.closed = true; this.rejectReady(error);

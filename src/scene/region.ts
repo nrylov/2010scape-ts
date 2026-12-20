@@ -23,6 +23,8 @@ import type { Material, MaterialTable } from './materials.ts';
 export interface SceneCache {
   table(archive: number): Promise<ReferenceTable>;
   files(archive: number, group: number, xteaKey?: readonly number[]): Promise<Map<number, Uint8Array>>;
+  /** raw-container transport for the scene workers (CacheRepository.remote); absent = meshing stays on the main thread */
+  remote?(): { source: import('../cache/repository.ts').GroupSource; key: import('../cache/repository.ts').PublicKey };
 }
 
 const TILE = 128;
@@ -98,6 +100,8 @@ export interface RegionOptions {
   varbit?: (id: number) => number | undefined;
   /** varp state for multi-state locs and for varbits the server never sent; defaults to 0 */
   varp?: (id: number) => number;
+  /** the var maps behind `varp`/`varbit` (worker builds send them along) */
+  vars?: () => { varps: ReadonlyMap<number, number>; varbits: ReadonlyMap<number, number> };
 }
 
 /** A multi-state loc placed in a built mesh and the variable that selects its current state (live transform updates, see SceneData.varChanged). */
@@ -285,6 +289,7 @@ export class SceneData {
   /** Drops everything cached for a square that left the loaded window (terrain, placements, picking data, live loc state). */
   evictSquare(sx: number, sy: number) {
     const key = (sx << 8) | sy;
+    this.onEvict?.(sx, sy);
     this.terrains.delete(key); this.placementsCache.delete(key); this.terrainSync.delete(key);
     this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.live.delete(key);
     for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); if (this.animLocs.delete((level << 16) | key)) this.animRev++; }
@@ -885,7 +890,39 @@ export class SceneData {
     if (hit !== undefined) return hit;
     const mesh = this.buildLocMesh(lt, type, rotation);
     this.locMeshes.set(key, mesh);
+    if (mesh) this.locMeshKeys.set(mesh, key);
     return mesh;
+  }
+  /** cache key (`loc:type:rotation`) of every built loc mesh, for the worker build transport (src/workers) */
+  readonly locMeshKeys = new WeakMap<LocMesh, string>();
+  /** A loc mesh by cache key (worker builds send each mesh once; the main thread keeps them for picking). */
+  locMeshByKey(key: string): LocMesh | undefined { return this.locMeshes.get(key) ?? undefined; }
+  adoptLocMesh(key: string, mesh: LocMesh) { this.locMeshes.set(key, mesh); this.locMeshKeys.set(mesh, key); }
+
+  // ---- worker builds (src/workers): main-thread state a build reads, and the side outputs it writes ------------------
+  /** Live loc overrides of a square in insertion order (`plane:x:y:class` keyed, as setLive stores them). */
+  liveEntries(sx: number, sy: number): [string, LiveLoc][] { const m = this.live.get((sx << 8) | sy); return m ? [...m.entries()] : []; }
+  setLiveEntries(sx: number, sy: number, list: readonly [string, LiveLoc][]) { const key = (sx << 8) | sy; if (list.length) this.live.set(key, new Map(list)); else this.live.delete(key); }
+  /** Composed (instanced) terrain of a square and its ring and the square's composed placements; undefined outside dynamic mode. */
+  dynamicInputs(sx: number, sy: number): { terrains: [number, Terrain][]; placements?: Placement[] } | undefined {
+    if (!this.dynamicMode) return undefined;
+    const terrains: [number, Terrain][] = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const k = ((sx + dx) << 8) | (sy + dy), t = this.dynTerrain.get(k); if (t) terrains.push([k, t]); }
+    return { terrains, placements: this.dynPlacements.get((sx << 8) | sy) };
+  }
+  /** Installs exactly the dynamic inputs of one build (worker side). */
+  setDynamicInputs(dyn: { terrains: [number, Terrain][]; placements?: Placement[] } | undefined, sx: number, sy: number) {
+    this.dynamicMode = !!dyn; this.clearDynamic();
+    if (!dyn) return;
+    for (const [k, t] of dyn.terrains) this.dynTerrain.set(k, t);
+    if (dyn.placements) this.dynPlacements.set((sx << 8) | sy, dyn.placements);
+  }
+  /** Called by evictSquare (worker pool: the workers drop the same square). */
+  onEvict?: (sx: number, sy: number) => void;
+  /** The underwater tint table buildSquare creates on the first surface build (worker builds: the main thread renders with it). */
+  async ensureWaterTable() {
+    if (this.waterTable || this.bedOf || !this.underwaterScene || !this.options.materials) return;
+    const [, overlays] = await this.floors(); if (!this.waterTable) this.buildWaterTable(overlays);
   }
   /** Models must be resolved before building a square; this warms the decode cache for the given placements. */
   async warmModels(sx: number, sy: number, plane = 0, placements?: Placement[]) {

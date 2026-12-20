@@ -17,7 +17,7 @@ async function boot() {
   const repo = new CacheRepository({ request: (a, g) => conn.request(a, g) }, config.js5);
   status.textContent = 'verifying cache…';
   await repo.initialise();
-  const cache = { table: (a: number) => repo.table(a), files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k) };
+  const cache = { table: (a: number) => repo.table(a), files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), remote: () => repo.remote() };
   let materials: MaterialTable | undefined;
   try { materials = MaterialTable.decode((await repo.files(26, 0)).get(0)!); } catch (e) { console.warn('materials', e); }
   const quality = (params.get('quality') ?? 'high') as Quality;

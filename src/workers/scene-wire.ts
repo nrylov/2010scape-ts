@@ -1,0 +1,87 @@
+/**
+ * Message formats between the main thread and the scene workers (src/workers/scene-worker.ts), and the two halves of the build transport:
+ * the worker packs what SceneData.buildSquare produced besides the vertex buffer (multi-state loc deps, animated locs, picking entries,
+ * loc meshes), the main thread installs it into its own SceneData exactly where the main-thread build would have written it.
+ * Contour specs carry height closures, so they travel as their numbers plus the height plane and get the main thread's heights back.
+ */
+import type { PublicKey } from '../cache/repository.ts';
+import type { Placement, Terrain } from '../scene/defs.ts';
+import type { LiveLoc, LocDep, LocMesh, SceneData } from '../scene/region.ts';
+import type { MeshCell, SquareMesh } from '../scene/mesh.ts';
+import type { ContourSpec } from '../scene/contour.ts';
+import type { AnimLoc } from '../effects/types.ts';
+import type { PickLocRaw } from '../pick/types.ts';
+
+/** Main-thread state one build reads (everything else the worker derives from the cache itself). */
+export interface BuildState {
+  key?: readonly number[];
+  live: [string, LiveLoc][];
+  dyn?: { terrains: [number, Terrain][]; placements?: Placement[] };
+  varps: ReadonlyMap<number, number>;
+  varbits: ReadonlyMap<number, number>;
+  animForce: string[];
+  shadows: boolean;
+  underwaterScene: boolean;
+  shadowLight: [number, number, number];
+  materials: boolean;
+}
+
+/** Contour spec without its height closures: `hp` = plane of the heights, `bed` = the underwater scene's heights. */
+export interface WireContour { type: number; param: number; px: number; py: number; pz: number; hp: number; bed: boolean }
+export interface WireAnim { p: Placement; lt: AnimLoc['lt']; modelType: number; rotation: number; px: number; py: number; pz: number; contour: WireContour | null; level: number }
+
+/** Everything a build produced. `mesh` is absent when nothing is drawn (side outputs still apply). */
+export interface WireBuild {
+  sx: number; sy: number; level: number;
+  mesh?: Omit<SquareMesh, 'data' | 'tags'> & { data: Uint8Array };
+  cells?: MeshCell[];
+  triTags?: Uint16Array;
+  /** material ids the vertices reference (TextureAtlas.prepare's scan, done in the worker) */
+  wanted?: number[];
+  deps: LocDep[];
+  /** animated locs of the level (null: none, the entry is deleted) */
+  anim: WireAnim[] | null;
+  /** picking entries, 10 ints each: id x y plane shape rotation px py pz meshIndex; contour per entry in `pickContours` (sparse) */
+  pick: Int32Array;
+  pickKeys: string[];
+  pickContours: [number, WireContour][];
+  diagnostics: string[];
+  ms: number;
+}
+
+export type ToWorker =
+  | { t: 'init'; key: PublicKey; nocache: boolean }
+  | { t: 'raw'; id: number; raw?: Uint8Array; err?: string }
+  | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
+  | { t: 'evict'; client: number; sx: number; sy: number }
+  | { t: 'dispose'; client: number }
+  | { t: 'recycle'; buf: ArrayBuffer };
+export type FromWorker =
+  | { t: 'raw'; id: number; archive: number; group: number }
+  | { t: 'meshes'; client: number; list: [string, LocMesh][] }
+  | { t: 'built'; id: number; result?: WireBuild; err?: string };
+
+export function wireContour(c: ContourSpec | null, hp: number, bed: boolean): WireContour | null {
+  return c ? { type: c.type, param: c.param, px: c.px, py: c.py, pz: c.pz, hp, bed } : null;
+}
+
+/** Main thread: installs a worker build's side outputs into `data` (what buildSquare writes on the main thread). */
+export function installBuild(data: SceneData, w: WireBuild) {
+  const k = (w.level << 16) | (w.sx << 8) | w.sy;
+  const contour = (c: WireContour | null): ContourSpec | null => c ? { type: c.type, param: c.param, px: c.px, py: c.py, pz: c.pz, heights: (c.bed ? data.bedScene() : data).contourHeights(c.hp) } : null;
+  data.locDeps.set(k, w.deps);
+  if (w.anim || data.animLocs.has(k)) {
+    if (w.anim) data.animLocs.set(k, w.anim.map(a => ({ ...a, contour: contour(a.contour) }) as AnimLoc)); else data.animLocs.delete(k);
+    data.animRev++;
+  }
+  const n = w.pick.length / 10, list: PickLocRaw[] = new Array(n), cont = new Map(w.pickContours), meshes = w.pickKeys.map(key => data.locMeshByKey(key));
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 10, mesh = meshes[w.pick[o + 9]]; if (!mesh) continue;
+    list[j++] = { p: { id: w.pick[o], x: w.pick[o + 1], y: w.pick[o + 2], plane: w.pick[o + 3], shape: w.pick[o + 4], rotation: w.pick[o + 5] }, mesh, px: w.pick[o + 6], py: w.pick[o + 7], pz: w.pick[o + 8], contour: contour(cont.get(i) ?? null), level: w.level };
+  }
+  list.length = j;
+  data.pickLocs.set(k, list);
+  for (const d of w.diagnostics) if (!data.diagnostics.includes(d)) data.diagnostics.push(d);
+  if (data.diagnostics.length > 200) data.diagnostics.splice(0, data.diagnostics.length - 200);
+}
