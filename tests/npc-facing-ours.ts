@@ -1,0 +1,22 @@
+/** Our client: walk next to the Lumbridge Sage / Doomsayer, screenshot + NPC orientation dump. -> local/npc-facing/ours-*.png */
+import { webkit } from 'playwright-core';
+import { homedir } from 'node:os';
+import { mkdirSync } from 'node:fs';
+const OUT = 'local/npc-facing'; mkdirSync(OUT, { recursive: true });
+const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
+const p = await b.newPage({ viewport: { width: 1024, height: 768 } });
+await p.goto('http://127.0.0.1:59331/?debug&directlogin=1');
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready');
+await p.waitForTimeout(800);
+await p.mouse.click(512, 308); await p.keyboard.type('ofac' + Math.floor(Math.random() * 1e4)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+await p.mouse.click(512, 401);
+await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 });
+await p.waitForTimeout(3000);
+await p.evaluate(() => (window as any).__session.walk(3238, 3215)); await p.waitForTimeout(9000);
+await p.evaluate(() => { const c = (window as any).__plugins.camera; c.yaw = 0; c.zoom = Math.max(c.zoom ?? 0, 0); });
+console.log(JSON.stringify(await p.evaluate(() => ({ ...(window as any).__plugins.camera }))));
+await p.waitForTimeout(1500);
+const dump = () => p.evaluate(() => { const v = (window as any).__view, w = v.session.world; const a = v.actors ?? v.renderer?.actors; return [...w.npcs.values()].filter((n: any) => [2244, 3777].includes(n.id)).map((n: any) => ({ id: n.id, x: n.x, y: n.y, faceDirection: n.faceDirection, faceTile: n.faceTile })); });
+console.log(JSON.stringify(await dump()));
+await p.screenshot({ path: `${OUT}/ours-sage.png` });
+await b.close();
