@@ -16,12 +16,20 @@ import { clientPrefs } from './ui/prefs.ts';
 import { BootProgress } from './loading/progress.ts';
 import { LoadingOverlay } from './loading/overlay.ts';
 import { LoadingScreens } from './loading/screens.ts';
+import { mobileActive } from './mobile/mode.ts';
+import { setLayoutFill } from './layout/display.ts';
+import { MobileShell } from './mobile/shell.ts';
+import { installKeyGuard } from './mobile/keyboard.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
 // The browser's own context menu (image/save-as) must never appear over the game: the client draws its own menus.
 stage.addEventListener('contextmenu', e => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault(); });
 const params = new URLSearchParams(location.search);
+// Mobile mode (docs/MOBILE-PLAN.md): decided once per page load, before the title screen picks its display mode
+const mobile = mobileActive();
+setLayoutFill(mobile);
+if (mobile) installKeyGuard(); // before any game key listener (src/mobile/keyboard.ts)
 
 async function boot() {
   // The original boot sequence (cr.a stages, see src/loading): the loading overlay covers the stage until the login screen and its
@@ -80,6 +88,7 @@ async function boot() {
   setInterval(() => plugins.tick(), 20);
   const flow = installSessionFlow({ stage, login, titleScene, cache, plugins, url: `${proto}://${location.host}/socket`, key: config.login, status });
   (window as any).__flow = flow;
+  if (mobile) (window as any).__mobile = new MobileShell({ stage, login, flow, plugins, sidebar: (window as any).__sidebar });
   // Login interface and (with "Animated background" on) the whole first title view load concurrently behind the overlay.
   let loginDone = false, sceneFrac = login.animatedBackground ? 0 : 1;
   const report = () => { const ui = loginDone ? (login.ui.runtime.settled ? 1 : 0.9) : 0.85 * fetches.done / Math.max(1, fetches.started); progress.report(0.3 * ui + 0.7 * Math.min(1, sceneFrac + (sceneFrac < 1 ? 0.12 * net.done / Math.max(1, net.sent) : 0))); };

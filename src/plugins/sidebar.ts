@@ -25,6 +25,11 @@ const CSS = `
 .rsb-tab{display:none;position:fixed;right:0;top:6px;z-index:60;width:14px;height:44px;background:#2f281e;border:2px solid #1c150c;border-right:0;border-radius:4px 0 0 4px;color:#ff981f;cursor:pointer;padding:0;font:bold 11px Verdana}
 .rsb-hidden .rsb-tab{display:block}
 .rsb.rsb-overlay{box-shadow:-4px 0 18px rgba(0,0,0,.6)}
+.rsb.rsb-drawer{display:none;box-shadow:-4px 0 18px rgba(0,0,0,.6);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0;background:#2f281e}
+.rsb.rsb-drawer.rsb-drawer-open{display:flex}
+.rsb-drawer .rsb-content{width:min(${PANEL_W}px,calc(100vw - 64px))}
+.rsb-drawer .rsb-tools{width:52px}.rsb-drawer .rsb-tools button{width:48px;height:48px;font-size:16px}
+.rsb-drawer .rsb-tab,.rsb-drawer .rsb-hide{display:none}
 `;
 interface State { hidden: boolean; active: string }
 
@@ -43,6 +48,9 @@ export class PluginSidebar {
   private readonly timer: number;
   private readonly offs: (() => void)[] = [];
   private lastRight = -1;
+  /** Mobile mode (docs/MOBILE-PLAN.md section 6): no reserved width, the toolbar and panel open as an overlay drawer on demand. */
+  private drawer = false;
+  private drawerShown = false;
 
   constructor(private readonly plugins: PluginManager, private readonly stage: HTMLElement) {
     try { const v = JSON.parse(localStorage.getItem(KEY) ?? '{}'); if (typeof v.hidden === 'boolean') this.state.hidden = v.hidden; if (typeof v.active === 'string') this.state.active = v.active; } catch { /* defaults */ }
@@ -73,7 +81,7 @@ export class PluginSidebar {
 
   /** Width the sidebar currently takes from the game (0 when hidden, or when an open panel overlays a narrow window). */
   get reserved() {
-    if (this.state.hidden) return 0;
+    if (this.drawer || this.state.hidden) return 0;
     const open = this.isOpen, overlay = window.innerWidth < OVERLAY_BELOW;
     return TOOLBAR_W + (open && !overlay ? PANEL_W : 0);
   }
@@ -81,6 +89,10 @@ export class PluginSidebar {
   get active() { return this.state.active; }
   get hidden() { return this.state.hidden; }
 
+  /** Switches the drawer (mobile) presentation on or off; the stage insets then belong to the mobile shell. */
+  setDrawer(on: boolean) { this.drawer = on; if (!on) this.drawerShown = false; this.lastRight = -1; this.apply(); }
+  get drawerOpen() { return this.drawer && this.drawerShown; }
+  set drawerOpen(v: boolean) { if (!this.drawer) return; this.drawerShown = v; this.apply(false); }
   setHidden(h: boolean) { this.state.hidden = h; this.save(); this.apply(); }
   /** Shows the configuration ('config') or a plugin panel by key; the same key again closes it. */
   activate(key: string) {
@@ -141,7 +153,8 @@ export class PluginSidebar {
   /** Shows the active pane, mounts it once, and narrows the stage by the reserved width. */
   private apply(notify = true) {
     const active = this.state.active;
-    this.root.classList.toggle('rsb-hidden', this.state.hidden);
+    this.root.classList.toggle('rsb-hidden', this.state.hidden && !this.drawer);
+    this.root.classList.toggle('rsb-drawer', this.drawer); this.root.classList.toggle('rsb-drawer-open', this.drawerOpen);
     for (const v of this.panes.values()) {
       const on = v.item.key === active;
       v.pane.classList.toggle('on', on); v.button.setAttribute('aria-pressed', String(on));
@@ -150,8 +163,9 @@ export class PluginSidebar {
     this.configPane.classList.toggle('on', active === 'config' && this.config.isOpen);
     this.config.button.setAttribute('aria-pressed', String(active === 'config' && this.config.isOpen));
     const open = this.isOpen;
-    this.root.classList.toggle('rsb-open', open && !this.state.hidden);
-    this.root.classList.toggle('rsb-overlay', open && window.innerWidth < OVERLAY_BELOW);
+    this.root.classList.toggle('rsb-open', open && (this.drawer || !this.state.hidden));
+    this.root.classList.toggle('rsb-overlay', open && !this.drawer && window.innerWidth < OVERLAY_BELOW);
+    if (this.drawer) return; // the mobile shell owns the stage insets
     const right = this.reserved;
     if (right !== this.lastRight) {
       this.lastRight = right; this.stage.style.right = `${right}px`;

@@ -1,0 +1,10 @@
+{
+  "name": "2010scape",
+  "short_name": "2010scape",
+  "start_url": "/?mobile=1",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": []
+}

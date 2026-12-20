@@ -17,3 +17,6 @@
 - Defaults: fixed + high detail unless stored; `?mode=fixed|resizable` and `?quality=safe|high` override. The original's first-run Auto Setup prompt is not built.
 - Tests: `bun test tests/layout-display.test.ts`; WebKit `bun tests/layout-flow.ts` (sizes/modes, screenshots `local/layout-*.png`) and
   `bun tests/layout-settings.ts` (options-interface switching, quality presets, reload persistence).
+- Mobile mode (docs/MOBILE-PLAN.md): `setLayoutFill(true)` makes resizable/fullscreen fill a stage smaller than 765x503 at one scale
+  (logical = stage / min(1, w/765, h/503)) and `initialMode` picks resizable; the mobile shell (`src/mobile/shell.ts`) owns the `#stage`
+  insets (rails, safe areas) using `src/layout/mobile.ts`. Desktop layout is unchanged.

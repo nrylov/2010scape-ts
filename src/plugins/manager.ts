@@ -240,8 +240,17 @@ export class PluginManager {
     for (const e of this.active()) if (e.plugin.onTick) this.safe(e, 'onTick', () => e.plugin.onTick!(dt));
   }
   /** Run after the built-in camera update each frame. Returns true if a plugin claimed the camera. */
+  /** Core (non-plugin) camera input such as touch gestures (src/mobile): plugin-unit deltas and a zoom factor, applied at the start of the
+   *  next cameraUpdate (before the plugins) and clamped to the current camera limits. */
+  nudgeCamera(dYaw: number, dPitch: number, zoomFactor = 1) { const n = this.nudge; n.yaw += dYaw; n.pitch += dPitch; n.zoom *= zoomFactor; }
+  private readonly nudge = { yaw: 0, pitch: 0, zoom: 1 };
+  /** True while chat, a prompt or the console owns the keyboard (the probe GameView installs). */
+  get typing() { return this.typingProbe(); }
+  /** Read-only interface queries for host code (the same API plugins get as ctx.widgets). */
+  get widgetApi() { return this.widgets; }
   cameraUpdate(dtMs: number): boolean {
     let claimed = false;
+    { const n = this.nudge, c = this.camera; if (n.yaw || n.pitch || n.zoom !== 1) { c.yaw = ((c.yaw + n.yaw) % 2048 + 2048) % 2048; c.pitch += n.pitch; c.zoom *= n.zoom; n.yaw = 0; n.pitch = 0; n.zoom = 1; this.clampCamera(); this.cameraDirty = true; } }
     for (const e of this.active()) if (e.plugin.onCameraUpdate && this.safe(e, 'onCameraUpdate', () => e.plugin.onCameraUpdate!(dtMs)) === true) claimed = true;
     this.clampCamera();
     return claimed;

@@ -24,7 +24,13 @@ export interface FrameLayout {
   crisp: boolean;
 }
 
-export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight: number, dpr = 1): FrameLayout {
+/** Mobile mode (docs/MOBILE-PLAN.md): resizable/fullscreen interface space fills a stage smaller than 765x503 at one uniform scale
+ *  instead of letterboxing the minimum frame. Set by the mobile shell; desktop keeps the original rule. */
+let layoutFill = false;
+export function setLayoutFill(on: boolean) { layoutFill = on; }
+export const isLayoutFill = () => layoutFill;
+
+export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight: number, dpr = 1, fill = layoutFill): FrameLayout {
   const w = Math.max(1, stageWidth), h = Math.max(1, stageHeight), d = dpr > 0 ? dpr : 1;
   if (mode === 1) {
     // The original never magnifies the fixed canvas: it sits 1:1 at the top of the window, horizontally centred
@@ -32,6 +38,13 @@ export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight
     // smaller than the frame shrinks it (the original would clip).
     const scale = Math.min(1, w / FIXED_WIDTH, h / FIXED_HEIGHT);
     return { mode, logicalWidth: FIXED_WIDTH, logicalHeight: FIXED_HEIGHT, scale, left: Math.floor((w - FIXED_WIDTH * scale) / 2 * d) / d, top: 0, crisp: false };
+  }
+  if (fill) {
+    // s = min(1, w/765, h/503): the logical space is stage / s, so the frame covers the whole stage and keeps the original minimum
+    const s = Math.min(1, w / FIXED_WIDTH, h / FIXED_HEIGHT);
+    const fw = Math.max(FIXED_WIDTH, Math.floor(w / s + 1e-6)), fh = Math.max(FIXED_HEIGHT, Math.floor(h / s + 1e-6));
+    const scale = Math.min(w / fw, h / fh, 1);
+    return { mode, logicalWidth: fw, logicalHeight: fh, scale, left: Math.floor((w - fw * scale) / 2), top: Math.floor((h - fh * scale) / 2), crisp: scale === 1 && d > 1 && Number.isInteger(d) };
   }
   const lw = Math.max(FIXED_WIDTH, Math.floor(w)), lh = Math.max(FIXED_HEIGHT, Math.floor(h));
   const scale = Math.min(1, w / lw, h / lh);
@@ -43,6 +56,7 @@ export const topLevelFor = (mode: DisplayMode) => (mode >= 2 ? 746 : 548);
 
 /** `?mode=fixed|resizable` for tests/tools; otherwise the stored screen-size preference (5308: 1 fixed, 2 resizable). */
 export function initialMode(stored: number | undefined, search = typeof location === 'undefined' ? '' : location.search): DisplayMode {
+  if (layoutFill && !new URLSearchParams(search).get('mode')) return 2; // mobile mode plays in the resizable frame
   const q = new URLSearchParams(search).get('mode');
   if (q === 'resizable' || q === '2') return 2;
   if (q === 'fixed' || q === '1') return 1;

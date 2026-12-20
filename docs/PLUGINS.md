@@ -87,6 +87,8 @@ export default {
   is left, resizable/fullscreen interface space = the stage size (the server is told the new size as usual). Input stays aligned because every
   hit test uses the canvases' own rectangles. Below 640 px window width an open panel overlays the game instead (phones; the toolbar still
   reserves its 30 px). Hidden/active state persists in `rs623-sidebar`.
+  In mobile mode (docs/MOBILE-PLAN.md) `setDrawer(true)` turns it into an overlay drawer (Plugins hotkey) that reserves no width.
+  Host code can nudge the camera with `PluginManager.nudgeCamera(dYaw, dPitch, zoomFactor)` (touch gestures; applied before plugins).
 - **Configuration panel** (`panel.ts`, helpers in `settings.ts`, now docked in the sidebar): its DOM is built on first open; while closed the only costs are the toolbar button, one window key listener (Alt+P/Escape) and a badge refresh (the gear turns red when a plugin has errors). Open/closed state, page, search and tag filter persist in `rs623-plugins:ui`.
   - **List**: search (name, description, tags, author), tag chips plus `enabled`, switches, a gear per row opening its settings, status badges (ON, WAITING, N ERRORS/FAILED, KEY CONFLICT, RESTART NEEDED, LOADED).
   - **Settings page** per plugin: version/author/dependencies, switch, "Reset overlay positions" for plugins with screen overlays/info boxes, controls from the config schema (number with min and max = slider + numeric box applying live, toggle, select, colour picker + hex, text, key capture), per-field and whole-plugin reset, error text with **Disable plugin** / **Clear error**, key-conflict warnings, "Restart plugin" hint.
