@@ -16,6 +16,7 @@ export async function openClient(kind: Kind, user: string): Promise<Client> {
   const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
   const ctx: BrowserContext = await b.newContext({ viewport: { width: W, height: H }, ...(kind === 'ref' && existsSync(REF_STATE) ? { storageState: REF_STATE } : {}) });
   const p = await ctx.newPage();
+  if (process.env.BEFORE) await p.addInitScript('window.__before=1');
   p.on('pageerror', e => console.log(kind, 'pageerror', String(e).slice(0, 160)));
   const out = `local/audit/${kind}`; mkdirSync(out, { recursive: true });
   if (kind === 'ref') {

@@ -121,6 +121,14 @@ export class MediaDefs {
         }
         return out;
     }
+    /** Average HSL (cache index 26, ah.t) of every material used by the model's faces. */
+    async textureAverages(m: DecodedModel): Promise<Map<number, number>> {
+        const out = new Map<number, number>();
+        if (!m.textures) return out;
+        const mats = await this.textures.materials();
+        for (let i = 0; i < m.textures.length; i++) { const id = m.textures[i]; if (id >= 0 && !out.has(id) && mats[id]) out.set(id, mats[id]!.averageHsl & 0xffff); }
+        return out;
+    }
     npcHead(id: number): Promise<NpcHeadDefinition | null> {
         let v = this.npcs.get(id);
         if (!v) {

@@ -146,8 +146,13 @@ export class WidgetModels implements WidgetModelRenderer {
         if (!model || !model.a.length) return null;
         await slice();
         const textures = await s.defs.textureSet(model);
-        // Interface (type 6) models: the reference client draws their textured faces flat in the lit face colour, no texel detail (interface audit: report-abuse 80 -> 10, fairy ring 29 -> 19, glider map 61 -> 35 mean diff).
-        if (kind === 'm') textures.clear();
+        // Interface (type 6) models: the reference draws most textured faces (wood, metal, mushrooms) flat in the lit face colour, but the
+        // parchment material keeps its texel detail. Empirical (interface audit, docs/parity/INTERFACES-AUDIT.md): materials whose
+        // average lightness is below 90/127 (paper 373: 87) stay textured; the exact reference rule is not derived yet.
+        if (kind === 'm' && !(globalThis as any).__before) {
+            const av = await s.defs.textureAverages(model);
+            for (const [id, hsl] of av) if ((hsl & 127) >= 90) textures.delete(id);
+        }
         return { lit: lightModel(model, ambient, contrast, light, textures), model, labels: skinLabels(model), textures };
     }
 }
