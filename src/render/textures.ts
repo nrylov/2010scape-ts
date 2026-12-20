@@ -194,6 +194,11 @@ export class TextureAtlas implements TextureLoader {
     // bitmap instead of a Set: this scans every vertex of a square (hundreds of thousands)
     const seen = new Uint8Array(65536), wanted: number[] = [];
     for (let i = 16; i < u16.length; i += 18) { const m = u16[i]; if (m && !seen[m]) { seen[m] = 1; wanted.push(m - 1); } const b = u16[i + 1] >> 3; if (b && !seen[b]) { seen[b] = 1; wanted.push(b - 1); } }
+    return this.prepareIds(wanted, owner);
+  }
+
+  /** Same as prepare() for an explicit list of material ids (particles). */
+  prepareIds(wanted: number[], owner?: unknown): Promise<void> {
     this.pin(owner, wanted);
     for (const id of wanted) this.touched.set(id, ++this.clock);
     const run = async () => {

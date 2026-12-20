@@ -19,13 +19,14 @@ import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, type 
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
 import { TextureAtlas } from './textures.ts';
 import { WaterResources } from './waterGpu.ts';
+import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
 
 export type Quality = 'high' | 'safe';
-export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
+export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
 /**
  * GL far plane (wca.a): 34.46 * scene size (104 tiles, qc.g[0]) << 2, + 512 for the GL toolkit = 14848 client units = 3712 scene units
  * = 29 tiles; GL fog (kga.A, kga.pa from ms.b) ends there and starts (256 + region fog density) << 2 client units earlier, min 200.
@@ -33,8 +34,8 @@ export interface QualitySettings { msaa: number; lighting: 'environment' | 'bake
 export const GL_FAR = (((34.46 * 104) | 0) << 2) / 4 + 128;
 const ENV_BLEND_MS = 5000;
 export const QUALITY: Record<Quality, QualitySettings> = {
-  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, renderScale: 1 },
-  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, renderScale: 0.75 },
+  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, particles: true, renderScale: 1 },
+  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, particles: false, renderScale: 0.75 },
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
@@ -78,6 +79,7 @@ export class SceneRenderer {
   debugMode = 0;
   readonly textures: TextureAtlas;
   private readonly waterGpu: WaterResources;
+  readonly particles: ParticleSystem;
   readonly shadows: ShadowMaps;
   private materialsLoad?: Promise<void>;
   readonly actors: ActorSystem;
@@ -99,6 +101,7 @@ export class SceneRenderer {
     this.data = new SceneData(cache, options);
     this.textures = new TextureAtlas(gl, cache, options.materials);
     this.waterGpu = new WaterResources(gl, this.textures);
+    this.particles = new ParticleSystem(gl, cache, this.textures);
     this.shadows = new ShadowMaps(gl);
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
@@ -148,7 +151,7 @@ export class SceneRenderer {
   private dropBatch(key: number, release = true) {
     const b = this.batches.get(key); if (!b) return;
     this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); if (b.ebo) this.gl.deleteBuffer(b.ebo);
-    this.batches.delete(key); this.roofDirty = true; if (release) this.textures.release(key);
+    this.batches.delete(key); this.roofDirty = true; if (release) { this.textures.release(key); this.particles.removeSquare(key); }
   }
   /** The player's plane: ground queries, picking and roof removal follow it. */
   setPlane(plane: number) { if (plane === this.plane) return; this.plane = plane; this.data.viewPlane = plane; this.roofDirty = true; }
@@ -296,6 +299,7 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
+    if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters);
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
     this.roofDirty = true;
@@ -506,6 +510,11 @@ export class SceneRenderer {
     this.effects?.draw(1, (x, y, z, yaw) => { gl.uniform3f(u.u_origin, x, y, z); gl.uniform1f(u.u_yaw, yaw); });
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    if (q.particles) {
+      this.particles.update(timeMs, eye);
+      const fl = Math.hypot(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]) || 1;
+      this.particles.draw(this.viewProj, this.view, eye, [(target[0] - eye[0]) / fl, (target[1] - eye[1]) / fl, (target[2] - eye[2]) / fl], { color: clear, near: q.fog ? Math.max(50, far - fogBand) : 1e9, far: q.fog ? far : 1e9 + 1 });
+    }
     this.onDrawActors?.(gl, this.viewProj, eye);
 
     if (q.msaa) {

@@ -19,6 +19,9 @@ export interface DecodedModel {
   /** per face render type: bit 0 = flat shaded */
   renderTypes?: Int8Array;
   priorities?: Int8Array;
+  /** particle emitters attached to faces (Type 1 flag 2): emitter type (archive 27 group 0) and the face whose triangle spawns them; force fields: field type (archive 27 group 1) and vertex */
+  emitters?: { type: number; face: number }[];
+  fields?: { type: number; vertex: number }[];
 }
 
 class Reader {
@@ -159,7 +162,16 @@ function decodeType1(data: Uint8Array): DecodedModel {
   }
   const scaleBytes = version >= 15 ? 9 : version === 14 ? 7 : 6;
   const textureBytes = simpleTextures * 6 + complexTextures * (6 + scaleBytes + 3) + cubeTextures * 2;
-  if (zData + zLen + textureBytes !== data.length - (hasVersion ? 24 : 23)) throw new Error('Type 1 model sections do not match footer');
+  // flag 2 (particle emitters) and flag 4 (billboards) append blocks after the texture-triangle data
+  const tail = zData + zLen + textureBytes, end = data.length - (hasVersion ? 24 : 23);
+  if (flags & 6 ? tail > end : tail !== end) throw new Error('Type 1 model sections do not match footer');
+  let emitters: DecodedModel['emitters'], fields: DecodedModel['fields'];
+  if (flags & 2) {
+    const er = new Reader(data, tail, end);
+    emitters = []; fields = [];
+    for (let n = er.u8(), i = 0; i < n; i++) emitters.push({ type: er.u16(), face: er.u16() });
+    for (let n = er.u8(), i = 0; i < n; i++) fields.push({ type: er.u16(), vertex: er.u16() });
+  }
 
   const vr = new Reader(data, vertexFlags, vertexFlags + vertices), xr = new Reader(data, xData, xData + xLen);
   const yr = new Reader(data, yData, yData + yLen), zr = new Reader(data, zData, zData + zLen);
@@ -214,7 +226,7 @@ function decodeType1(data: Uint8Array): DecodedModel {
     const rd = tt.u8() === 0 ? simple : complex;
     texP[i] = rd.u16(); texM[i] = rd.u16(); texN[i] = rd.u16();
   }
-  return { x, y, z, a, b, c, colors, texCoords: texCoordsOut, texP, texM, texN, renderTypes: renderOut, ...(alphasOut ? { alphas: alphasOut } : {}), ...(textures ? { textures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
+  return { x, y, z, a, b, c, colors, ...(emitters?.length ? { emitters } : {}), ...(fields?.length ? { fields } : {}), texCoords: texCoordsOut, texP, texM, texN, renderTypes: renderOut, ...(alphasOut ? { alphas: alphasOut } : {}), ...(textures ? { textures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
 }
 
 /** Decode the revision-623 legacy and Type 1 cache model geometry subset. */

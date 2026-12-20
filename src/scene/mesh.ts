@@ -74,6 +74,8 @@ export interface SquareMesh {
   diagnostics: string[];
   /** scenery-shadow coverage of this square's shadow-casting locs (SHADOW_SIZE^2, 1 = covered), including a margin around the square */
   shadow?: Uint8Array;
+  /** particle emitters of the locs in this mesh: type (archive 27 group 0) + the spawn triangle in absolute scene coordinates (x east, y down, z north; 128 per tile) */
+  emitters?: { type: number; tri: number[] }[];
 }
 
 import { slice } from './sched.ts';

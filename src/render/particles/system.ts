@@ -1,0 +1,200 @@
+/**
+ * Particle systems of static locs (623 GL particle path: kea emitter types, wh spawn, a.a update, cm draw). Emitter triangles come with the
+ * map square meshes (scene/model.ts footer flag 2); every 20 ms game tick spawns particles at random points of the face, shoots them along
+ * (face normal +- the emitter's yaw/pitch window) and integrates constant forces, colour / alpha / size ramps; the survivors are drawn as
+ * depth-sorted camera-facing squares (SRC_ALPHA, no depth write, scene fog) with the emitter's material.
+ * Units: the client works in 512 units per tile with 1/4096 fixed point; this file is in scene units (128 per tile, x east, y down, z north).
+ */
+import type { SceneCache } from '../../scene/region.ts';
+import type { TextureAtlas } from '../textures.ts';
+import { decodeEmitter, decodeForce, type EmitterDef, type ForceDef } from './defs.ts';
+
+const TICK_MS = 20, MAX_PARTICLES = 4096, ACTIVE_RANGE = 40 * 128;
+const SPEED_K = 1 / (2097152 * 16384), SIZE_K = 1 / 16384;
+const TWO_PI_16384 = (2 * Math.PI) / 16384;
+
+interface Particle { x: number; y: number; z: number; dx: number; dy: number; dz: number; speed: number; life: number; age: number; size: number; r: number; g: number; b: number; a: number; sr: number; sg: number; sb: number; sa: number; }
+interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; }
+
+const VERT = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos; layout(location=1) in vec2 a_uv; layout(location=2) in vec4 a_color; layout(location=3) in float a_mat;
+uniform mat4 u_viewProj; uniform vec3 u_eye; uniform vec3 u_forward;
+out vec2 v_uv; out vec4 v_color; out float v_mat; out float v_depth;
+void main() { v_uv = a_uv; v_color = a_color; v_mat = a_mat; v_depth = dot(a_pos - u_eye, u_forward); gl_Position = u_viewProj * vec4(a_pos, 1.0); }`;
+const FRAG = `#version 300 es
+precision highp float; precision highp sampler2DArray;
+in vec2 v_uv; in vec4 v_color; in float v_mat; in float v_depth;
+uniform sampler2DArray u_tex; uniform sampler2D u_layerMap; uniform vec3 u_fogColor; uniform float u_fogNear, u_fogFar;
+out vec4 o_color;
+void main() {
+  vec4 t = vec4(1.0);
+  int id = int(v_mat + 0.5) - 1;
+  if (id >= 0) { int layer = int(texelFetch(u_layerMap, ivec2(id, 0), 0).r + 0.5) - 1; if (layer < 0) discard; t = texture(u_tex, vec3(v_uv, float(layer))); }
+  vec4 c = v_color * t;
+  if (c.a <= 0.003) discard;
+  float f = clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
+  o_color = vec4(mix(c.rgb, u_fogColor, f), c.a);
+}`;
+
+export class ParticleSystem {
+  private emitters: Emitter[] = [];
+  private defs?: Promise<{ emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> }>;
+  private readonly program: WebGLProgram;
+  private readonly u: Record<string, WebGLUniformLocation | null> = {};
+  private readonly vao: WebGLVertexArrayObject; private readonly vbo: WebGLBuffer;
+  private buf = new ArrayBuffer(MAX_PARTICLES * 4 * 28);
+  private lastTick = -1; private total = 0;
+  stats = { emitters: 0, particles: 0, drawn: 0 };
+
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: SceneCache, private readonly atlas: TextureAtlas) {
+    const sh = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('particle shader: ' + gl.getShaderInfoLog(s)); return s; };
+    const p = gl.createProgram()!; gl.attachShader(p, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('particle link: ' + gl.getProgramInfoLog(p));
+    this.program = p;
+    for (const n of ['u_viewProj', 'u_eye', 'u_forward', 'u_tex', 'u_layerMap', 'u_fogColor', 'u_fogNear', 'u_fogFar']) this.u[n] = gl.getUniformLocation(p, n);
+    this.vao = gl.createVertexArray()!; this.vbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferData(gl.ARRAY_BUFFER, this.buf.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 20);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 28, 24);
+    gl.bindVertexArray(null);
+  }
+
+  private load() {
+    return this.defs ??= (async () => {
+      const emitters = new Map<number, EmitterDef>(), forces = new Map<number, ForceDef>();
+      try {
+        for (const [id, b] of await this.cache.files(27, 0)) try { emitters.set(id, decodeEmitter(b)); } catch (e) { console.warn('emitter', id, e); }
+        for (const [id, b] of await this.cache.files(27, 1)) try { forces.set(id, decodeForce(b)); } catch (e) { console.warn('force', id, e); }
+      } catch (e) { console.warn('particle definitions', e); }
+      return { emitters, forces };
+    })();
+  }
+
+  private forces = new Map<number, ForceDef>();
+  /** Registers the emitters of a map square batch (replacing the previous set of the same `owner`). */
+  async setSquare(owner: number, list: readonly { type: number; tri: number[] }[] | undefined) {
+    this.removeSquare(owner);
+    if (!list?.length) return;
+    const { emitters, forces } = await this.load(); this.forces = forces;
+    const ids: number[] = [];
+    for (const e of list) {
+      const def = emitters.get(e.type); if (!def) continue;
+      const t = e.tri;
+      const em: Emitter = { def, tri: t, acc: Math.random() * 64, ticks: 0, particles: [], cx: (t[0] + t[3] + t[6]) / 3, cy: (t[1] + t[4] + t[7]) / 3, cz: (t[2] + t[5] + t[8]) / 3, owner };
+      for (let i = 0; i < Math.min(def.warmup, 600); i++) this.stepEmitter(em);
+      this.emitters.push(em);
+      if (def.texture >= 0) ids.push(def.texture);
+    }
+    if (ids.length) void this.atlas.prepareIds(ids, 'particles:' + owner);
+  }
+  removeSquare(owner: number) { this.emitters = this.emitters.filter(e => e.owner !== owner); this.atlas.release('particles:' + owner); }
+  clear() { for (const o of new Set(this.emitters.map(e => e.owner))) this.atlas.release('particles:' + o); this.emitters = []; }
+
+  private spawn(em: Emitter, n: number) {
+    const d = em.def, t = em.tri;
+    for (let k = 0; k < n && this.total < MAX_PARTICLES; k++) {
+      let f2 = Math.random(), f3 = Math.random(); if (f2 + f3 > 1) { f2 = 1 - f2; f3 = 1 - f3; }
+      const x = t[0] + f2 * (t[3] - t[0]) + f3 * (t[6] - t[0]), y = t[1] + f2 * (t[4] - t[1]) + f3 * (t[7] - t[1]), z = t[2] + f2 * (t[5] - t[2]) + f3 * (t[8] - t[2]);
+      // face normal (halved into range, then normalised to 32767)
+      let nx = (t[4] - t[1]) * (t[8] - t[2]) - (t[7] - t[1]) * (t[5] - t[2]), ny = (t[5] - t[2]) * (t[6] - t[0]) - (t[8] - t[2]) * (t[3] - t[0]), nz = (t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1]);
+      const nl = Math.hypot(nx, ny, nz) || 1; nx = nx / nl * 32767; ny = ny / nl * 32767; nz = nz / nl * 32767;
+      let dx = nx, dy = ny, dz = nz;
+      if (!(d.yawMax <= 0 && d.pitchMax <= 0)) {
+        const n5 = Math.trunc(Math.atan2(nz, nx) * 2607.5946), n4 = Math.trunc(Math.atan2(ny, Math.hypot(nx, nz)) * 2607.5946);
+        const D = d.yawMax - d.yawMin, J = n5 + d.yawMin - (D >> 1), F = d.pitchMax - d.pitchMin, E = n4 + d.pitchMin - (F >> 1);
+        const yaw = (J + Math.trunc(Math.random() * D)) & 0x3fff, pitch = (E + Math.trunc(F * Math.random())) & 0x1fff;
+        const sp = Math.sin(pitch * TWO_PI_16384);
+        dx = Math.cos(yaw * TWO_PI_16384) * sp * 32768; dy = -Math.cos(pitch * TWO_PI_16384) * 32768; dz = Math.sin(yaw * TWO_PI_16384) * sp * 32768;
+      }
+      const ch = (c: number, s: number) => (c >>> s) & 255, mix = (a: number, b: number, r: number) => a + (b - a) * r;
+      const r0 = Math.random(), rs = d.independentChannels ? [Math.random(), Math.random(), Math.random(), Math.random()] : [r0, r0, r0, r0];
+      const sa = mix(ch(d.colorMin, 24), ch(d.colorMax, 24), rs[0]), sr = mix(ch(d.colorMin, 16), ch(d.colorMax, 16), rs[1]), sg = mix(ch(d.colorMin, 8), ch(d.colorMax, 8), rs[2]), sb = mix(ch(d.colorMin, 0), ch(d.colorMax, 0), rs[3]);
+      const life = d.lifeMin + Math.trunc(Math.random() * (d.lifeMax - d.lifeMin));
+      em.particles.push({ x, y, z, dx, dy, dz, speed: d.speedMin + Math.random() * (d.speedMax - d.speedMin), life, age: 0, size: d.sizeMin + Math.random() * (d.sizeMax - d.sizeMin), r: sr, g: sg, b: sb, a: sa, sr, sg, sb, sa });
+      this.total++;
+    }
+  }
+
+  private stepEmitter(em: Emitter) {
+    const d = em.def, ticks = em.ticks++;
+    let on = true;
+    if (d.window) { const w = d.window; let t = ticks; if (w.period !== 65535 && w.period !== -1) { if (w.repeat || w.period >= t) t %= Math.max(1, w.period); else on = false; } if (on) on = w.active ? t < w.from : t >= w.from; }
+    if (on) {
+      em.acc += Math.trunc(Math.random() * (d.rateMax - d.rateMin) + d.rateMin);
+      if (em.acc > 63) { const n = em.acc >> 6; em.acc &= 63; this.spawn(em, n); }
+    }
+    const lifeMax = Math.max(1, d.lifeMax), bb = Math.max(1, lifeMax * d.colorPct / 100), F = Math.max(1, lifeMax * d.alphaPct / 100), ob = Math.max(1, lifeMax * d.speedPct / 100), X = Math.max(1, lifeMax * d.sizePct / 100);
+    const ec = d.endColor, endA = ec >>> 24, endR = (ec >>> 16) & 255, endG = (ec >>> 8) & 255, endB = ec & 255;
+    const midC = (a: number, b: number, s: number) => (((a >>> s) & 255) + ((b >>> s) & 255)) / 2;
+    const forces: ForceDef[] = d.forces.map(i => this.forces.get(i)).filter((f): f is ForceDef => !!f && f.kind === 2);
+    const list = em.particles; let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (++p.age >= p.life) { this.total--; continue; }
+      if (ec !== 0 && p.age <= bb) { const k = Math.min(p.age, bb) / bb; p.r = p.sr + (endR - midC(d.colorMin, d.colorMax, 16)) * k; p.g = p.sg + (endG - midC(d.colorMin, d.colorMax, 8)) * k; p.b = p.sb + (endB - midC(d.colorMin, d.colorMax, 0)) * k; }
+      if (ec !== 0 && p.age <= F) p.a = p.sa + (endA - midC(d.colorMin, d.colorMax, 24)) * (Math.min(p.age, F) / F);
+      if (d.endSpeed !== -1 && p.age <= ob) p.speed += (d.endSpeed - (d.speedMin + d.speedMax) / 2) / ob;
+      if (d.endSize !== -1 && p.age <= X) p.size += (d.endSize - d.sizeMin - (d.sizeMax - d.sizeMin) / 2) / X;
+      for (const f of forces) { p.dx += f.x; p.dy += f.y; p.dz += f.z; }
+      const k = p.speed * SPEED_K;
+      p.x += p.dx * k; p.y += p.dy * k; p.z += p.dz * k;
+      list[w++] = p;
+    }
+    list.length = w;
+  }
+
+  /** Advances the simulation to `timeMs` (20 ms ticks); emitters farther than 40 tiles from the eye are paused. */
+  update(timeMs: number, eye: [number, number, number]) {
+    const tick = Math.floor(timeMs / TICK_MS);
+    if (this.lastTick < 0) this.lastTick = tick;
+    const steps = Math.min(tick - this.lastTick, 6); this.lastTick = tick;
+    if (steps <= 0) return;
+    const ex = eye[0], ez = -eye[2];
+    for (const em of this.emitters) {
+      if (Math.hypot(em.cx - ex, em.cz - ez) > ACTIVE_RANGE) continue;
+      for (let s = 0; s < steps; s++) this.stepEmitter(em);
+    }
+  }
+
+  draw(viewProj: Float32Array, view: Float32Array, eye: [number, number, number], forward: [number, number, number], fog: { color: [number, number, number]; near: number; far: number }) {
+    const gl = this.gl, rx = view[0], ry = view[4], rz = view[8], ux = view[1], uy = view[5], uz = view[9];
+    const items: { p: Particle; depth: number; mat: number }[] = [];
+    let live = 0;
+    for (const em of this.emitters) for (const p of em.particles) {
+      live++;
+      const gx = p.x, gy = -p.y, gz = -p.z, depth = (gx - eye[0]) * forward[0] + (gy - eye[1]) * forward[1] + (gz - eye[2]) * forward[2];
+      if (depth > 0) items.push({ p, depth, mat: em.def.texture >= 0 ? em.def.texture + 1 : 0 });
+    }
+    this.stats = { emitters: this.emitters.length, particles: live, drawn: items.length };
+    if (!items.length) return;
+    items.sort((a, b) => b.depth - a.depth);
+    const f = new Float32Array(this.buf), u8 = new Uint8Array(this.buf);
+    let o = 0;
+    const corners: [number, number, number, number][] = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
+    for (const it of items) {
+      const p = it.p, s = Math.max(0, p.size) * SIZE_K, gx = p.x, gy = -p.y, gz = -p.z;
+      const cr = Math.max(0, Math.min(255, p.r)), cg = Math.max(0, Math.min(255, p.g)), cb = Math.max(0, Math.min(255, p.b)), ca = Math.max(0, Math.min(255, p.a));
+      for (const q of [0, 1, 2, 0, 2, 3]) {
+        const [cx, cy, tu, tv] = corners[q], w = o * 7;
+        f[w] = gx + s * (cx * rx + cy * ux); f[w + 1] = gy + s * (cx * ry + cy * uy); f[w + 2] = gz + s * (cx * rz + cy * uz);
+        f[w + 3] = tu; f[w + 4] = tv;
+        const b = o * 28 + 20; u8[b] = cr; u8[b + 1] = cg; u8[b + 2] = cb; u8[b + 3] = ca;
+        f[w + 6] = it.mat; o++;
+      }
+    }
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(this.u.u_viewProj, false, viewProj);
+    gl.uniform3f(this.u.u_eye, eye[0], eye[1], eye[2]); gl.uniform3f(this.u.u_forward, forward[0], forward[1], forward[2]);
+    gl.uniform3f(this.u.u_fogColor, fog.color[0], fog.color[1], fog.color[2]); gl.uniform1f(this.u.u_fogNear, fog.near); gl.uniform1f(this.u.u_fogFar, fog.far);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlas.texture); gl.uniform1i(this.u.u_tex, 0);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.atlas.mapTexture); gl.uniform1i(this.u.u_layerMap, 3);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, u8, 0, o * 28);
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, o);
+    gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.bindVertexArray(null);
+  }
+}

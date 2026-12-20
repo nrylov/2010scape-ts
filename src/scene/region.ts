@@ -108,6 +108,8 @@ export interface LocMesh {
   lightScale: number;
   /** vertex index (into the source model) of each face corner, for re-posing animated models */
   corner: Int32Array;
+  /** particle emitters of the loc's models: emitter type (archive 27 group 0) and the three vertices (relative to the placement, RS coordinates) of the face that spawns them */
+  emitters?: { type: number; tri: number[] }[];
 }
 
 function limited<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -527,11 +529,13 @@ export class SceneData {
     }
 
     // --- locs
+    const particleEmitters: { type: number; tri: number[] }[] = [];
     const animated: import('../effects/types.ts').AnimLoc[] = [];
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
       if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
+      if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
       opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
       time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, d.q.heightPlane, opaque, alpha, emit));
     }
@@ -553,7 +557,7 @@ export class SceneData {
     const o = opaque.finish(), a = alpha.finish();
     const data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);
     const tags = new Uint16Array(opaque.count + alpha.count); tags.set(opaque.tags(), 0); tags.set(alpha.tags(), opaque.count);
-    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags };
+    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
   }
 
   private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }
@@ -766,8 +770,10 @@ export class SceneData {
     // texture triangles merged with vertex offset
     const texP: number[] = [], texM: number[] = [], texN: number[] = [];
     let vo = 0, fo = 0;
+    const emitterFaces: { type: number; face: number }[] = [];
     for (const m of parts) {
       const to = texP.length;
+      if (m.emitters) for (const e of m.emitters) if (e.face < m.a.length) emitterFaces.push({ type: e.type, face: fo + e.face });
       for (let i = 0; i < m.x.length; i++) { x[vo + i] = m.x[i]; y[vo + i] = m.y[i]; z[vo + i] = mirrored ? -m.z[i] : m.z[i]; }
       for (let i = 0; i < m.a.length; i++) {
         if (mirrored) { a[fo + i] = m.c[i] + vo; b[fo + i] = m.b[i] + vo; c[fo + i] = m.a[i] + vo; }
@@ -802,7 +808,9 @@ export class SceneData {
       rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
     }
 
-    return litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + GL_CONTRAST_BASE, [-50, -10, -50], this.options.materials);
+    const lit = litMesh({ x, y, z, a, b, c, colors, alphas, tex, texCoord, render, texP, texM, texN }, lt.ambient + 64, lt.contrast + GL_CONTRAST_BASE, [-50, -10, -50], this.options.materials);
+    if (emitterFaces.length) lit.emitters = emitterFaces.map(e => ({ type: e.type, tri: [a[e.face], b[e.face], c[e.face]].flatMap(v => [x[v], y[v], z[v]]) }));
+    return lit;
   }
 
   private emitLoc(m: LocMesh, px: number, py: number, pz: number, contour: boolean, hp: number, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void) {
