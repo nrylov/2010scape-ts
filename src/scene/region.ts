@@ -11,7 +11,7 @@ import { nameHash } from '../cache/reference.ts';
 import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHsl, packHsl, rgbToHsl } from './color.ts';
 import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, generatedHeight, tileIndex, DEFAULT_ENV,
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
-import { decodeModel, type DecodedModel } from './model.ts';
+import { decodeModel, texMapIndex, type DecodedModel } from './model.ts';
 import { SceneReader } from './binary.ts';
 import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type ContourHeights, type ContourSpec } from './contour.ts';
 import { time } from './prof.ts';
@@ -777,7 +777,7 @@ export class SceneData {
     let nv = 0, nf = 0; for (const m of parts) { nv += m.x.length; nf += m.a.length; }
     const x = new Int32Array(nv), y = new Int32Array(nv), z = new Int32Array(nv);
     const a = new Int32Array(nf), b = new Int32Array(nf), c = new Int32Array(nf);
-    const colors = new Uint16Array(nf), alphas = new Uint8Array(nf).fill(0), tex = new Int16Array(nf).fill(-1), texCoord = new Int8Array(nf).fill(-1), render = new Int8Array(nf), faceUv = new Float32Array(nf * 6).fill(NaN);
+    const colors = new Uint16Array(nf), alphas = new Uint8Array(nf).fill(0), tex = new Int16Array(nf).fill(-1), texCoord = new Int16Array(nf).fill(-1), render = new Int8Array(nf), faceUv = new Float32Array(nf * 6).fill(NaN);
     // texture triangles merged with vertex offset
     const texP: number[] = [], texM: number[] = [], texN: number[] = [];
     let vo = 0, fo = 0;
@@ -792,7 +792,7 @@ export class SceneData {
         colors[fo + i] = m.colors[i];
         if (m.alphas) alphas[fo + i] = m.alphas[i] & 255;
         if (m.textures) tex[fo + i] = m.textures[i];
-        if (m.texCoords && m.texCoords[i] >= 0) texCoord[fo + i] = to + m.texCoords[i];
+        if (m.texCoords && m.texCoords[i] !== -1) texCoord[fo + i] = to + texMapIndex(m.texCoords[i]); // merged index (can exceed a byte)
         if (m.renderTypes) render[fo + i] = m.renderTypes[i];
         if (m.faceUv) { // exact projected-mapping coordinates (corner k = vertex a/b/c); mirroring swaps corners a and c
           const o = (fo + i) * 6, s = i * 6;
@@ -857,6 +857,10 @@ export class SceneData {
 /**
  * ji.S + ji.a(tm, boolean) + tm.a: a model's shadow sprite is the binary coverage of its faces with transparency <= 128 that face
  * the projection, every vertex projected along the sun onto the ground plane (x - y * fh >> 8, z - y * Zg >> 8, model-local y) and
+        if (mirrored && tex[fo + i] !== -1 && texCoord[fo + i] === -1 && Number.isNaN(faceUv[(fo + i) * 6])) {
+          // ji.FA mirrors after the uvs exist (swaps corners a and c): the fixed no-mapping corners a (0,1), b (1,1), c (0,0) swap too
+          faceUv.set([0, 0, 1, 1, 0, 1], (fo + i) * 6);
+        }
  * quantised to 32 client units (8 scene units); cu/he.a add the sprites into the ground's shadow map. `ox`/`oz` = loc origin in
  * shadow-map space (scene units).
  */
@@ -883,7 +887,7 @@ export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: num
 
 export interface LitInput {
   x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike<number>; a: Int32Array; b: Int32Array; c: Int32Array;
-  colors: Uint16Array; alphas: Uint8Array; tex: Int16Array; texCoord: Int8Array; render: Int8Array; texP: ArrayLike<number>; texM: ArrayLike<number>; texN: ArrayLike<number>;
+  colors: Uint16Array; alphas: Uint8Array; tex: Int16Array; /** mapping index per face (-1 none; other negatives are signed bytes) */ texCoord: Int8Array | Int16Array; render: Int8Array; texP: ArrayLike<number>; texM: ArrayLike<number>; texN: ArrayLike<number>;
   /** exact per-face texture coordinates (u0,v0,u1,v1,u2,v2); NaN entries fall back to the triangle mapping */
   faceUv?: Float32Array;
 }
@@ -941,8 +945,12 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
         light = ambient + (L[1] * ny + L[2] * nz + L[0] * nx) / (lightIntensity * cnv);
       }
       light = Math.trunc(light);
-      const len = Math.hypot(nx, ny, nz) || 1;
-      mesh.nx[w] = nx / len; mesh.ny[w] = ny / len; mesh.nz[w] = nz / len;
+      // ji.a(.., bl5): the GL normal is NOT unit length (kga never enables GL_NORMALIZE): smooth vertices send the summed 256-length
+      // face normals x 3 / (contrast * count), flat faces their normal x 3 / (1.5 * contrast). The 768 / contrast part is the vertex
+      // lightScale; what is left is the length of the averaged normal (< 1 where the faces around a vertex diverge, which softens the
+      // directional light there) and 2/3 for flat faces.
+      const ns = flat ? 1 / (256 * 1.5) : 1 / (256 * (cnt[v] || 1));
+      mesh.nx[w] = nx * ns; mesh.ny[w] = ny * ns; mesh.nz[w] = nz * ns;
       const hsl = colors[fi];
       const lit = ((hsl & 127) * light) >> 7, lc = lit < 2 ? 2 : lit > 126 ? 126 : lit;
       mesh.baked[w] = pal[((hsl & 0xff80) + lc) & 0xffff];
@@ -952,9 +960,15 @@ export function litMesh(m: LitInput, ambient: number, contrast: number, L: numbe
     if (mat >= 0 && m.faceUv && !Number.isNaN(m.faceUv[fi * 6])) {
       for (let k = 0; k < 3; k++) { mesh.u[o * 3 + k] = m.faceUv[fi * 6 + k * 2]; mesh.v[o * 3 + k] = m.faceUv[fi * 6 + k * 2 + 1]; }
     } else if (mat >= 0) {
-      const tc = texCoord[fi];
-      let P: number, M: number, N: number;
-      if (tc >= 0) { P = texP[tc]; M = texM[tc]; N = texN[tc]; } else { P = a[fi]; M = b[fi]; N = c[fi]; }
+      const raw = texCoord[fi], tc = raw < -1 ? raw & 255 : raw; // signed-byte mapping index (kk.K & 0xFF)
+      if (tc < 0 || tc >= texP.length) {
+        // ji.<init>: a textured face without a mapping gets the fixed corners a (0,1), b (1,1), c (0,0) (u = ub/f5, v = hb/f6). This is
+        // NOT the triangle mapping of its own vertices (that gives (0,0), (1,0), (0,1)): those faces were v-flipped, putting the leaf
+        // textures' ragged alpha edge at the top of each canopy tier instead of hanging over the tier below.
+        mesh.u[o * 3] = 0; mesh.v[o * 3] = 1; mesh.u[o * 3 + 1] = 1; mesh.v[o * 3 + 1] = 1; mesh.u[o * 3 + 2] = 0; mesh.v[o * 3 + 2] = 0;
+        return;
+      }
+      const P = texP[tc], M = texM[tc], N = texN[tc];
       const ex = x[M] - x[P], ey = y[M] - y[P], ez = z[M] - z[P], fx = x[N] - x[P], fy = y[N] - y[P], fz = z[N] - z[P];
       const gx = ey * fz - ez * fy, gy = ez * fx - ex * fz, gz = ex * fy - ey * fx;
       const gg = gx * gx + gy * gy + gz * gz || 1;

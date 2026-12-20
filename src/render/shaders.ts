@@ -14,7 +14,10 @@ uniform vec3 u_wrap;  // render space + u_wrap = absolute position modulo 8192 (
 uniform float u_yaw;
 uniform float u_decal; // 1: perspective world view (floor-decoration depth bias on), 0: off (ortho top-down)
 uniform vec3 u_forward;
+uniform vec3 u_sunDir, u_sunColor;
+uniform float u_ambient, u_sun, u_back;
 out vec3 v_normal;
+out vec3 v_lit; // high preset: the kga fixed-function vertex colour (per-vertex lighting, clamped, Gouraud-interpolated)
 out float v_lightScale;
 out float v_depth;
 out vec2 v_local;
@@ -40,6 +43,11 @@ void main() {
   v_depth = dot(world - u_eye, u_forward); // GL fog uses the eye-space depth
   v_local = vec2(rp.x, -rp.z);
   v_lightScale = a_normal.w;
+  // kga fixed-function lighting is evaluated per VERTEX (GL_LIGHTING, no GL_NORMALIZE: the normal's length, < 1 at vertices whose faces
+  // diverge and 2/3 on flat faces, scales the directional terms, see litMesh) and the clamped colour is interpolated: ambient = sun
+  // colour * ambient, light 0 = sun colour * sun along L, light 1 = sun colour * -back along -L, GL_COLOR_MATERIAL = vertex colour
+  float nl = dot(v_normal, u_sunDir);
+  v_lit = clamp(a_unlit.rgb * u_sunColor * (u_ambient + a_normal.w * (u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0))), 0.0, 1.0);
   vec3 pos = world;
   // floor decorations (flag bit 15): pulled towards the eye along the view ray (same pixel, slightly nearer depth) so they always win over
   // the coplanar ground under them; 1 unit + 0.1 % of the distance stays far above the depth resolution and below any real gap
@@ -59,6 +67,7 @@ in float v_flags;
 in float v_dist;
 in vec3 v_world;
 in float v_lightScale;
+in vec3 v_lit;
 in float v_depth;
 in vec2 v_local;
 uniform int u_mode;          // 0 safe: baked vertex light; 1 high: environment light per pixel
@@ -83,12 +92,27 @@ uniform samplerCube u_sky;    // sky cube of the region (six sky materials), ref
 uniform sampler2D u_shadow;   // scenery-shadow alpha of the batch's map square (R8, 1-texel border)
 uniform float u_shadowSize;   // texels per side, 0 = no shadows
 out vec4 o_color;
+vec2 g_dx, g_dy; // screen derivatives of v_uv, taken in uniform control flow at the start of main
+// id.a / saa / jf: a material texture is 128 or (ah.o small) 64 texels, REPEAT or CLAMP_TO_EDGE per axis, mipmapped (trilinear) or
+// LINEAR only. Sampling flags are atlas params row 1 z (textures.ts materialSampling); a 64 texture sits in mip level 1 of its layer.
+vec4 sampleMat(vec2 uv, int layer) {
+  int f = int(texelFetch(u_params, ivec2(layer, 1), 0).z + 0.5);
+  float size = (f & 4) != 0 ? 64.0 : 128.0, lo = 0.5 / size;
+  if ((f & 1) != 0) uv.x = clamp(uv.x, lo, 1.0 - lo);
+  if ((f & 2) != 0) uv.y = clamp(uv.y, lo, 1.0 - lo);
+  vec3 p = vec3(uv, float(layer));
+  if ((f & 12) == 0) return textureGrad(u_tex, p, g_dx, g_dy);
+  float lod = 0.0;
+  if ((f & 8) == 0) { vec2 a = g_dx * size, b = g_dy * size; lod = max(0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12)), 0.0); }
+  return textureLod(u_tex, p, ((f & 4) != 0 ? 1.0 : 0.0) + lod);
+}
 int matLayer(float m) {
   int id = int(m + 0.5) - 1;
   if (id < 0) return -1;
   return int(texelFetch(u_layerMap, ivec2(id, 0), 0).r + 0.5) - 1;
 }
 void main() {
+  g_dx = dFdx(v_uv); g_dy = dFdy(v_uv);
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
   vec3 rgb = base.rgb;
   float alpha = v_unlit.a;
@@ -103,7 +127,7 @@ void main() {
   if (u_texEnabled == 1) {
     int layer = matLayer(v_mat);
     if (layer >= 0) {
-      vec4 t = texture(u_tex, vec3(v_uv, float(layer)));
+      vec4 t = sampleMat(v_uv, layer);
       // kga draws every material with GL_ALPHA_TEST GREATER 0 and SRC_ALPHA blending: soft texture alpha, only alpha 0 is cut away. A hard
       // 0.5 cut made leaves, grass and other alpha-textured faces sparkle/flicker under motion as mip filtering moved texels across it.
       if (t.a < (u_alphaCoverage == 1 ? 0.004 : 0.5)) discard;
@@ -115,7 +139,7 @@ void main() {
     int blend = (flags >> 3) & 1023; // ground blend material (layer + 1), per-vertex weight in v_baked.a (ks/sm/ut multi-material triangles)
     int blayer = blend > 0 ? matLayer(float(blend)) : -1;
     if (blayer >= 0 && v_baked.a > 0.002) {
-      vec4 t2 = texture(u_tex, vec3(v_uv, float(blayer)));
+      vec4 t2 = sampleMat(v_uv, blayer);
       vec3 c2 = t2.rgb;
       if (u_mode == 0) c2 = clamp(c2 / texelFetch(u_params, ivec2(blayer, 0), 0).rgb, 0.0, 2.0);
       tc = mix(tc, c2, v_baked.a * t2.a);
@@ -125,9 +149,7 @@ void main() {
   if (u_mode == 1) {
     // kga fixed-function light: ambient = sun colour * ambient (light model), light 0 = sun colour * sun along L, light 1 = sun colour
     // * -back along -L (kga.k/kga.n/kga.VA); GL_COLOR_MATERIAL ambient+diffuse = vertex colour, clamped, then GL_MODULATE texture
-    float nl = dot(n, u_sunDir);
-    float light = u_ambient + v_lightScale * (u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0));
-    rgb = clamp(rgb * u_sunColor * light * occ, 0.0, 1.0) * tc;
+    rgb = v_lit * occ * tc; // lit per vertex in WORLD_VERT
     if ((flags & 4) != 0 && u_shadowSize > 0.0) {
       // sm.a/cu.a: shadow pass = black with the shadow texture's alpha, blended over the ground
       float a = texture(u_shadow, (v_local / 8.0 + 1.0) / u_shadowSize).r;
