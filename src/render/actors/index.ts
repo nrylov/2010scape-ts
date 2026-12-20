@@ -65,6 +65,7 @@ interface Entry {
   /** resolved NPC definition id (after transforms), whether it came from a transform chain, last re-check time */
   rid?: number; multi?: boolean; checked?: number; checking?: boolean;
   seqKey: string; soundKey?: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
+  headIcon?: number;
   topY?: number; pickKey?: number; pickBounds?: ReturnType<typeof bodyFromVertices>;
 }
 
@@ -149,7 +150,7 @@ export class ActorSystem {
         e.rid = res.id; e.multi = res.multi; e.checked = performance.now();
         if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; return; } // invisible form
         const n = await this.models.npc(res.id);
-        mesh = n.mesh; size = n.size; turn = n.turnSpeed; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL }; ({ idle, walk, run } = await this.npcSeqs(n));
+        mesh = n.mesh; size = n.size; turn = n.turnSpeed; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL }; ({ idle, walk, run } = await this.npcSeqs(n));
       }
       await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
       if (!this.alive(e, gen)) return;
@@ -365,6 +366,8 @@ export class ActorSystem {
 
   /** Tile position currently rendered for an actor (interpolated), for overlays such as hit splats and names. */
   positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
+  /** NPC head icon index (definition opcode 102, after transforms), or undefined. */
+  headIconOf(id: string | number): number | undefined { return this.entries.get(id)?.headIcon; }
   /** Head anchor for overlays: centred tile position (interpolated) and model top above the ground in scene units (the original's `Jb`; 200 until the model has loaded). Fills `out`; false if the actor is unknown. */
   headOf(id: string | number, out: { x: number; y: number; top: number }): boolean {
     const e = this.entries.get(id); if (!e) return false;

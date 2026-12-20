@@ -24,6 +24,7 @@ import { PluginHost } from './plugins/host.ts';
 import type { KeyInfo } from './plugins/api.ts';
 import { OverheadText } from './overlays/overhead-text.ts';
 import { HitSplats } from './overlays/hitsplats.ts';
+import { HeadIcons } from './overlays/headicons.ts';
 import { ClickCross } from './overlays/clickcross.ts';
 import { GameCamera } from './camera/gameCamera.ts';
 import { applyCameraPacket } from './camera/packets.ts';
@@ -78,6 +79,7 @@ export class GameView {
   private pluginHost!: PluginHost;
   private readonly overhead: OverheadText;
   private readonly hitsplats: HitSplats;
+  private readonly headIcons: HeadIcons;
   private readonly cross: ClickCross;
   /** Minimap destination flag (world tile), cleared on arrival (client ch.java). */
   private flag?: { x: number; y: number; plane: number; /** Walk-then-act flag (the server stops next to the target, so it is cleared when the walk ends). */ soft?: { at: number; moved: boolean; last: string; still: number } };
@@ -140,6 +142,7 @@ export class GameView {
     Object.assign(this.sceneCanvas.style, { position: 'absolute', display: 'none', zIndex: '1' });
     stage.appendChild(this.sceneCanvas);
     this.hitsplats = new HitSplats(stage, this.ui.runtime.assets, () => this.scene, async name => (await this.cache.table(8)).names.get(nameHash(name)));
+    this.headIcons = new HeadIcons(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     session.world.onHit = (npc, index, hit) => { const key = npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`; this.hitAt.set(key, performance.now()); this.hitsplats.add(key, npc, hit); };
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
@@ -393,6 +396,7 @@ export class GameView {
     this.frameDt = dt;
     this.gateSync();
     this.hitsplats.frame(performance.now());
+    this.headIcons.frame();
     this.overhead.frame(performance.now());
     this.cross.frame(performance.now());
     this.hints.frame(performance.now());
@@ -486,6 +490,7 @@ export class GameView {
       this.placeLoading();
       this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
+      this.headIcons.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.cross.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.hints.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
@@ -501,5 +506,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }
