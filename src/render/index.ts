@@ -67,6 +67,8 @@ export class SceneRenderer {
   private follow?: () => { x: number; y: number } | undefined;
   private env: RegionEnvironment = DEFAULT_ENV;
   private msaaFbo?: WebGLFramebuffer; private msaaColor?: WebGLRenderbuffer; private msaaDepth?: WebGLRenderbuffer;
+  /** Brightness setting 1..4 (ig.c.W): fga.b / tl.a scale the GL light-model ambient by 0.7 + 0.1 * W. The reference client after Auto Setup measures W = 4 (ambient x1.1 matches its untextured ground pixels). */
+  brightness = 4;
   private fboSize = [0, 0]; private fboSamples = 0;
   private raf = 0; private lastFrame = 0;
   private viewProj = new Float32Array(16); private view = new Float32Array(16); private proj = new Float32Array(16);
@@ -446,7 +448,7 @@ export class SceneRenderer {
     const d = env.direction, dl = Math.hypot(d[0], d[1], d[2]) || 1;
     gl.uniform3f(u.u_sunDir, d[0] / dl, -d[1] / dl, -d[2] / dl); // RS (x east, y down, z north) -> GL
     gl.uniform3f(u.u_sunColor, ((env.sunColor >> 16) & 255) / 255, ((env.sunColor >> 8) & 255) / 255, (env.sunColor & 255) / 255);
-    gl.uniform1f(u.u_ambient, env.ambient); gl.uniform1f(u.u_sun, env.sun); gl.uniform1f(u.u_back, env.back);
+    gl.uniform1f(u.u_ambient, env.ambient * (0.7 + 0.1 * this.brightness)); gl.uniform1f(u.u_sun, env.sun); gl.uniform1f(u.u_back, env.back);
     gl.uniform3f(u.u_fogColor, clear[0], clear[1], clear[2]);
     const fogBand = 256 + env.fogDensity; // ((256 + density) << 2) client units
     gl.uniform1f(u.u_fogNear, q.fog ? Math.max(50, far - fogBand) : 1e9); gl.uniform1f(u.u_fogFar, q.fog ? far : 1e9 + 1);
