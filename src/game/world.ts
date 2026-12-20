@@ -111,6 +111,8 @@ export class ClientWorld {
   private readonly localList = new Set<number>();
   private readonly regionHashes = new Int32Array(2048);
   private zoneX = 0; private zoneY = 0; private zonePlane = 0;
+  /** Timer bar update mask (player 0x200 / NPC 0x100, client jc.a / ks.b: Cc = Ub + X + cycle): `alt` = bit 15 of the first word (selects the second sprite pair), `total` = X, `delay` = Ub, `step` = Gc. */
+  onTimerBar?: (npc: boolean, index: number, bar: { total: number; alt: boolean; delay: number; step: number }) => void;
 
   /** Local player's appearance-priority flag (mask 0x8000). */
   priority = false;
@@ -496,7 +498,7 @@ export class ClientWorld {
     }
     if (mask & 0x8000) { const yc = r.sub8() === 1; if (i === this.index) this.priority = yc; else { const p = this.players.get(i); if (p) p.priority = yc; } }
     if (mask & 0x100) { const n = r.u8(); r.take(n * 5); }
-    if (mask & 0x200) { r.addLe16(); r.u8(); r.neg8(); }
+    if (mask & 0x200) { const n = r.addLe16(), delay = r.u8(), step = r.neg8(); this.onTimerBar?.(false, i, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
     if (mask & 0x800) this.onForceChat?.(false, i, r.text());
     if (mask & 0x2) { const h = readPlayerHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
     if (mask & 0x1000) { const id = r.addLe16(), v = r.i32(), rot = r.add8(); this.onGraphic?.(false, i, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
@@ -585,6 +587,7 @@ export class ClientWorld {
       if (mask & 0x10) { const h = readNpcHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }
       if (mask & 0x80) {
         const target = r.add16(), faceEntity = target === 0xffff ? null : target;
+      if (mask & 0x100) { const n = r.addLe16(), delay = r.sub8(), step = r.neg8(); this.onTimerBar?.(true, index, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
         const npc = this.npcs.get(index); if (npc) npc.faceEntity = faceEntity;
       }
       if (mask & 0x400) { const h = readSecondHit(r, this.hitScratch); this.recordHit(true, index, h.damage, h.type); this.onHit?.(true, index, h); }

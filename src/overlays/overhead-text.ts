@@ -14,10 +14,9 @@
 import type { InterfaceAssets, NativeFont } from '../ui/assets';
 import { fontTokens, measureText } from '../ui/font';
 import type { SceneRenderer } from '../render/index.ts';
+import { CHAT_CYCLES, CYCLE_MS, NPC_CHAT_CYCLES, chatColour, chatLineHeight } from './rules.ts';
 
 const FONT = 496;            // b12_full
-const CYCLE_MS = 20;         // original client cycle
-const COLOURS = [0xFFFF00, 0xFF0000, 0x00FF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF];
 const MAX = 96;
 
 interface Msg { key: string; npc: boolean; text: string; colour: number; effect: number; start: number; life: number }
@@ -30,6 +29,10 @@ export class OverheadText {
   private scale = 1;
   private readonly glyphs = new Map<number, HTMLCanvasElement>();
   private readonly head = { x: 0, y: 0, top: 0 };
+  /** rg.a gates: other players' text needs the public chat filter on / friends (dt.h); false hides it. NPCs always pass. Wired by the game view. */
+  show: (key: string, npc: boolean) => boolean = () => true;
+  /** aw.d: varp 171 (the cache's chat-effects varp, config type 6) != 0 draws plain yellow text with no effect. */
+  effectsOff: () => boolean = () => false;
   // stacking scratch (no per-frame allocation)
   private readonly qx = new Int32Array(MAX); private readonly qy = new Int32Array(MAX); private readonly qh = new Int32Array(MAX);
   private readonly qm: (Msg | null)[] = new Array(MAX).fill(null);
@@ -52,7 +55,7 @@ export class OverheadText {
   }
 
   /** actor key: 'self', `p${index}` or `n${index}`. `effects` is the PublicChat u16 (colour << 8 | effect, bit 15 = auto chat). */
-  say(key: string, text: string, effects = 0, lifeCycles = 150) {
+  say(key: string, text: string, effects = 0, lifeCycles = CHAT_CYCLES) {
     text = text.trim();
     if (!text) return;
     this.msgs.set(key, { key, npc: key.charCodeAt(0) === 110, text, colour: (effects & 0x7fff) >> 8, effect: effects & 255, start: performance.now(), life: lifeCycles });
@@ -60,7 +63,7 @@ export class OverheadText {
   /** Force chat (update mask): colour/effect 0; a leading '~' is stripped (jc.a). */
   force(key: string, text: string, npc: boolean) {
     if (text.charCodeAt(0) === 126) text = text.substring(1);
-    this.say(key, text, 0, npc ? 100 : 150);
+    this.say(key, text, 0, npc ? NPC_CHAT_CYCLES : CHAT_CYCLES);
   }
   clear() { this.msgs.clear(); }
 
@@ -100,26 +103,13 @@ export class OverheadText {
     }
   }
 
-  private colourOf(c: number, g: number, F: number): number {
-    const t = 150 - g;
-    let v = 0xFFFF00;
-    if (c < 6) v = COLOURS[c];
-    if (c === 6) v = F % 20 < 10 ? 0xFF0000 : 0xFFFF00;
-    else if (c === 7) v = F % 20 < 10 ? 255 : 65535;
-    else if (c === 8) v = F % 20 < 10 ? 0x80FF80 : 45056;
-    else if (c === 9) { if (t < 50) v = 1280 * t + 0xFF0000; else if (t < 100) v = 33160960 - t * 327680; else if (t < 150) v = 5 * (t - 100) + 65280; }
-    else if (c === 10) { if (t < 50) v = 5 * t + 0xFF0000; else if (t < 100) v = 0xFF00FF - 327680 * (t - 50); else if (t < 150) v = -(t * 5) + 500 + (255 + 327680 * t) - 32768000; }
-    else if (c === 11) { if (t < 50) v = 0xFFFFFF - 327685 * t; else if (t < 100) v = 327685 * (t - 50) + 65280; else if (t < 150) v = 0xFFFFFF - (t - 100) * 327680; }
-    return v & 0xFFFFFF;
-  }
-
   /** Call once per frame (after the scene frame setup). Projects the heads, stacks, and draws. */
   frame(now: number) {
     const scene = this.scene(), font = this.font;
     const ctx = this.ctx, cw = this.canvas.width, ch = this.canvas.height;
     ctx.clearRect(0, 0, cw, ch);
     if (!scene || !font || !this.msgs.size) return;
-    const F = Math.floor(now / CYCLE_MS), m = font.metrics, lineH = m.ascent + m.descent + 2;
+    const F = Math.floor(now / CYCLE_MS), m = font.metrics, lineH = chatLineHeight(m.ascent, m.descent), plain = this.effectsOff();
     ctx.imageSmoothingEnabled = false;
     const cssW = this.canvas.clientWidth || cw, s = cssW / cw || 1;
     let count = 0;
@@ -129,7 +119,7 @@ export class OverheadText {
       if (rank !== pass) continue;
       const g = msg.life - Math.floor((now - msg.start) / CYCLE_MS);
       if (g <= 0) { this.msgs.delete(msg.key); continue; }
-      if (count >= MAX || !scene.actors.headOf(msg.key, this.head)) continue;
+      if (count >= MAX || !this.show(msg.key, msg.npc) || !scene.actors.headOf(msg.key, this.head)) continue;
       const p = scene.tileToScreen(this.head.x, this.head.y, this.head.top);
       if (!p) continue;
       const x = Math.round(p.x / s), y = Math.round(p.y / s);
@@ -148,10 +138,10 @@ export class OverheadText {
         }
       }
       this.qy[i] = y;
-      const colour = this.colourOf(msg.colour, g, F), elapsed = 150 - g, len = text.length;
+      const colour = plain ? 0xFFFF00 : chatColour(msg.colour, g, F), elapsed = 150 - g, len = text.length;
       if (this.xo.length < len) { this.xo = new Int32Array(len + 32); this.yo = new Int32Array(len + 32); }
       const xo = this.xo, yo = this.yo;
-      switch (msg.effect) {
+      switch (plain ? 0 : msg.effect) {
         case 0: this.draw(text, x - half, y, colour, null, null); break;
         case 1: for (let k = 0; k < len; k++) yo[k] = Math.trunc(5 * Math.sin(F / 5 + k / 2)); this.draw(text, x - half, y, colour, null, yo); break;
         case 2: for (let k = 0; k < len; k++) { xo[k] = Math.trunc(5 * Math.sin(k / 5 + F / 5)); yo[k] = Math.trunc(5 * Math.sin(k / 3 + F / 5)); } this.draw(text, x - half, y, colour, xo, yo); break;

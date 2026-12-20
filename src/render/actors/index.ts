@@ -66,6 +66,8 @@ interface Entry {
   rid?: number; multi?: boolean; checked?: number; checking?: boolean;
   seqKey: string; soundKey?: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
   headIcon?: number;
+  /** overlay data of the actor's definition / render animation (client rb.o / rb.c, tl.r / tl.j / tl.G); -1 = none */
+  bars?: { hp: number; timer: number; height: number };
   topY?: number; pickKey?: number; pickBounds?: ReturnType<typeof bodyFromVertices>;
 }
 
@@ -142,8 +144,8 @@ export class ActorSystem {
       if (a.kind === 'player') {
         const p = await this.models.player(a.appearance!);
         mesh = p.mesh;
-        if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; ({ idle, walk, run } = await this.npcSeqs(n, p.renderAnim)); }
-        else { const bas = await this.anims.basFor(p.renderAnim); idle = bas?.idle ?? 808; walk = bas?.walk ?? 819; run = bas?.run ?? 824; }
+        if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; ({ idle, walk, run } = await this.npcSeqs(n, p.renderAnim)); const ba = await this.anims.basFor(n.renderAnim >= 0 ? n.renderAnim : p.renderAnim); e.bars = { hp: ba?.hpBar ?? -1, timer: ba?.timerBar ?? -1, height: ba?.height ?? -1 }; }
+        else { const bas = await this.anims.basFor(p.renderAnim); e.bars = { hp: bas?.hpBar ?? -1, timer: bas?.timerBar ?? -1, height: bas?.height ?? -1 }; idle = bas?.idle ?? 808; walk = bas?.walk ?? 819; run = bas?.run ?? 824; }
       } else {
         const res = await this.models.resolveNpcId(a.npcId!, this.vars);
         if (!this.alive(e, gen)) return;
@@ -151,6 +153,8 @@ export class ActorSystem {
         if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; return; } // invisible form
         const n = await this.models.npc(res.id);
         mesh = n.mesh; size = n.size; turn = n.turnSpeed; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL }; ({ idle, walk, run } = await this.npcSeqs(n));
+        const ba = await this.anims.basFor(n.renderAnim);
+        e.bars = { hp: n.hpBarSprite !== undefined && n.hpBarSprite !== -1 ? n.hpBarSprite : (ba?.hpBar ?? -1), timer: n.timerBarSprite !== undefined && n.timerBarSprite !== -1 ? n.timerBarSprite : (ba?.timerBar ?? -1), height: ba?.height ?? -1 };
       }
       await Promise.all([idle, walk, run].map(s => this.anims.ensure(s)));
       if (!this.alive(e, gen)) return;
@@ -368,6 +372,8 @@ export class ActorSystem {
   positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
   /** NPC head icon index (definition opcode 102, after transforms), or undefined. */
   headIconOf(id: string | number): number | undefined { return this.entries.get(id)?.headIcon; }
+  /** Custom health-bar / timer-bar sprite groups (-1 = default) and the NPC/render-animation overrides for an actor. */
+  barsOf(id: string | number): { hp: number; timer: number } | undefined { const b = this.entries.get(id)?.bars; return b && { hp: b.hp, timer: b.timer }; }
   /** Head anchor for overlays: centred tile position (interpolated) and model top above the ground in scene units (the original's `Jb`; 200 until the model has loaded). Fills `out`; false if the actor is unknown. */
   headOf(id: string | number, out: { x: number; y: number; top: number }): boolean {
     const e = this.entries.get(id); if (!e) return false;
@@ -375,7 +381,7 @@ export class ActorSystem {
     let t = e.topY;
     if (t === undefined && m) { let min = 0; for (let i = 0; i < m.y.length; i++) if (m.y[i] < min) min = m.y[i]; t = e.topY = -min; }
     const size = e.models?.size ?? 1;
-    out.x = e.x + size / 2; out.y = e.y + size / 2; out.top = t ?? 200;
+    out.x = e.x + size / 2; out.y = e.y + size / 2; out.top = e.bars && e.bars.height !== -1 ? e.bars.height : (t ?? 200);   // ec.g: render animation height override (tl.G) wins
     return true;
   }
   /** Where `draw` places an actor: world-unit centre (x east, z north; GL z = -z), GL ground height and yaw (effects attach spot animations to it). */

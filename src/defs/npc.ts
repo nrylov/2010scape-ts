@@ -46,6 +46,8 @@ export interface NpcType {
   modelOffsets: Map<number, [number, number, number]> | null;
   /** Opcode 127 (V): BAS (cache 2/32) render-animation id, -1 = none. */
   renderAnim: number;
+  /** Opcodes 122 (o) / 139 (c): sprite group id of this NPC's own health bar / timer bar (-1 = use the render animation's, else the default). */
+  hpBarSprite: number; timerBarSprite: number;
   /** Opcode 134: four sound ids (R, yb, gb, ib; -1 = none) and a byte (b). */
   sounds: [number, number, number, number]; soundRange: number;
   /** Opcodes 135 / 136 (fb,pb / q,r): per-option cursor override; opcode 137 (N): attack cursor; -1 = default. */
@@ -86,7 +88,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     id, name: 'null', models: [], headModels: [], size: 1, options: [null, null, null, null, null], recolors: [], retextures: [], recolorPalette: null,
     minimapVisible: true, level: 0, resizeX: 128, resizeY: 128, priorityRender: false, ambient: 0, contrast: 0, headIcon: -1, rotationSpeed: 32, walkMask: 0,
     clickable: true, rotates: true, shadow: true, flag141: false, flag143: false, flag162: false, pair113: null, pair114: null, modelOffsets: null,
-    renderAnim: -1, sounds: [-1, -1, -1, -1], soundRange: 0, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, tint: null, priority: -1, list160: null,
+    renderAnim: -1, hpBarSprite: -1, timerBarSprite: -1, sounds: [-1, -1, -1, -1], soundRange: 0, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, tint: null, priority: -1, list160: null,
     byte128: 0, byte140: 0, byte163: 0, pair164: null, varbit: -1, varp: -1, transforms: null, params: null,
   };
   for (;;) {
@@ -127,7 +129,9 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
       d.modelOffsets = new Map();
       for (let n = r.u8(); n > 0; n--) { const idx = r.u8(); d.modelOffsets.set(idx, [r.u8(), r.u8(), r.u8()]); }
     }
-    else if (op === 122 || op === 123 || op === 138 || op === 139 || op === 142) r.u16();
+    else if (op === 122) d.hpBarSprite = r.u16();
+    else if (op === 139) d.timerBarSprite = r.u16();
+    else if (op === 123 || op === 138 || op === 142) r.u16();
     else if (op === 125) r.u8();
     else if (op === 127) d.renderAnim = n16(r.u16());
     else if (op === 128) d.byte128 = r.u8();

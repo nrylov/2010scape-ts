@@ -3,7 +3,9 @@
  * field `l` = index) draw frame `sprite` of the sprite group "hint_headicons" at the actor's head (rg.java: players always, NPCs blink),
  * tile hints (types 2-6, aj.java) project the tile point (centre, or the west / east / south / north edge for 3 / 4 / 5 / 6) at the sent
  * height and draw the frame 28 px above it, blinking (cycle % 20 < 10). Native viewport pixels on an overlay canvas, like the other 2D overlays.
- * Not reproduced: the position in the overhead stack above prayer / skull icons and name text, and the optional hint model of the packet.
+ * Entity hints stack above the health / timer bar slot and the prayer / skull icons (HeadIcons.stackTop, rg.a): left edge at head x - 12,
+ * bottom at the stack top; players always show, NPCs blink (cycle % 20 < 10).
+ * Not reproduced: the optional hint model of the packet.
  */
 import type { InterfaceAssets } from '../ui/assets';
 import type { SpriteSheet } from '../ui/sprite';
@@ -21,6 +23,8 @@ export class HintArrows {
   private readonly frames: (HTMLCanvasElement | undefined)[] = [];
   private scale = 1;
   private readonly head = { x: 0, y: 0, top: 0 };
+  /** Top of the overhead stack of an actor key (HeadIcons.stackTop); wired by the game view. Falls back to the bare head. */
+  stackTop?: (key: string) => { x: number; y: number } | undefined;
 
   constructor(stage: HTMLElement, assets: InterfaceAssets, private readonly scene: () => SceneRenderer | undefined, private readonly world: ClientWorld, groupByName: (name: string) => Promise<number | undefined>) {
     Object.assign(this.canvas.style, { position: 'absolute', display: 'none', zIndex: '1', pointerEvents: 'none', imageRendering: 'pixelated' });
@@ -64,8 +68,9 @@ export class HintArrows {
         const id = h.type === 1 ? `n${h.entity}` : h.entity === w.index ? 'self' : `p${h.entity}`;
         if (h.type === 1 && !blink) continue;
         if (!scene.actors.headOf(id, this.head)) continue;
-        const s = scene.tileToScreen(this.head.x, this.head.y, this.head.top); if (!s) continue;
-        sx = s.x / this.scale; sy = s.y / this.scale - 6 - f.height;   // sprite bottom just above the head
+        const top = this.stackTop?.(id);
+        if (top) { sx = top.x; sy = top.y - f.height; }
+        else { const s = scene.tileToScreen(this.head.x, this.head.y, this.head.top); if (!s) continue; sx = s.x / this.scale; sy = s.y / this.scale - 6 - f.height; }
       } else {
         if (!blink || h.plane !== w.plane || h.x === undefined || h.y === undefined) continue;
         const o = TILE_OFFSET[h.type] ?? TILE_OFFSET[2];

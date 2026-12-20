@@ -22,9 +22,9 @@ export function appearanceHeadIcons(data: Uint8Array | undefined): { skull: numb
 }
 
 export interface IconPlacement { sheet: 'pk' | 'prayer'; index: number; x: number; y: number }
-/** Stack rules: returns up to two placements for an actor whose head is at (hx, hy). `barSlot` = max(ascent, bar height). */
-export function stackIcons(npc: boolean, hx: number, hy: number, barSlot: number, skull: number, prayer: number, widthOf: (sheet: 'pk' | 'prayer', i: number) => number, out: IconPlacement[]): number {
-  let y = hy - barSlot - 2, n = 0;
+/** Stack rules: returns up to two placements for an actor whose head is at (hx, hy). `barSlot` = max(ascent, bar height); `timer` = timer bar height + 2 while one runs. */
+export function stackIcons(npc: boolean, hx: number, hy: number, barSlot: number, skull: number, prayer: number, widthOf: (sheet: 'pk' | 'prayer', i: number) => number, out: IconPlacement[], timer = 0): number {
+  let y = hy - barSlot - 2 - timer, n = 0;
   if (npc) {
     if (prayer >= 0) { const w = widthOf('prayer', prayer); if (w >= 0) { y -= 25; out[n++] = { sheet: 'prayer', index: prayer, x: hx - (w >> 1), y }; y -= 2; } }
     return n;
@@ -34,6 +34,11 @@ export function stackIcons(npc: boolean, hx: number, hy: number, barSlot: number
   return n;
 }
 
+/** Y of the top of the stack after the icons (the original's running `var12`): the last placed icon's top minus 2, else below the bar slot / timer bar. */
+export function stackTopY(hy: number, barSlot: number, timer: number, placed: readonly IconPlacement[], count: number): number {
+  return count > 0 ? placed[count - 1].y - 2 : hy - barSlot - 2 - timer;
+}
+
 export class HeadIcons {
   readonly canvas = document.createElement('canvas');
   private readonly ctx = this.canvas.getContext('2d')!;
@@ -41,6 +46,8 @@ export class HeadIcons {
   private readonly frames = new Map<SpriteSheet, (HTMLCanvasElement | undefined)[]>();
   private readonly head = { x: 0, y: 0, top: 0 };
   private readonly placed: IconPlacement[] = [];
+  /** Health / timer bar stack heights of an actor (HitSplats.barLayout); wired by the game view. */
+  barLayout: (key: string, npc: boolean) => { slot: number; timer: number } = () => ({ slot: Math.max(this.b12?.metrics.ascent ?? 0, this.bar?.frames[0]?.height ?? 0), timer: 0 });
 
   constructor(stage: HTMLElement, private readonly assets: InterfaceAssets, private readonly scene: () => SceneRenderer | undefined, private readonly world: ClientWorld, groupByName: (name: string) => Promise<number | undefined>) {
     Object.assign(this.canvas.style, { position: 'absolute', display: 'none', zIndex: '1', pointerEvents: 'none', imageRendering: 'pixelated' });
@@ -78,13 +85,28 @@ export class HeadIcons {
     const hp = scene.tileToScreen(this.head.x, this.head.y, this.head.top); if (!hp) return;
     const hx = Math.round(hp.x / s), hy = Math.round(hp.y / s);
     if (hx < -200 || hx > cw + 200 || hy < -100 || hy > ch + 200) return;
-    const slot = Math.max(this.b12!.metrics.ascent, this.bar!.frames[0]?.height ?? 0);
+    const lay = this.barLayout(key, npc);
     const sheetOf = (k: 'pk' | 'prayer') => k === 'pk' ? pk : pr;
-    const n = stackIcons(npc, hx, hy, slot, skull, prayer, (k, i) => sheetOf(k).frames[i] ? sheetOf(k).frames[i].width : -1, this.placed);
+    const n = stackIcons(npc, hx, hy, lay.slot, skull, prayer, (k, i) => sheetOf(k).frames[i] ? sheetOf(k).frames[i].width : -1, this.placed, lay.timer);
     for (let i = 0; i < n; i++) {
       const p = this.placed[i], sheet = sheetOf(p.sheet), c = this.sprite(sheet, p.index), f = sheet.frames[p.index];
       if (c) this.ctx.drawImage(c, p.x + f.offsetX, p.y + f.offsetY);
     }
+  }
+
+  /** Top of an actor's overhead stack (below the hint icon, native canvas pixels): `x` head centre, `y` the original's `var12` after bar, timer bar and icons. */
+  stackTop(key: string): { x: number; y: number } | undefined {
+    const scene = this.scene(), pk = this.pk, pr = this.prayer; if (!scene || !pk || !pr || !this.b12 || !this.bar) return undefined;
+    if (!scene.actors.headOf(key, this.head)) return undefined;
+    const hp = scene.tileToScreen(this.head.x, this.head.y, this.head.top); if (!hp) return undefined;
+    const s = (this.canvas.clientWidth || this.canvas.width) / this.canvas.width || 1, hx = Math.round(hp.x / s), hy = Math.round(hp.y / s);
+    const npc = key.charCodeAt(0) === 110, w = this.world;
+    let skull = -1, prayer = -1;
+    if (npc) { const icon = scene.actors.headIconOf(key); if (icon !== undefined && icon >= 0 && icon < pr.frames.length) prayer = icon; }
+    else { const h = appearanceHeadIcons(key === 'self' ? w.appearance : w.players.get(Number(key.slice(1)))?.appearance); skull = h.skull; prayer = h.prayer; }
+    const lay = this.barLayout(key, npc), sheetOf = (k: 'pk' | 'prayer') => k === 'pk' ? pk : pr;
+    const n = stackIcons(npc, hx, hy, lay.slot, skull, prayer, (k, i) => sheetOf(k).frames[i] ? sheetOf(k).frames[i].width : -1, this.placed, lay.timer);
+    return { x: hx, y: stackTopY(hy, lay.slot, lay.timer, this.placed, n) };
   }
 
   frame() {

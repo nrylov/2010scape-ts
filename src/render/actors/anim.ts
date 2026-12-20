@@ -17,7 +17,8 @@ export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; l
   /** op 19 (wt.F): per-frame volume (255 default) */ soundVolume?: number[]; /** op 20 (wt.B/wt.A): per-frame random playback-rate range (256 default) */ soundRateMin?: number[]; soundRateMax?: number[]; }
 export interface Base { count: number; types: number[]; labels: number[][]; }
 export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
-export interface Bas { idle: number; walk: number; run: number; }
+/** Render animation (client `tl`, cache 2/32). `hpBar` / `timerBar` = sprite group ids (opcodes 43 / 44, tl.r / tl.j), `height` = overhead height override (opcode 45, tl.G); -1 = none. */
+export interface Bas { idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number; }
 
 export function decodeSeq(id: number, data: Uint8Array): Seq {
   const r = new SceneReader(data);
@@ -140,13 +141,14 @@ export class Animations {
       p = (async () => {
         try {
           const d = (await this.cache.files(2, 32)).get(id); if (!d) return undefined;
-          const r = new SceneReader(d); const b: Bas = { idle: -1, walk: -1, run: -1 };
+          const r = new SceneReader(d); const b: Bas = { idle: -1, walk: -1, run: -1, hpBar: -1, timerBar: -1, height: -1 };
           const opt = (v: number) => (v === 0xffff ? -1 : v);
           for (;;) {
             const op = r.u8(); if (!op) break;
             if (op === 1) { b.idle = opt(r.u16()); b.walk = opt(r.u16()); }
             else if (op >= 2 && op <= 9) { const v = opt(r.u16()); if (op === 6) b.run = v; }
             else if (op === 26) r.take(2); else if (op === 27) r.take(13); else if (op === 29 || op === 31 || op === 34 || op === 37 || op === 53) { if (op !== 53) r.u8(); }
+            else if (op === 43) b.hpBar = r.u16(); else if (op === 44) b.timerBar = r.u16(); else if (op === 45) b.height = r.u16();
             else if (op === 30 || op === 32 || op === 33 || op === 35 || op === 36 || (op >= 38 && op <= 51)) r.u16();
             else if (op === 52) r.take(r.u8() * 3); else if (op === 54) r.take(2); else if (op === 55) r.take(3); else if (op === 56) r.take(7);
             else break; // unknown tail: the leading idle/walk/run fields are all that is used

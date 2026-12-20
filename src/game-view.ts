@@ -149,6 +149,12 @@ export class GameView {
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
     this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer });
+    // overhead stack wiring (rg.a): bar slot/timer heights feed the head-icon stack, whose top positions the hint icons; Yc picks the player bar frame
+    { const w = session.world, keyIndex = (key: string) => Number(key.slice(1)); this.headIcons.barLayout = (key, npc) => this.hitsplats.barLayout(key, npc); this.hints.stackTop = key => this.headIcons.stackTop(key);
+      this.hitsplats.altBar = key => key === 'self' ? !!w.priority : !!w.players.get(keyIndex(key))?.priority;
+      this.overhead.effectsOff = () => (w.varps.get(171) ?? 0) !== 0;
+      this.overhead.show = (key, npc) => { if (npc) return true; const mode = this.ui.commands.chatFilters.publicChat; return mode === 0 || mode === 3 || (mode === 1 && (key === 'self' || this.social.state.isFriend(w.players.get(keyIndex(key))?.name))); };
+      w.onTimerBar = (npc, index, bar) => this.hitsplats.addTimer(npc ? `n${index}` : index === w.index ? 'self' : `p${index}`, bar, npc); }
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
