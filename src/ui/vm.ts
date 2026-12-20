@@ -102,8 +102,8 @@ export class ClientScriptVm {
             if (!caller) return { instructions, ints, strings };
             current = caller; break;
           }
-          case 25: stacks.pushInt(await v.getVarbit(operand)); break;
-          case 27: await v.setVarbit(operand, stacks.popInt()); break;
+          case 25: { const value = v.getVarbit(operand); stacks.pushInt(value instanceof Promise ? await value : value); break; }
+          case 27: { const done = v.setVarbit(operand, stacks.popInt()); if (done instanceof Promise) await done; break; }
           case 33: stacks.pushInt(frame.ints[index(operand, frame.ints.length)]); break;
           case 34: frame.ints[index(operand, frame.ints.length)] = stacks.popInt(); break;
           case 35: stacks.pushString(frame.strings[index(operand, frame.strings.length)]); break;
@@ -146,7 +146,13 @@ export class ClientScriptVm {
             frame.pc += table.get(stacks.popInt()) ?? 0; break;
           }
           default:
-            if (opcode < 100 || opcode >= 10000 || !this.extended || !await this.extended(opcode, operand === 1, stacks)) throw new Error('Unsupported native opcode');
+          {
+            // Synchronous command families answer without a microtask hop (a quest list rebuild runs ~130k instructions).
+            if (opcode < 100 || opcode >= 10000 || !this.extended) throw new Error('Unsupported native opcode');
+            let handled = this.extended(opcode, operand === 1, stacks);
+            if (handled instanceof Promise) handled = await handled;
+            if (!handled) throw new Error('Unsupported native opcode');
+          }
         }
       }
     } catch (cause) {

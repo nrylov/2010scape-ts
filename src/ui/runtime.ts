@@ -45,7 +45,7 @@ export class NativeInterfaces {
   readonly commands: WidgetCommands;
   readonly viewport: ViewportCommands;
   private readonly vm: ClientScriptVm;
-  private readonly extended: (opcode: number, secondary: boolean, stack: ScriptStacks) => Promise<boolean>;
+  private readonly extended: (opcode: number, secondary: boolean, stack: ScriptStacks) => boolean | Promise<boolean>;
   private readonly controller = new AbortController();
   private chain: Promise<unknown> = Promise.resolve();
   private pending = 0;
@@ -68,9 +68,11 @@ export class NativeInterfaces {
     }});
     this.vm = new ClientScriptVm(id => scripts.load(id), {
       getVarp:id => this.varps.get(id) ?? 0,
-      setVarp:(id,value) => this.variable(this.varps,1407,id,value),
+      // Script varp/varbit writes (ops 2/27 -> ia.b) only arm the 500 ms client-value timer; onVarTransmit (ufa.sb / jk.i) advances
+      // only for server-set varps (ia.a reports nodes carrying the server flag). Marking them re-ran the quest list 2169 next tick.
+      setVarp:(id,value) => { this.varps.set(id,value | 0); },
       getVarbit:async id => { const d = await this.configs.varbit(id); return extractVarbit(d,this.varps.get(d.varp) ?? 0); },
-      setVarbit:(id,value) => this.varbit(id,value),
+      setVarbit:(id,value) => this.varbit(id,value,false),
       getVarc:id => this.varcs.get(id) ?? 0,
       // Script writes (opcodes 43/48: qd.i[id] = v / bv.n[id] = s, then only the persistence marker qt.b / gb.a) never advance the
       // varc transmit counters mm.d / af.a: those move only for server VARC packets (uba). Marking them here re-ran every
@@ -78,8 +80,28 @@ export class NativeInterfaces {
       setVarc:(id,value) => { this.varcs.set(id,value | 0); },
       getVarcString:id => this.varcStrings.get(id) ?? null,
       setVarcString:(id,value) => { this.varcStrings.set(id,value); },
-    },this.extended = async (opcode,secondary,stack) => {
+    },this.extended = (opcode,secondary,stack) => {
       if (executeMath(opcode,stack) || executeStrings(opcode,secondary,stack,options) || this.viewport.execute(opcode,secondary,stack)) return true;
+      return this.dispatch(opcode,secondary,stack);
+    });
+    const families: ((opcode: number, secondary: boolean, stack: ScriptStacks) => boolean | Promise<boolean>)[] = [
+      (opcode,secondary,stack) => this.fontQuery(opcode,stack),
+      (opcode,secondary,stack) => this.commands.execute(opcode,secondary,stack),
+      (opcode,secondary,stack) => queries.execute(opcode,secondary,stack),
+      (opcode,secondary,stack) => itemQueries.execute(opcode,secondary,stack),
+      (opcode,secondary,stack) => options.extended?.(opcode,secondary,stack) ?? false,
+    ];
+    /** Families accept by opcode alone, so the one that took an opcode is asked first next time (skips up to four awaited misses). */
+    const owner = new Map<number,number>();
+    this.dispatch = async (opcode,secondary,stack) => {
+      const known = owner.get(opcode);
+      if (known !== undefined && await families[known](opcode,secondary,stack)) return true;
+      for (let i = 0; i < families.length; i++) if (i !== known && await families[i](opcode,secondary,stack)) { owner.set(opcode,i); return true; }
+      return false;
+    };
+  }
+  private readonly dispatch: (opcode: number, secondary: boolean, stack: ScriptStacks) => Promise<boolean>;
+  private async fontQuery(opcode: number, stack: ScriptStacks): Promise<boolean> {
       if ([4108,4109,4125].includes(opcode)) {
         const id = stack.popInt(), width = opcode === 4125 ? 0 : stack.popInt(), text = stack.popString();
         if (text === null) throw new Error('Null native font text');
@@ -89,9 +111,7 @@ export class NativeInterfaces {
         const imageWidth = (n: number) => icons && n >= 0 && n < icons.frames.length ? icons.width : 0;
         stack.pushInt(opcode === 4125 ? measureText(font,text,imageWidth) : opcode === 4108 ? wrapText(font,text,width,imageWidth).length : Math.max(0,...wrapText(font,text,width,imageWidth).map(line => measureText(font,line,imageWidth)))); return true;
       }
-      return await this.commands.execute(opcode,secondary,stack) || await queries.execute(opcode,secondary,stack) || await itemQueries.execute(opcode,secondary,stack)
-        || await (options.extended?.(opcode,secondary,stack) ?? false);
-    });
+      return false;
   }
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Native interfaces are closed'));
@@ -110,10 +130,11 @@ export class NativeInterfaces {
     if ((map.get(id) ?? 0) === value) return;
     map.set(id,value | 0); this.mark(command,id);
   }
-  private async varbit(id: number, value: number) {
+  private async varbit(id: number, value: number, server = true) {
     const d = await this.configs.varbit(id);
     this.controller.signal.throwIfAborted();
-    this.variable(this.varps,1407,d.varp,replaceVarbit(d,this.varps.get(d.varp) ?? 0,value));
+    const packed = replaceVarbit(d,this.varps.get(d.varp) ?? 0,value);
+    if (server) this.variable(this.varps,1407,d.varp,packed); else this.varps.set(d.varp,packed | 0);
   }
   private mark(command: number, id: number) {
     let log = this.changes.get(command); if (!log) this.changes.set(command,log = {base:0,ids:[]});
@@ -151,6 +172,14 @@ export class NativeInterfaces {
     await this.state.load(group);
     this.pendingLoads.push(group);
     this.state.relayout(); this.options.onChange?.();
+  }
+  /** Server IF_OPENTOP / IF_OPENSUB: qj.a -> ot.c(group) runs every onLoad of the group at once, inside the packet handler (later
+   * packets of the batch then reach the group's transmit listeners). Only script-driven opens (3111, qj.a(true)) differ. */
+  private async loadedNow(group: number) {
+    await this.state.load(group);
+    this.state.relayout();
+    for (const widget of this.state.all().filter(widget => widget.id >>> 16 === group)) await this.hook(widget,0);
+    this.options.onChange?.();
   }
   private async runLoads() {
     while (this.pendingLoads.length) {
@@ -265,13 +294,13 @@ export class NativeInterfaces {
         case ServerOp.IfOpenTop: {
           r.sub8(); const group = r.add16(); counter(r.add16());
           if (this.state.top !== -1) await this.closeGroup(this.state.top);
-          this.state.attachments.clear(); this.state.attachmentTypes.clear(); this.state.top = group; await this.loaded(group); break;
+          this.state.attachments.clear(); this.state.attachmentTypes.clear(); this.state.top = group; await this.loadedNow(group); break;
         }
         case ServerOp.IfOpenSub: {
           const group = r.le16(), type = r.sub8(); counter(r.le16()); const parent = r.middle32();
           await this.state.require(parent);
           const old = this.state.attachments.get(parent); if (old !== undefined) await this.closeGroup(old);
-          this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loaded(group); this.subChanged = true; break;
+          this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loadedNow(group); this.subChanged = true; break;
         }
         case ServerOp.IfCloseSub: { this.subChanged = true; counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
         case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }

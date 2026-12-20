@@ -186,11 +186,10 @@ export class Rs623Ui {
             // The original client cycle is 20 ms; the host tick runs every 30 ms, so derive the clock (op 3300) from time
             // or every cycle-based script (text caret blink, 40-cycle period) would run 1.5x slow.
             this.cycle = Math.floor(performance.now() / 20);
-            // Hold the tick while a server packet batch is still arriving, so interface onLoad scripts see all of it.
-            // onLoad scripts read vars (tutorial progress, selected tab...) that the server sends after opening the frame, with
-            // gaps of >100 ms between network frames: run them only after a longer quiet period, or the tab icons stay hidden.
+            // Server-opened groups run their onLoads inside the packet (runtime.loadedNow, like qj.a -> ot.c); transmit listeners
+            // run on the next cycle. Only skip a tick while a network frame is still being applied.
             const quiet = performance.now() - this.lastPacketAt;
-            if (quiet < (this.runtime.hasPendingLoads ? 500 : 80)) return;
+            if (quiet < 20) return;
             this.runtime.tick().catch((e) => this.noteError(e));
         }, 30);
     }

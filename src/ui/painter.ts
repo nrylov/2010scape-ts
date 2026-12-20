@@ -15,6 +15,9 @@ import type { MinimapSource } from "./minimapHost";
 export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
 
 /** Resolves a sprite to canvases once; returns undefined while loading. */
+/** Skill guide (interface 499) component 0. */
+const GUIDE_BACKDROP = 499 << 16;
+
 class SpriteStore {
     private readonly sheets = new Map<number, SpriteSheet | null>();
     private readonly canvases = new Map<number, HTMLCanvasElement[]>();
@@ -179,6 +182,9 @@ export class Painter {
 
     private paintWidget(ctx: CanvasRenderingContext2D, w: WidgetInstance, ox: number, oy: number, by: Map<number, WidgetInstance[]>, clip: [number, number, number, number]) {
         if (!w.alive || (w.hidden && !this.forceVisible.has(w.id))) return;
+        // Skill guide backdrop 499:0 (filled 0x46341D, transparency 80): the reference client (59340, BrowserGuideBackdrop) does not
+        // draw it; the parchment parent 499:30 and everything else of the guide stay.
+        if (w.id === GUIDE_BACKDROP && w.childIndex === -1 && w.type === 3 && w.colour === 0x46341d) return;
         const x = ox + w.layout.x, y = oy + w.layout.y, ww = w.layout.width, hh = w.layout.height;
         // intersect clip
         const cx0 = Math.max(clip[0], x), cy0 = Math.max(clip[1], y);

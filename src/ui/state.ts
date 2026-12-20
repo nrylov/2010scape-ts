@@ -156,6 +156,17 @@ export class InterfaceState {
   private batchDepth = 0; private layoutDirty = false; private layoutPass = 0;
   beginBatch() { this.batchDepth++; }
   endBatch() { if (--this.batchDepth === 0 && this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
+  /** Bounds getters (cc/if_getx/y/width/height) inside a script batch: lays out just this widget and its hosts, as the client's
+   * setters do per component (dj.a), instead of the whole tree per call. The deferred full pass still runs at batch end. */
+  layoutChain(widget: WidgetInstance, depth = 0) {
+    if (!this.layoutDirty) return;
+    if (depth >= 128) throw new Error('Cyclic or excessive widget parent chain');
+    const parentId = widget.childIndex !== -1 ? widget.id : widget.parent; // dynamic children keep their owner's packed ID
+    let host = parentId !== -1 ? this.groups.get(parentId >>> 16)?.get(parentId & 65535) : undefined;
+    if (!host && parentId === -1) for (const [anchor, group] of this.attachments) if (group === widget.id >>> 16) { host = this.groups.get(anchor >>> 16)?.get(anchor & 65535); break; }
+    if (host) this.layoutChain(host, depth + 1);
+    widget.layout = layoutWidget(widget, host ? host.scrollWidth || host.layout.width : this.width, host ? host.scrollHeight || host.layout.height : this.height, widget.layout);
+  }
   /** Applies a deferred relayout now (cheap when nothing is pending). */
   flushLayout() { if (this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
   private layoutNow() {

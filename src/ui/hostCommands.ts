@@ -97,7 +97,10 @@ export class HostCommands {
         if (!v) {
             v = (async () => {
                 const out = new Map<number, number | string>();
-                const bytes = (await this.cache.files(19, id >>> 8)).get(id & 255);
+                // u.b.a(id) builds a default definition when the file is absent (an onLoad may query a slot's item -1 before
+                // IF_SETITEM arrives): no params, so callers get the param default.
+                if (id < 0) return out;
+                const bytes = (await this.cache.files(19, id >>> 8).catch(() => new Map<number, Uint8Array>())).get(id & 255);
                 if (!bytes) return out;
                 const r = new Reader(bytes);
                 // find opcode 249 by decoding with the shared item decoder
