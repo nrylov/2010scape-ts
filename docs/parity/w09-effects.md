@@ -33,3 +33,6 @@ Code: `src/effects/**` (system, defs, motion, gpu, library, locs, hintarrow). Ho
 - Graphic rotation sign (`M(rot*2048)`) and projectile model front direction follow the actor convention but are unverified (server sends rotation 0; arrow models untested).
 - Hint arrows are not placed in the overhead stack (name / prayer icons) and the hint model of the packet is ignored.
 - Ground piles are not hidden under bridges / on other planes than the player's; pickup boxes in `src/pick` unchanged.
+
+## Head icons (overlays/headicons.ts)
+- Client rg.a stack: bar slot always reserved (max(b12 ascent, bar h) + 2); NPC opcode 102 -> `headicons_prayer` frame, centred, 27 px pitch; player skull (appearance byte 2, `headicons_pk`) then prayer (byte 3), left edge x-12, skull below prayer. Shots: `local/overlays-sheet.png` (WebKit, synthetic appearance bytes via `tests/overlays-headicons-flow.ts`). Not compared side by side with the reference client; prayer index numbering is whatever the server sends.
