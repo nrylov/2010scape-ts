@@ -7,6 +7,7 @@ import { EffectsMixer, SoundType, type Positional } from "./effects";
 import { MusicPlayer } from "./music";
 import { AudioOutput } from "./output";
 import { AUDIO_OPS, decodeJingle, decodeMusic, decodeSound } from "./packets";
+import { frameSoundHook, resolveFrameSound, type FrameSoundActor, type SeqSoundDef } from "./frameSound";
 import { ServerOp } from "../game/shared/protocol";
 
 /** Original defaults (fp.java): everything 127. Ranges from ot.java setters 6018/6019/6020/6037/6038. */
@@ -40,6 +41,7 @@ export class AudioEngine {
         this.output = output ?? new AudioOutput((out, frames) => this.render(out, frames));
         this.applyVolumes();
         this.cycleTimer = window.setInterval(() => this.cycle(), 20);
+        frameSoundHook.sink = (seq, frame, actor) => this.playFrameSound(seq, frame, actor);
     }
 
     /** One client cycle: wda.a effect queue + music state machine. */
@@ -87,13 +89,17 @@ export class AudioEngine {
         try {
             if (op === ServerOp.Music) { const p = decodeMusic(body); this.music.playTrack(p.delay, p.volume, p.track); }
             else if (op === ServerOp.Jingle) { const p = decodeJingle(body); this.music.playJingle(p.volume, p.id); }
-            else { const p = decodeSound(op, body); this.effects.enqueue(p.vorbis ? SoundType.Voice : SoundType.Synth, p.id, p.volume, p.rate, p.delay, p.repeat); }
+            else { const p = decodeSound(op, body); this.effects.origin = 'packet'; this.effects.enqueue(p.vorbis ? SoundType.Voice : SoundType.Synth, p.id, p.volume, p.rate, p.delay, p.repeat); }
         } catch (e) { console.warn('[audio] bad packet', op, e); }
         return true;
     }
 
     // ---- CS2 3200-3209 (ot.java) --------------------------------------------------------------------------------
     runScriptCommand(op: number, a: readonly number[]): boolean {
+        this.effects.origin = 'script';
+        try { return this.runScript(op, a); } finally { this.effects.origin = 'packet'; }
+    }
+    private runScript(op: number, a: readonly number[]): boolean {
         const synth = (id: number, volume: number, rate: number, delay: number, repeat: number) => this.effects.enqueue(SoundType.Synth, id, volume, rate, delay, repeat);
         const vorbis = (id: number, volume: number, rate: number, delay: number, repeat: number, voice: boolean) => this.effects.enqueue(voice ? SoundType.Voice : SoundType.Vorbis, id, volume, rate, delay, repeat);
         switch (op) {
@@ -116,6 +122,19 @@ export class AudioEngine {
     playAt(type: SoundType, id: number, repeat: number, rate: number, at: Positional, follow?: () => { x: number; y: number; plane: number } | null) {
         return this.effects.enqueue(type, id, 255, rate, 0, repeat, at, follow);
     }
+    /** lj.a: the sound of a sequence frame for an actor (see frameSound.ts). Returns whether a request was queued. */
+    playFrameSound(seq: SeqSoundDef, frame: number, actor: FrameSoundActor, rnd: () => number = Math.random): boolean {
+        const s = resolveFrameSound(seq, frame, rnd);
+        if (!s) return false;
+        const type = s.vorbis ? SoundType.Vorbis : SoundType.Synth;
+        this.effects.origin = 'frame';
+        try {
+            if (s.range === 0) return actor.self ? this.effects.enqueue(type, s.id, s.volume, s.rate, 0, s.repeat) : false;
+            if (this.volumes.area === 0) return false;
+            if (actor.self) return this.effects.enqueue(type, s.id, 255, s.rate, 0, s.repeat);
+            return this.effects.enqueue(type, s.id, 255, s.rate, 0, s.repeat, { x: actor.x, y: actor.y, plane: actor.plane, range: s.range });
+        } finally { this.effects.origin = 'packet'; }
+    }
     /** Local player's tile (centre) so positional sounds attenuate with distance. */
     setListener(tileX: number, tileY: number, plane: number) { this.effects.listener = { x: tileX * 512 + 256, y: tileY * 512 + 256, plane }; }
 
@@ -133,5 +152,5 @@ export class AudioEngine {
             pcmPeak: o.peak, analyserPeak: o.analyserPeak, frames: o.frames, underruns: o.underruns, volumes: { ...this.volumes }, failure: this.music.lastFailure || o.error,
         };
     }
-    dispose() { clearInterval(this.cycleTimer); this.output.dispose(); }
+    dispose() { clearInterval(this.cycleTimer); if (frameSoundHook.sink) frameSoundHook.sink = undefined; this.output.dispose(); }
 }

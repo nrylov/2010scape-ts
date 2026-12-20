@@ -10,6 +10,7 @@ import { VERTEX_STRIDE, VertexWriter } from '../../scene/mesh.ts';
 import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
+import { frameSoundHook } from '../../audio/frameSound.ts';
 import { Animations, poseModel, seqFrameAt, skinLabels, type Bas, type Seq } from './anim.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
@@ -55,7 +56,7 @@ interface Entry {
   // animation
   /** resolved NPC definition id (after transforms), whether it came from a transform chain, last re-check time */
   rid?: number; multi?: boolean; checked?: number; checking?: boolean;
-  seqKey: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
+  seqKey: string; soundKey?: string; seqStart: number; action?: { id: number; version: number; start: number; seq?: Seq }; lastFrame: number;
   topY?: number; pickKey?: number; pickBounds?: ReturnType<typeof bodyFromVertices>;
 }
 
@@ -264,8 +265,13 @@ export class ActorSystem {
       const key = `${seqId}:${looping ? 'l' : e.action?.version}`;
       if (key !== e.seqKey) { e.seqKey = key; e.seqStart = start = looping ? now : start; }
       if (!seq) continue;
-      const { frame } = seqFrameAt(seq, now - (looping ? e.seqStart : start), looping);
+      const { frame, loop } = seqFrameAt(seq, now - (looping ? e.seqStart : start), looping);
       const fk = seqId * 1000 + frame;
+      if (seq.sounds && frameSoundHook.sink) {
+        // client lj.a: the frame's sound is requested each time the sequence enters the frame (also on every loop)
+        const sk = `${e.seqKey}:${frame}:${loop}`;
+        if (sk !== e.soundKey) { e.soundKey = sk; frameSoundHook.sink(seq, frame, { self: e.input.id === 'self', x: Math.floor(e.x + ((e.models?.size ?? 1) - 1) / 2), y: Math.floor(e.y + ((e.models?.size ?? 1) - 1) / 2), plane: e.input.plane ?? 0 }); }
+      }
       if (fk === e.lastFrame) continue;
       e.lastFrame = fk;
       const fr = this.anims.frame(seq.frameIds[frame]);

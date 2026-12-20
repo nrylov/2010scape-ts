@@ -11,7 +11,10 @@ import type { DecodedModel } from '../../scene/model.ts';
 const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3;
 
 /** leftHand / rightHand: client wt.w (op 6) / wt.t (op 7): -1 none, 65535 hide the shield / weapon, else the item id worn instead while the sequence plays */
-export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number; }
+export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number;
+  /** Per-frame sound entries (wt.r, op 13): [packed id<<8|repeat<<5|range, alternative ids...] or null; consumed by src/audio/frameSound.ts */
+  sounds?: (number[] | null)[]; /** op 18 (wt.d): Vorbis (archive 14) samples instead of synthesised effects */ soundVorbis?: boolean;
+  /** op 19 (wt.F): per-frame volume (255 default) */ soundVolume?: number[]; /** op 20 (wt.B/wt.A): per-frame random playback-rate range (256 default) */ soundRateMin?: number[]; soundRateMax?: number[]; }
 export interface Base { count: number; types: number[]; labels: number[][]; }
 export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
 export interface Bas { idle: number; walk: number; run: number; }
@@ -33,10 +36,21 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
     else if (op === 7) s.rightHand = r.u16();
     else if (op === 8) s.maxLoops = r.u8();
     else if (op === 12) r.take(r.u8() * 4);
-    else if (op === 13) { const n = r.u16(); for (let i = 0; i < n; i++) { const k = r.u8(); if (k > 0) { r.take(3); r.take((k - 1) * 2); } } }
-    else if (op === 14 || op === 15 || op === 16 || op === 18) { /* flags */ }
-    else if (op === 19) r.take(2);
-    else if (op === 20) r.take(5);
+    else if (op === 13) {
+      const n = r.u16(); s.sounds = [];
+      for (let i = 0; i < n; i++) {
+        const k = r.u8();
+        if (k > 0) { const e = [(r.u8() << 16) | (r.u8() << 8) | r.u8()]; for (let j = 1; j < k; j++) e.push(r.u16()); s.sounds.push(e); } else s.sounds.push(null);
+      }
+    }
+    else if (op === 18) s.soundVorbis = true;
+    else if (op === 14 || op === 15 || op === 16) { /* flags */ }
+    else if (op === 19) { const n = s.sounds?.length ?? 0; if (!s.soundVolume) s.soundVolume = new Array(n).fill(255); const f = r.u8(); s.soundVolume[f] = r.u8(); }
+    else if (op === 20) {
+      const n = s.sounds?.length ?? 0;
+      if (!s.soundRateMin || !s.soundRateMax) { s.soundRateMin = new Array(n).fill(256); s.soundRateMax = new Array(n).fill(256); }
+      const f = r.u8(); s.soundRateMin[f] = r.u16(); s.soundRateMax[f] = r.u16();
+    }
     else throw new Error(`seq ${id}: opcode ${op}`);
   }
   return s;
@@ -147,14 +161,14 @@ export class Animations {
 }
 
 /** Frame index and cycle-accurate position for a sequence at `elapsedMs` (20 ms client cycles). looping=false clamps on the last frame. */
-export function seqFrameAt(s: Seq, elapsedMs: number, looping: boolean): { frame: number; done: boolean } {
-  const n = s.frameIds.length; if (!n) return { frame: 0, done: true };
+export function seqFrameAt(s: Seq, elapsedMs: number, looping: boolean): { frame: number; done: boolean; loop: number } {
+  const n = s.frameIds.length; if (!n) return { frame: 0, done: true, loop: 0 };
   let cycles = Math.floor(elapsedMs / 20); const total = s.frameLengths.reduce((a, b) => a + Math.max(b, 1), 0);
-  let done = false;
-  if (cycles >= total) { if (looping) cycles %= total; else { cycles = total - 1; done = true; } }
+  let done = false, loop = 0;
+  if (cycles >= total) { if (looping) { loop = Math.floor(cycles / total); cycles %= total; } else { cycles = total - 1; done = true; } }
   let f = 0;
   while (f < n - 1 && cycles >= Math.max(s.frameLengths[f], 1)) { cycles -= Math.max(s.frameLengths[f], 1); f++; }
-  return { frame: f, done };
+  return { frame: f, done, loop };
 }
 
 /** Poses a skinned model: returns new vertex arrays (RS units) after applying one frame (transform0, rev-623 integer rotation). */

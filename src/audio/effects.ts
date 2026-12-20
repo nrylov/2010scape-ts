@@ -23,6 +23,7 @@ interface Entry {
     /** Positional entries may follow an entity (ub p): its current world tile (null = gone). */
     follow?: () => { x: number; y: number; plane: number } | null;
 }
+export interface SoundRequest { source: string; type: SoundType; id: number; volume: number; rate: number; delay: number; repeat: number; range: number; x: number; y: number; plane: number }
 export interface Positional { x: number; y: number; plane: number; range: number }
 
 export class EffectsMixer {
@@ -36,6 +37,11 @@ export class EffectsMixer {
     static readonly MAX_STREAMS = 96;
     /** Diagnostics */
     started = 0; dropped = 0; played = 0;
+    /** Every accepted request (bounded), for automated checks: where it came from and what was asked. */
+    readonly requests: SoundRequest[] = [];
+    /** Set by the engine around enqueue calls: 'packet' (92/37), 'script' (CS2 32xx), 'frame' (sequence frame sound). */
+    origin = 'packet';
+    static readonly MAX_LOG = 2000;
 
     constructor(private readonly source: EffectSource) {}
 
@@ -49,6 +55,8 @@ export class EffectsMixer {
             if (type === SoundType.Voice ? this.voiceVolume === 0 : this.effectsVolume === 0) return false;
             if (volume === 0) return false;
         }
+        const log = this.requests; if (log.length >= EffectsMixer.MAX_LOG) log.shift();
+        log.push({ source: this.origin, type, id, volume, rate, delay, repeat, range: at ? at.range : 0, x: at?.x ?? -1, y: at?.y ?? -1, plane: at?.plane ?? -1 });
         this.queue.push({ type, id, repeat, delay, volume, rate, at, effect: null, sound: null, loading: false, failed: false, age: 0, stream: null, follow });
         return true;
     }
