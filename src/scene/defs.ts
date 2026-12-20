@@ -21,7 +21,7 @@ export interface RegionEnvironment {
 }
 export const DEFAULT_ENV: Readonly<RegionEnvironment> = Object.freeze({
   sunColor: 0xffffff, ambient: 1.1523438, sun: 0.69921875, back: 1.2, direction: [-200, -240, -200] as [number, number, number],
-  fogColor: 0, fogDensity: 0, sky: null,
+  fogColor: 0xc8c0a8, fogDensity: 0, sky: null, // gba defaults: fog wj.O = 13156520
 });
 
 /** Decode one 64x64x4 terrain square (`m<x>_<y>`); overlays are unsigned bytes in 623. */

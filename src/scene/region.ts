@@ -15,6 +15,7 @@ import { decodeModel, type DecodedModel } from './model.ts';
 import { SceneReader } from './binary.ts';
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
+import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
 import { FLAG_BLEND_SHIFT, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
@@ -24,6 +25,8 @@ export interface SceneCache {
 }
 
 const TILE = 128;
+/** overlay id without a definition: the legacy grey the classic builder used */
+const MISSING_OVERLAY: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0, waterOpacity: 16, hsl: 0x421, hidden: false, textureScale: 128, blend: false, priority: 8 };
 const BLEND = 5;
 /**
  * Gamma of the GL toolkit's HSL palette `aj.n` (623-clean-cfr am.a(1333): pow(channel, 0.7 + random(-0.015, 0.015))), which every GL
@@ -555,6 +558,8 @@ export class SceneData {
 
   private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }
 
+  /** ground triangles built and how many of them carry three distinct materials (the layout keeps two) */
+  readonly tileStats = { triangles: 0, threeMaterial: 0 };
   private emitTile(x: number, y: number, tp: number, blended: Int32Array, NB: number, bx0: number, by0: number, underlays: Map<number, Underlay>, overlays: Map<number, Overlay>,
     opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void, pal: Int32Array, palUnlit: Int32Array, getOcc: (x: number, y: number) => number, tileLight: (hp: number, x: number, y: number) => number, materials?: MaterialTable) {
     const underlayId = this.field('underlays', tp, x, y) - 1;
@@ -572,115 +577,141 @@ export class SceneData {
     if (underlayId >= 0) {
       uSW = bl(x, y); uSE = bl(x + 1, y); uNE = bl(x + 1, y + 1); uNW = bl(x, y + 1);
       if (uSE === -1) uSE = uSW; if (uNE === -1) uNE = uSW; if (uNW === -1) uNW = uSW;
-    } else if (overlayId < 0) return;
-    const corners = [uSW, uSE, uNE, uNW]; // underlay colours, unlit
-    let shape = 0, rotation = 0, overlayHsl = 0, mat = 0, flags = 0;
-    const underlayTex = underlayId >= 0 ? underlays.get(underlayId)?.textureId ?? -1 : -1;
-    let overlay: Overlay | undefined;
-    if (overlayId >= 0) {
-      overlay = overlays.get(overlayId);
-      shape = this.field('shapes', tp, x, y) + 1; rotation = this.field('rotations', tp, x, y);
-      if (!overlay) { overlayHsl = 0x421 | 0; }
-      else if (overlay.hidden) overlayHsl = -2;
-      else overlayHsl = overlay.hsl;
-      if (overlay && overlay.textureId !== -1) mat = overlay.textureId + 1;
-      if (overlay && materials?.isWater(overlay.textureId)) { flags |= FLAG_WATER; mat = 0; }
-      if (underlayId < 0 && shape >= 1 && !corners.some(c => c !== -1)) { /* overlay-only tile: underlay faces are never referenced for shape 1 */ }
     }
-    const ulit = (c: number, l: number) => adjustUnderlayLight(c, l);
-    // per-corner colours (baked and unlit) for underlay and overlay
-    const uBaked = corners.map((c, i) => ulit(c, light[i])), uUnlit = corners.map((c, i) => ulit(c, glLight[i]));
-    const oBaked = light.map(l => adjustOverlayLight(overlayHsl, l)), oUnlit = glLight.map(l => adjustOverlayLight(overlayHsl, l));
+    const corners = [uSW, uSE, uNE, uNW]; // underlay colours, unlit (SW, SE, NE, NW)
+    // ---- ks.a(int, i, r, ...): HD tile builder. Shape numbering is the stored one (0 = whole tile overlay, 12 = whole tile underlay).
+    const ovOf = (dx: number, dy: number): Neighbour<Overlay> => {
+      const id = this.field('overlays', tp, x + dx, y + dy) - 1;
+      if (id < 0) return { o: undefined, shape: 12, rot: 0 };
+      return { o: overlays.get(id) ?? MISSING_OVERLAY, shape: this.field('shapes', tp, x + dx, y + dy), rot: this.field('rotations', tp, x + dx, y + dy) };
+    };
+    let shape = this.field('shapes', tp, x, y), rot = this.field('rotations', tp, x, y);
+    let own: Overlay | undefined = overlayId >= 0 ? overlays.get(overlayId) ?? MISSING_OVERLAY : undefined;
+    if (shape === 0 && !own) shape = 12;
+    const ownDef = own;
+    if (own && own.hidden) own = undefined; // colour absent (e == -1): the overlay part of the tile is a hole
+    const bl3 = !!own && own.blend && underlayId >= 0 && shape !== 0;
+    const uid = (dx: number, dy: number) => this.field('underlays', tp, x + dx, y + dy);
+    if (shape === 0 || shape === 12) { // plain tile: the diagonal follows the surrounding underlay ids, then the corner heights
+      const u = uid(0, 0);
+      let sw = (uid(-1, -1) === u ? 1 : -1) + (uid(0, -1) === u ? 1 : -1) + (uid(-1, 0) === u ? 1 : -1);
+      let se = (uid(1, -1) === u ? 1 : -1) + (uid(0, -1) === u ? 1 : -1) + (uid(1, 0) === u ? 1 : -1);
+      let ne = (uid(1, 1) === u ? 1 : -1) + (uid(0, 1) === u ? 1 : -1) + (uid(1, 0) === u ? 1 : -1);
+      let nw = (uid(-1, 1) === u ? 1 : -1) + (uid(0, 1) === u ? 1 : -1) + (uid(-1, 0) === u ? 1 : -1);
+      let dSWNE = Math.abs(sw - ne), dSENW = Math.abs(se - nw);
+      if (dSWNE === dSENW) { dSWNE = Math.abs(hSW - hNE); dSENW = Math.abs(hSE - hNW); }
+      rot = dSENW <= dSWNE ? 0 : 1;
+      void sw; void se; void ne; void nw;
+    }
+    const ring = buildRing(own, shape, rot, ovOf);
+    const blendSide = ring.blend;
+    if (!bl3 && (shape === 0 || shape === 12)) {
+      const [s, e, n, w] = blendSide, cut = shape === 0 ? 13 : 14;
+      if (s && !e && !n && w) { shape = cut; blendSide[3] = blendSide[0] = false; rot = 0; }
+      else if (s && e && !n && !w) { blendSide[1] = blendSide[0] = false; rot = 3; shape = cut; }
+      else if (!s && e && n && !w) { blendSide[2] = blendSide[1] = false; rot = 2; shape = cut; }
+      else if (!s && !e && n && w) { blendSide[3] = blendSide[2] = false; rot = 1; shape = cut; }
+    }
+    const anySide = blendSide[0] || blendSide[1] || blendSide[2] || blendSide[3];
+    const table: TriTable = bl3 ? FAN_BLEND : anySide ? FAN : SIMPLE;
+    const hasSide = bl3 || anySide;
+    const underlay = underlayId >= 0 ? underlays.get(underlayId) : undefined;
+    const ovCount = own ? table.ovCount[shape] : 0, unCount = underlayId >= 0 ? table.unCount[shape] : 0;
+    if (ovCount + unCount <= 0) return;
+    // water overlays (shader 2/4 materials) are drawn by the water pass of the alpha section: flat, never textured
+    const water = !!own && !!materials?.isWater(own.textureId);
+    // underlay texture/scale of the four tiles that own the corners/quadrants of this tile
+    const ulAt = (dx: number, dy: number): Underlay | undefined => { const id = this.field('underlays', tp, x + dx, y + dy) - 1; return (id >= 0 ? underlays.get(id) : undefined) ?? underlay; };
+    const ul = [ulAt(0, 0), ulAt(0, 1), ulAt(1, 1), ulAt(1, 0)]; // rl3 (SW), rl4 (NW), rl5 (NE), rl6 (SE)
 
+    interface VMat { hsl: number; tex: number; scale: number; ov: boolean; }
     const tx = x * TILE, tz = y * TILE;
-    const verts = SHAPE_VERTICES[shape];
-    const vgl: number[] = [], vx: number[] = [], vy: number[] = [], vz: number[] = [], vub: number[] = [], vuu: number[] = [], vob: number[] = [], vou: number[] = [], vocc: number[] = [], vn: number[][] = [];
-    const cornerNormal = (xx: number, yy: number) => { // true up-normal in RS coords, from central heights
+    const hAt = (fx: number, fz: number) => { // bilinear corner heights, fx/fz in 1/512 tile
+      const a = fx / 512, b = fz / 512; return Math.round((hSW * (1 - a) + hSE * a) * (1 - b) + (hNW * (1 - a) + hNE * a) * b);
+    };
+    const bil = (v: number[], fx: number, fz: number) => { const a = fx / 512, b = fz / 512; return Math.round((v[0] * (1 - a) + v[1] * a) * (1 - b) + (v[3] * (1 - a) + v[2] * a) * b); };
+    const cn = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]].map(([xx, yy]) => { // true up-normal in RS coords, from central heights
       const hx = this.height(tp, xx + 1, yy) - this.height(tp, xx - 1, yy), hz = this.height(tp, xx, yy + 1) - this.height(tp, xx, yy - 1);
       const l = Math.hypot(hx, 256, hz); return [hx / l, -256 / l, hz / l];
+    });
+    const lerpHsl = (a: number, b: number, f: number) => { // gt.a: component-wise HSL interpolation, f in 0..128
+      const h = (((a >> 10) & 63) * (128 - f) + ((b >> 10) & 63) * f) >> 7, s = (((a >> 7) & 7) * (128 - f) + ((b >> 7) & 7) * f) >> 7, l = ((a & 127) * (128 - f) + (b & 127) * f) >> 7;
+      return (h << 10) + (s << 7) + l;
     };
-    const cn = [cornerNormal(x, y), cornerNormal(x + 1, y), cornerNormal(x + 1, y + 1), cornerNormal(x, y + 1)];
-    for (let i = 0; i < verts.length; i++) {
-      let vi = verts[i];
-      if ((vi & 1) === 0 && vi <= 8) vi = ((vi - rotation - rotation - 1) & 7) + 1;
-      if (vi > 8 && vi <= 12) vi = ((vi - 9 - rotation) & 3) + 9;
-      if (vi > 12 && vi <= 16) vi = ((vi - 13 - rotation) & 3) + 13;
-      let X = 0, Z = 0, Y = 0, ub = 0, uu = 0, ob = 0, ou = 0, oc = 1, gl = glLight[0], n = cn[0];
-      const mixU = (a: number, b: number, arr: number[]) => mixHsl(arr[a], arr[b]);
-      const mixO = (a: number, b: number, arr: number[]) => (arr[a] === INVALID_HSL || arr[b] === INVALID_HSL ? INVALID_HSL : (arr[a] + arr[b]) >> 1);
-      const avgN = (a: number, b: number) => { const l = Math.hypot(cn[a][0] + cn[b][0], cn[a][1] + cn[b][1], cn[a][2] + cn[b][2]) || 1; return [(cn[a][0] + cn[b][0]) / l, (cn[a][1] + cn[b][1]) / l, (cn[a][2] + cn[b][2]) / l]; };
-      const mo = (a: number, b: number) => { gl = (glLight[a] + glLight[b]) >> 1; return 1; };
-      switch (vi) {
-        case 1: X = tx; Z = tz; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = 1; gl = glLight[0]; n = cn[0]; break;
-        case 2: X = tx + 64; Z = tz; Y = (hSE + hSW) >> 1; ub = mixU(1, 0, uBaked); uu = mixU(1, 0, uUnlit); ob = mixO(1, 0, oBaked); ou = mixO(1, 0, oUnlit); oc = mo(0, 1); n = avgN(0, 1); break;
-        case 3: X = tx + 128; Z = tz; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = 1; gl = glLight[1]; n = cn[1]; break;
-        case 4: X = tx + 128; Z = tz + 64; Y = (hNE + hSE) >> 1; ub = mixU(1, 2, uBaked); uu = mixU(1, 2, uUnlit); ob = mixO(1, 2, oBaked); ou = mixO(1, 2, oUnlit); oc = mo(1, 2); n = avgN(1, 2); break;
-        case 5: X = tx + 128; Z = tz + 128; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = 1; gl = glLight[2]; n = cn[2]; break;
-        case 6: X = tx + 64; Z = tz + 128; Y = (hNE + hNW) >> 1; ub = mixU(3, 2, uBaked); uu = mixU(3, 2, uUnlit); ob = mixO(3, 2, oBaked); ou = mixO(3, 2, oUnlit); oc = mo(2, 3); n = avgN(2, 3); break;
-        case 7: X = tx; Z = tz + 128; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = 1; gl = glLight[3]; n = cn[3]; break;
-        case 8: X = tx; Z = tz + 64; Y = (hNW + hSW) >> 1; ub = mixU(3, 0, uBaked); uu = mixU(3, 0, uUnlit); ob = mixO(3, 0, oBaked); ou = mixO(3, 0, oUnlit); oc = mo(0, 3); n = avgN(0, 3); break;
-        case 9: X = tx + 64; Z = tz + 32; Y = (hSE + hSW) >> 1; ub = mixU(1, 0, uBaked); uu = mixU(1, 0, uUnlit); ob = mixO(1, 0, oBaked); ou = mixO(1, 0, oUnlit); oc = mo(0, 1); n = avgN(0, 1); break;
-        case 10: X = tx + 96; Z = tz + 64; Y = (hNE + hSE) >> 1; ub = mixU(1, 2, uBaked); uu = mixU(1, 2, uUnlit); ob = mixO(1, 2, oBaked); ou = mixO(1, 2, oUnlit); oc = mo(1, 2); n = avgN(1, 2); break;
-        case 11: X = tx + 64; Z = tz + 96; Y = (hNE + hNW) >> 1; ub = mixU(3, 2, uBaked); uu = mixU(3, 2, uUnlit); ob = mixO(3, 2, oBaked); ou = mixO(3, 2, oUnlit); oc = mo(2, 3); n = avgN(2, 3); break;
-        case 12: X = tx + 32; Z = tz + 64; Y = (hNW + hSW) >> 1; ub = mixU(3, 0, uBaked); uu = mixU(3, 0, uUnlit); ob = mixO(3, 0, oBaked); ou = mixO(3, 0, oUnlit); oc = mo(0, 3); n = avgN(0, 3); break;
-        case 13: X = tx + 32; Z = tz + 32; Y = hSW; ub = uBaked[0]; uu = uUnlit[0]; ob = oBaked[0]; ou = oUnlit[0]; oc = 1; gl = glLight[0]; n = cn[0]; break;
-        case 14: X = tx + 96; Z = tz + 32; Y = hSE; ub = uBaked[1]; uu = uUnlit[1]; ob = oBaked[1]; ou = oUnlit[1]; oc = 1; gl = glLight[1]; n = cn[1]; break;
-        case 15: X = tx + 96; Z = tz + 96; Y = hNE; ub = uBaked[2]; uu = uUnlit[2]; ob = oBaked[2]; ou = oUnlit[2]; oc = 1; gl = glLight[2]; n = cn[2]; break;
-        default: X = tx + 32; Z = tz + 96; Y = hNW; ub = uBaked[3]; uu = uUnlit[3]; ob = oBaked[3]; ou = oUnlit[3]; oc = 1; gl = glLight[3]; n = cn[3]; break;
+    const ownMat: VMat | undefined = own ? { hsl: own.hsl, tex: water ? -1 : own.textureId, scale: own.textureScale, ov: true } : undefined;
+    const ringMat = (ph: number): VMat | undefined => { const o = ring.mat[ph]; return o ? { hsl: o.hsl, tex: o.textureId, scale: o.textureScale, ov: true } : undefined; };
+    const posOf = (p: number): [number, number] => {
+      const lx = POINT_X[p], lz = POINT_Z[p];
+      return rot === 0 ? [lx, lz] : rot === 1 ? [lz, 512 - lx] : rot === 2 ? [512 - lx, 512 - lz] : [512 - lz, lx];
+    };
+    /** underlay triangle vertex at tile-local (fx, fz): corner colour grid + the underlay texture of the owning quadrant tile */
+    const underlayMat = (fx: number, fz: number): VMat => {
+      let u: Underlay | undefined, hsl: number;
+      if (fx === 0 && fz === 0) { u = ul[0]; hsl = corners[0]; }
+      else if (fx === 0 && fz === 512) { u = ul[1]; hsl = corners[3]; }
+      else if (fx === 512 && fz === 512) { u = ul[2]; hsl = corners[2]; }
+      else if (fx === 512 && fz === 0) { u = ul[3]; hsl = corners[1]; }
+      else {
+        u = fx >= 256 ? (fz >= 256 ? ul[2] : ul[3]) : fz < 256 ? ul[0] : ul[1];
+        const a = lerpHsl(corners[0], corners[1], fx >> 2), b = lerpHsl(corners[3], corners[2], fx >> 2);
+        hsl = lerpHsl(a, b, fz >> 2);
       }
-      vx.push(X); vy.push(Y); vz.push(Z); vub.push(ub); vuu.push(uu); vob.push(ob); vou.push(ou); vocc.push(oc); vgl.push(gl); vn.push(n);
+      return { hsl, tex: u?.textureId ?? -1, scale: u?.textureScale ?? 128, ov: false };
+    };
+    const vertexMat = (p: number, isOverlay: boolean): VMat => {
+      const ph = (p - 2 * rot) & 7;
+      if (isOverlay) {
+        if (water) return ownMat!;
+        if (p >= 8 || ring.prio[ph] <= own!.priority) return ownMat!;
+        return ringMat(ph)!;
+      }
+      if (p < 8 && ring.prio[ph] >= 0) return ringMat(ph)!;
+      if (bl3 && COVER_POINT[shape][p]) return ownMat!;
+      const [fx, fz] = posOf(p);
+      return underlayMat(fx, fz);
+    };
+    const key = (m: VMat) => (m.tex < 0 ? -1 : m.scale * 4096 + m.tex);
+    const triangles: { p: number[]; isOverlay: boolean }[] = [];
+    const sides = [[0, 1], [2, 5], [1, 3], [3, 7]]; // local side, middle point of the split (ks: sides 0, 2, 1, 3 in that order)
+    let ti = 0;
+    for (let k = 0; k < table.ovCount[shape] + table.unCount[shape]; k++, ti++) {
+      const isOverlay = k < table.ovCount[shape];
+      if (isOverlay ? !own : underlayId < 0) continue;
+      const a = table.A[shape][k], b = table.B[shape][k], c = table.C[shape][k];
+      let mid = -1;
+      if (hasSide) for (const [s, m] of sides) if (blendSide[(s - rot) & 3] && table.sideTri![shape][s] === k) { mid = m; break; }
+      if (mid < 0) triangles.push({ p: [a, b, c], isOverlay });
+      else { triangles.push({ p: [a, mid, c], isOverlay }); triangles.push({ p: [mid, b, c], isOverlay }); }
     }
-    const faces = SHAPE_FACES[shape];
-    const toRgb = (hsl: number, p = pal) => (hsl === INVALID_HSL || hsl < 0 ? 0 : p[hsl & 0xffff]);
-    // GL floor colour: palette at the occlusion-darkened lightness, then the material's blanch/brightness (ut.a)
-    const glRgb = (hsl: number, l: number, m: number) => { if (hsl === INVALID_HSL || hsl < 0) return 0; const c = palUnlit[hsl & 0xffff], mt = m >= 0 ? materials?.get(m) : undefined; return mt ? applyMaterialTint(c, l, mt, true) : c; };
-    const uScale = underlayId >= 0 ? underlays.get(underlayId)?.textureScale ?? 128 : 128, oScale = overlay?.textureScale ?? 128;
-    // ks (HD tile path): an underlay vertex takes the texture of the underlay tile whose south-west corner is nearest to it (rl3..rl6:
-    // this tile, north, north-east, east; missing -> this tile's), so triangles between tiles of different underlay textures carry
-    // several materials; sm.BA/ut then draw the triangle in the lowest material opaque and the others blended with vertex alpha 1 at
-    // their own vertices. Here a triangle keeps two of them: base (lowest id) + one blend layer with a per-vertex weight.
-    const cornerTex = (i: number) => {
-      const fx = vx[i] - tx, fz = vz[i] - tz, u = this.field('underlays', tp, x + (fx >= 64 ? 1 : 0), y + (fz >= 64 ? 1 : 0)) - 1;
-      return u >= 0 ? underlays.get(u)?.textureId ?? -1 : underlayTex;
-    };
-    // ks (HD tile path, tba/lh/of/eaa corner tables): an underlay vertex on the edge or corner of a tile whose overlay blends (qm opcode
-    // 12) and covers that point takes the overlay's colour, texture and scale (highest opcode-11 priority wins), so the overlay fades
-    // into the neighbouring ground across the triangle (colour interpolation + material blending).
-    const blendAt = (i: number): Overlay | undefined => {
-      const fx = vx[i] - tx, fz = vz[i] - tz;
-      if (fx !== 0 && fx !== 64 && fx !== 128 || fz !== 0 && fz !== 64 && fz !== 128 || (fx === 64 && fz === 64)) return undefined;
-      let best: Overlay | undefined;
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-        const lx = fx - dx * 128, lz = fz - dy * 128; if (lx < 0 || lx > 128 || lz < 0 || lz > 128) continue;
-        const oid = this.field('overlays', tp, x + dx, y + dy) - 1; if (oid < 0) continue;
-        const o = overlays.get(oid); if (!o || !o.blend || o.hidden || (best && best.priority >= o.priority)) continue;
-        if (overlayCovers(this.field('shapes', tp, x + dx, y + dy) + 1, this.field('rotations', tp, x + dx, y + dy), lx / 128, lz / 128)) best = o;
-      }
-      return best;
-    };
-    for (let f = 0; f < faces.length; f += 4) {
-      const isOverlay = faces[f] === 1;
-      let a = faces[f + 1], b = faces[f + 2], c = faces[f + 3];
-      if (a < 4) a = (a - rotation) & 3; if (b < 4) b = (b - rotation) & 3; if (c < 4) c = (c - rotation) & 3;
-      const idx = [a, b, c];
-      const hb = idx.map(i => (isOverlay ? vob[i] : vub[i])), hu = idx.map(i => (isOverlay ? vou[i] : vuu[i]));
-      if (hb[0] === INVALID_HSL && !(isOverlay && mat)) continue; // hidden overlay (or missing underlay) face
-      const w = overlay && isOverlay && overlay.waterOpacity >= 0 && (flags & FLAG_WATER) ? alpha : opaque;
-      let baseMat = isOverlay ? mat : underlayTex + 1, blendMat = 0;
-      const vm = isOverlay ? [mat, mat, mat] : idx.map(i => cornerTex(i) + 1);
-      const bo = isOverlay ? [undefined, undefined, undefined] : idx.map(blendAt);
-      if (!isOverlay) {
-        const ob = bo.find(o => o && o.textureId >= 0);
-        if (ob) { const rest = vm.filter((_, k) => !bo[k]); baseMat = rest.length ? Math.min(...rest) : ob.textureId + 1; blendMat = ob.textureId + 1; for (let k = 0; k < 3; k++) if (bo[k]) vm[k] = blendMat; if (blendMat === baseMat) blendMat = 0; }
-        else { baseMat = Math.min(vm[0], vm[1], vm[2]); const hi = Math.max(vm[0], vm[1], vm[2]); if (hi !== baseMat) blendMat = hi; }
-      }
-      const sc = isOverlay ? oScale : baseMat ? underlays.get(underlayId)?.textureScale ?? uScale : uScale;
-      for (let k = 0; k < 3; k++) {
-        const i = idx[k], n = vn[i], o = bo[k];
-        const baked = toRgb(hb[k]), unlit = o ? glRgb(adjustOverlayLight(o.hsl, vgl[i]), vgl[i], o.textureId) : glRgb(hu[k], vgl[i], baseMat - 1);
-        // ut: floor texture matrix scale 1 / (texture scale), texture coordinates are world x/z (rl opcode 3, qm opcode 9; default 1 tile)
-        const weight = blendMat && vm[k] === blendMat ? 255 : 0;
-        emit(w, vx[i], vy[i], vz[i], n[0], n[1], n[2], unlit, baked, 255, weight, vx[i] / sc, vz[i] / sc, baseMat, (isOverlay ? flags : baseMat || blendMat ? FLAG_FLOOR_NORM : 0) | FLAG_GROUND | (blendMat << FLAG_BLEND_SHIFT));
+    void ti;
+    for (const t of triangles) {
+      this.tileStats.triangles++;
+      const mats = t.p.map(p => vertexMat(p, t.isOverlay));
+      // sm.BA: the smallest (scale, texture) key is drawn opaque over the whole triangle; every other material is drawn over it with
+      // alpha 1 at the vertices that own it (here: one blend layer; a third distinct material falls back to the base)
+      const keys = mats.map(key);
+      const baseKey = Math.min(...keys);
+      const others = [...new Set(keys.filter(k => k !== baseKey))].sort((a, b) => a - b);
+      const blendKey = others.length ? others[0] : baseKey;
+      if (others.length > 1) this.tileStats.threeMaterial++;
+      const baseM = mats[keys.indexOf(baseKey)], blendM = blendKey !== baseKey ? mats[keys.indexOf(blendKey)] : undefined;
+      const baseMat = baseM.tex < 0 ? 0 : baseM.tex + 1, blendMat = blendM && blendM.tex >= 0 ? blendM.tex + 1 : 0;
+      const w = t.isOverlay && own && water && own.waterOpacity >= 0 ? alpha : opaque;
+      // an untextured base with a textured blend layer is drawn as base = untextured colour, blend = texture over it
+      const sc = baseM.tex >= 0 ? baseM.scale : blendM && blendM.tex >= 0 ? blendM.scale : baseM.scale;
+      const flags = (t.isOverlay ? (water ? FLAG_WATER : 0) : baseMat || blendMat ? FLAG_FLOOR_NORM : 0) | FLAG_GROUND | (blendMat << FLAG_BLEND_SHIFT);
+      for (let v = 0; v < 3; v++) {
+        const p = t.p[v], m = mats[v], [fx, fz] = posOf(p);
+        const lightB = bil(light, fx, fz), lightG = bil(glLight, fx, fz);
+        const nx = bil(cn.map(c => Math.round(c[0] * 10000)), fx, fz) / 10000, ny = bil(cn.map(c => Math.round(c[1] * 10000)), fx, fz) / 10000, nz = bil(cn.map(c => Math.round(c[2] * 10000)), fx, fz) / 10000;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const hb = m.ov ? adjustOverlayLight(m.hsl, lightB) : adjustUnderlayLight(m.hsl, lightB), hu = m.ov ? adjustOverlayLight(m.hsl, lightG) : adjustUnderlayLight(m.hsl, lightG);
+        const baked = hb === INVALID_HSL || hb < 0 ? 0 : pal[hb & 0xffff];
+        let unlit = 0;
+        if (hu !== INVALID_HSL && hu >= 0) { const c = palUnlit[hu & 0xffff], mt = m.tex >= 0 ? materials?.get(m.tex) : undefined; unlit = mt ? applyMaterialTint(c, lightG, mt, true) : c; }
+        const weight = blendMat && m.tex + 1 === blendMat && blendKey === keys[v] ? 255 : 0;
+        const X = tx + (fx >> 2), Z = tz + (fz >> 2);
+        emit(w, X, hAt(fx, fz), Z, nx / nl, ny / nl, nz / nl, unlit, baked, 255, weight, X / sc, Z / sc, baseMat, flags);
       }
     }
   }

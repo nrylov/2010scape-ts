@@ -30,6 +30,7 @@ export interface QualitySettings { msaa: number; lighting: 'environment' | 'bake
  * = 29 tiles; GL fog (kga.A, kga.pa from ms.b) ends there and starts (256 + region fog density) << 2 client units earlier, min 200.
  */
 export const GL_FAR = (((34.46 * 104) | 0) << 2) / 4 + 128;
+const ENV_BLEND_MS = 5000;
 export const QUALITY: Record<Quality, QualitySettings> = {
   high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, renderScale: 1 },
   safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, renderScale: 0.75 },
@@ -109,7 +110,7 @@ export class SceneRenderer {
     const sx0 = regionX - radius, sy0 = regionY - radius, sx1 = regionX + radius, sy1 = regionY + radius;
     await this.data.prefetch(sx0, sy0, sx1, sy1);
     await this.data.syncTerrain(sx0, sy0, sx1, sy1);
-    this.env = this.data.environment(regionX, regionY);
+    this.env = this.data.environment(regionX, regionY); this.envTarget = undefined; this.envGoal = this.env;
     this.data.shadowLight = [...this.env.direction] as [number, number, number];
     const squares: [number, number][] = [];
     for (let sx = sx0; sx <= sx1; sx++) for (let sy = sy0; sy <= sy1; sy++) squares.push([sx, sy]);
@@ -152,7 +153,22 @@ export class SceneRenderer {
   /** Sets the lighting/fog record of the square the player stands in. */
   setEnvironment(sx: number, sy: number) {
     if (!this.data.hasTerrain(sx * 64, sy * 64)) return;
-    this.env = this.data.environment(sx, sy); this.data.shadowLight = [...this.env.direction] as [number, number, number];
+    const target = this.data.environment(sx, sy);
+    if (target === this.envGoal) return; this.envGoal = target;
+    // uba.a: the lighting/fog record changes linearly over 5000 ms (ii.b(5000, ...) when the player crosses into another square)
+    this.envFrom = this.env; this.envTarget = target; this.envStart = performance.now();
+    this.data.shadowLight = [...target.direction] as [number, number, number];
+  }
+  private envFrom: RegionEnvironment = DEFAULT_ENV; private envTarget: RegionEnvironment | undefined; private envStart = 0; private envGoal: RegionEnvironment | undefined;
+  private blendEnvironment(now: number) {
+    const to = this.envTarget; if (!to) return;
+    const f = Math.min(1, (now - this.envStart) / ENV_BLEND_MS), from = this.envFrom;
+    if (f >= 1) { this.env = to; this.envTarget = undefined; return; }
+    const mixRgb = (a: number, b: number) => { let o = 0; for (const sh of [16, 8, 0]) o |= Math.round(((a >> sh) & 255) * (1 - f) + ((b >> sh) & 255) * f) << sh; return o; };
+    const m = (a: number, b: number) => a + (b - a) * f;
+    this.env = { sunColor: mixRgb(from.sunColor, to.sunColor), ambient: m(from.ambient, to.ambient), sun: m(from.sun, to.sun), back: m(from.back, to.back),
+      direction: [m(from.direction[0], to.direction[0]), m(from.direction[1], to.direction[1]), m(from.direction[2], to.direction[2])],
+      fogColor: mixRgb(from.fogColor, to.fogColor), fogDensity: m(from.fogDensity, to.fogDensity), sky: to.sky };
   }
   /** GPU / cache memory counters for diagnostics (bytes are vertex + index buffers; shadow maps and the texture atlas are counted separately). */
   memory() {
@@ -368,10 +384,12 @@ export class SceneRenderer {
     this.ensureTarget(w, h, q.msaa);
     gl.bindFramebuffer(gl.FRAMEBUFFER, q.msaa ? this.msaaFbo! : null);
     gl.viewport(0, 0, w, h);
+    this.blendEnvironment(timeMs);
     const env = this.env;
+    // The 623 GL path draws no sky backdrop: clear colour = fog colour (kga.ja / ms.b). The region's six sky materials only form the
+    // reflection cube of water and environment-mapped materials (kga.a(IIIIII) -> hg/sa, used by the water shaders dca/em/mea).
     const fog = env.fogColor;
-    let clear: [number, number, number] = [((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255];
-    if (fog === 0) clear = [0.55, 0.68, 0.82]; // regions whose fog colour is black draw their sky box; stand-in sky tint until it is implemented
+    const clear: [number, number, number] = [((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255];
     gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
