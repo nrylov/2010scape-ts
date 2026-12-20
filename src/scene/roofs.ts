@@ -11,6 +11,8 @@ export const ROOF_FLAG = 4;
 /** camera pitch (radians above the horizon) below which the camera-to-player line also triggers roof removal (2560 / 8 / 2048 turn) */
 export const ROOF_PITCH_LIMIT = (2560 / 8 / 2048) * Math.PI * 2;
 const MAX_REGION = 20000;
+/** Options 'Remove roofs' (cs2 setter 6003 -> fp.eb, getter 6103): 1 Selectively runs the region logic below (fp.d == 2, mn.a); 0 Always makes mn.a return before marking anything, so no roof is hidden. Default (never stored) is Selectively. */
+export const roofRemovalFromPref = (v: number | undefined) => v !== 0;
 
 export interface RoofQuery {
   plane: number;

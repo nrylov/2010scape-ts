@@ -12,6 +12,7 @@ import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import type { ScriptStacks } from './ui/vm.ts';
+import { roofRemovalFromPref } from './scene/roofs.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
 import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
@@ -308,6 +309,7 @@ export class GameView {
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene;
     scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
+    scene.roofRemoval = roofRemovalFromPref(this.ui.commands.client.preference(6103)); // options 'Remove roofs' (6103)
     this.sceneCanvas.style.display = '';
     this.showLoading();
     this.layout();
@@ -424,7 +426,7 @@ export class GameView {
     for (const [g, v] of Object.entries(PREF_DEFAULTS)) if (Number(g) !== 6131 && Number(g) !== 6144) client.seedPreference(Number(g), v);
     for (const [g, v] of Object.entries(stored)) client.seedPreference(Number(g), v);
     client.seedPreference(SCREEN_SIZE_KEY, stored[SCREEN_SIZE_KEY] === 2 ? 2 : 1);
-    client.onPreference = (key, value) => { clientPrefs.set(key, value); if (key === 6101 && this.scene) this.scene.brightness = value; };
+    client.onPreference = (key, value) => { clientPrefs.set(key, value); if (key === 6101 && this.scene) this.scene.brightness = value; if (key === 6103 && this.scene) this.scene.roofRemoval = roofRemovalFromPref(value); };
     client.host.graphicsMode = () => this.quality === 'safe' ? 0 : 1;
     // 6031 selects the renderer (0 = safe/low detail, 1 = GL/high detail; other toolkits do not exist here, so 6131 stays and the script reports it);
     // 7001-7004 are the presets highest..lowest (fp.f/h/c): the top two map to high detail, the bottom two to low detail.

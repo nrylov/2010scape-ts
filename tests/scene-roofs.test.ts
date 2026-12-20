@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { hiddenRoofTiles, ROOF_PITCH_LIMIT, tileKey } from '../src/scene/roofs.ts';
+import { hiddenRoofTiles, ROOF_PITCH_LIMIT, roofRemovalFromPref, tileKey } from '../src/scene/roofs.ts';
 
 // a 5x5 room of flagged tiles (x 10..14, y 20..24) on plane 0
 const flags = (plane: number, x: number, y: number) => plane === 0 && x >= 10 && x <= 14 && y >= 20 && y <= 24 ? 4 : 0;
@@ -24,4 +24,10 @@ test('a low camera inside the room reveals the line to a player outdoors, a high
 test('unloaded squares are never flood filled', () => {
   const h = hiddenRoofTiles({ ...base, plane: 0, player: { x: 12, y: 22 }, loaded: x => x <= 12 })!;
   expect(h.has(tileKey(14, 22))).toBe(false);
+});
+
+test("options 'Remove roofs' (6103): 1 Selectively and the unset default run the region logic, 0 Always removes nothing", () => {
+  expect(roofRemovalFromPref(undefined)).toBe(true);
+  expect(roofRemovalFromPref(1)).toBe(true);
+  expect(roofRemovalFromPref(0)).toBe(false);
 });

@@ -155,6 +155,9 @@ export class LoginSession {
     setPrefBySetter(setter: number, value: number): boolean {
         const getter = SETTER_TO_GETTER[setter];
         if (getter === undefined) return false;
+        // 6035 (fp.Eb, set by the first-run graphics script 2710) has no getter of its own; this client maps it to 6103 ('Remove roofs', set by 6003), so it
+        // must not overwrite a value the player stored: only the first run takes it
+        if (setter === 6035 && this.storedPrefs.has(6103)) return true;
         this.prefs.set(getter, value);
         if (getter === 6129) this.prefs.set(6107, value);
         this.onPreferenceChange?.(getter, value);
@@ -164,7 +167,8 @@ export class LoginSession {
     /** W14: restore the persisted client preferences (only getters this client knows). */
     /** Sets a stored getter pref and notifies the host (persistence). */
     setPref(getter: number, value: number) { if (this.prefs.get(getter) === value) return; this.prefs.set(getter, value); this.onPreferenceChange?.(getter, value); }
-    loadPrefs(stored: Record<number, number>) { for (const [g, v] of Object.entries(stored)) if (Number(g) in PREF_DEFAULTS && Number(g) !== 6144) this.prefs.set(Number(g), v); }
+    private readonly storedPrefs = new Set<number>();
+    loadPrefs(stored: Record<number, number>) { for (const [g, v] of Object.entries(stored)) if (Number(g) in PREF_DEFAULTS && Number(g) !== 6144) { this.prefs.set(Number(g), v); this.storedPrefs.add(Number(g)); } }
 
     /** Called by the transport layer when the server answered a login attempt. */
     receiveResponse(code: number, extra = 0) {
