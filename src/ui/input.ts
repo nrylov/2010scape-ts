@@ -73,10 +73,25 @@ export class Rs623Input {
     press(x: number, y: number) { this.move(x, y); this.pointer.down = true; this.pressQueue.push({ x, y }); }
     release(x: number, y: number) { this.move(x, y); this.pointer.down = false; }
     wheelBy(delta: number) { this.wheel += delta > 0 ? 1 : -1; }
-    keyDown(awtCode: number, char: number, mods: number) {
+    keyDown(awtCode: number, char: number, mods: number, repeat = false) {
         const code = JAGEX_KEYS[awtCode] ?? 0;
+        if (code && !repeat) this.reportKey(code);
         if (code) { this.held.add(code); this.keyQueue.push({ code, char: 0, mods }); }
         if (char) this.keyQueue.push({ code: -1, char, mods });
+    }
+    /** Key presses are reported to the server once per cycle (client uba.a, packet 19: Jagex code + delay in 50 ms units); the server uses them for the dialogue shortcuts. */
+    private readonly reports: { code: number; delay: number }[] = [];
+    private lastReport = 0;
+    private reportKey(code: number) {
+        if (this.reports.length >= 75) return; // the client queues at most 75 per cycle (client.k)
+        const now = performance.now();
+        this.reports.push({ code, delay: this.lastReport ? Math.floor((now - this.lastReport) / 50) : 0 });
+        this.lastReport = now;
+    }
+    private flushKeyReports() {
+        if (!this.reports.length) return;
+        const batch = this.reports.splice(0);
+        this.host.out.keys(batch);
     }
     keyUp(awtCode: number) { const code = JAGEX_KEYS[awtCode]; if (code) this.held.delete(code); }
     blur() { this.held.clear(); this.pointer.down = false; }
@@ -223,6 +238,7 @@ export class Rs623Input {
         }
         // Keys: widget key bindings (ops/use) and onKey hooks.
         const keys = this.keyQueue; this.keyQueue = [];
+        this.flushKeyReports();
         if (hits.length) this.processKeys(hits, keys);
         for (const p of events) this.fire(p);
         this.stepDrag();

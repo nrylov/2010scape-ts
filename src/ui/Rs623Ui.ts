@@ -17,6 +17,7 @@ import type { ItemIconRenderer } from "./itemIconsImpl";
 import type { Huffman } from "../game/shared/huffman";
 import { parseChatPrefix } from "./chat";
 import { Rs623Outgoing, type Rs623Transport } from "./outgoing";
+import { InteractionCommands } from "../interaction/commands";
 import { Rs623Menu, MENU_FONT, MenuOp, mouseOverText, DEFAULT_SKIN_VALUES, type MenuSkin } from "./menu";
 import { Rs623Input, JK, type InputHost } from "./input";
 import type { WidgetModelRenderer } from "./modelHost";
@@ -158,6 +159,7 @@ export class Rs623Ui {
             openMenu: (m, x, y) => this.openMenuFor(m, x, y),
         };
         this.input = new Rs623Input(host);
+        if (options.gamePackets !== false) this.extensions.push(new InteractionCommands(this.out, () => this.runtime, cache).execute);
         this.stackedPointer = options.gamePackets === false;
         // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
         // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).
@@ -217,6 +219,16 @@ export class Rs623Ui {
             if (opcode === ServerOp.UpdateInvFull) {
                 const key = r.u16(); r.u8(); const count = r.u16(); const items: Item[] = [];
                 for (let i = 0; i < count; i++) { let amount = r.u8(); if (amount === 255) amount = r.i32(); const id = r.add16(); items.push(id ? { id: id - 1, amount } : null); }
+                this.inventories.set(key, items);
+            } else if (opcode === ServerOp.UpdateInvPartial) {
+                // u16 key, u8 flags, then per changed slot: smart slot, u16 id+1, [u8 amount (255 -> i32)] (empty slots carry no amount). W05: partial updates were never applied.
+                const key = r.u16(); r.u8(); const items: (Item | null)[] = [...(this.inventories.get(key) ?? [])];
+                while (r.remaining) {
+                    const slot = r.smart(), id = r.u16() - 1; let amount = 0;
+                    if (id >= 0) { amount = r.u8(); if (amount === 255) amount = r.i32(); }
+                    for (let i = items.length; i < slot; i++) items[i] = null;
+                    items[slot] = id >= 0 ? { id, amount } : null;
+                }
                 this.inventories.set(key, items);
             } else if (opcode === ServerOp.Skill) {
                 const id = r.u8(), level = r.u8(), xp = r.inverse32();
@@ -422,7 +434,7 @@ export class Rs623Ui {
             const char = ev.key.length === 1 && !ev.ctrlKey && !ev.altKey ? ev.key.charCodeAt(0) : 0;
             const typed = char >= 32 && char < 256 ? char : 0;
             if (!this.input.wantsKeys()) return;
-            this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0);
+            this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0, ev.repeat);
             this.lastKeyAt = performance.now(); // widget hooks run on the next input step; keep repainting until they settle
             const code = AWT[ev.keyCode] ?? ev.keyCode;
             if (typed || code === 10 || code === 8 || code === 127 || code === 9 || (ev.keyCode >= 112 && ev.keyCode <= 123)) { ev.stopImmediatePropagation(); ev.preventDefault(); }

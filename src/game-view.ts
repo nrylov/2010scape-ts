@@ -35,7 +35,8 @@ export class GameView {
     if (this.ui.canvas.style.display === 'none') return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       // Outside typing mode Enter only enters it (the empty Enter must not reach the chat scripts); inside, Enter submits and leaves it.
-      if (!this.typing) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); return; }
+      // A chatbox text-entry prompt (varc 5 != 0: enter amount/name/text, set by CS2 108-111) owns Enter: it must reach the prompt's onKey script (W05).
+      if (!this.typing && ((this.ui.runtime.varcs.get(5) ?? 0) === 0)) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); return; }
       this.typing = false; this.update(); return;
     }
     if (e.code === 'Escape') { this.typing = false; return; }

@@ -24,6 +24,8 @@ const dump = (id: number) => { const s = scripts.get(id); if (!s) return console
 for (const a of args) {
   if (a.startsWith('callers:')) { const id = Number(a.slice(8)); for (const [k, s] of scripts) s.opcodes.forEach((op, i) => { if (op === 40 && s.intOperands[i] === id) console.log('caller', k, 'at', i); }); }
   else if (a.startsWith('const:')) { const c = Number(a.slice(6)); for (const [k, s] of scripts) s.opcodes.forEach((op, i) => { if (op === 0 && s.intOperands[i] === c) console.log('script', k, 'pc', i, 'next', s.opcodes.slice(i + 1, i + 5).join(',')); }); }
+  else if (a.startsWith('str:')) { const q = a.slice(4); for (const [k, s] of scripts) s.stringOperands.forEach((o, i) => { if (o && o.includes(q)) console.log('script', k, 'pc', i, JSON.stringify(o)); }); }
+  else if (a === 'varc5') { for (const [k, s] of scripts) s.opcodes.forEach((op, i) => { if (op === 43 && s.intOperands[i] === 5) console.log('script', k, 'sets varc5 =', s.opcodes[i - 1] === 0 ? s.intOperands[i - 1] : '?'); }); }
   else if (a.startsWith('op:')) { const o = Number(a.slice(3)); for (const [k, s] of scripts) { const n = s.opcodes.filter(x => x === o).length; if (n) console.log('script', k, 'uses', o, n, 'x'); } }
   else dump(Number(a));
 }

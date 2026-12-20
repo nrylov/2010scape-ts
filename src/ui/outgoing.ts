@@ -12,7 +12,7 @@ export const ClientOp = {
     IfButton10: 0, IfButton6: 2, IfButton5: 4, IfButton9: 12, IfButton1: 13,
     IfButton2: 22, IfButton3: 23, IfButton7: 37, IfButton4: 43, IfButton8: 78,
     ResumeItem: 1, ResumeCount: 3, ResumePauseButton: 11, ChatFilters: 20, PublicChat: 34, Walk: 39,
-    CloseInterface: 42, DisplayMode: 58, KeepAlive: 83, ResumeString: 82, Keys: 19,
+    CloseInterface: 42, DisplayMode: 58, KeepAlive: 83, ResumeString: 82, ResumeName: 40, Keys: 19,
     ItemOnItem: 70, /** widget target on widget */
     Drag: 46, Command: 56, ChatType: 72,
 } as const;
@@ -24,7 +24,7 @@ for (let i = 0; i < 10; i++) ClientOpName.set(IF_BUTTON_OPS[i], `IfButton${i + 1
 /** Fixed (>=0) / variable (-1 byte, -2 short) body sizes of the opcodes above (client packet-sizes table). */
 export const CLIENT_SIZES: Readonly<Record<number, number>> = {
     0: 8, 2: 8, 4: 8, 12: 8, 13: 8, 22: 8, 23: 8, 37: 8, 43: 8, 78: 8,
-    1: 2, 3: 4, 11: 6, 19: -1, 20: 3, 34: -1, 39: 5, 42: 0, 46: 16, 56: -1, 58: 6, 70: 16, 72: 1, 82: -1, 83: 0,
+    1: 2, 3: 4, 11: 6, 19: -1, 20: 3, 40: -1, 34: -1, 39: 5, 42: 0, 46: 16, 56: -1, 58: 6, 70: 16, 72: 1, 82: -1, 83: 0,
 };
 
 export type Rs623Transport = (opcode: number, body: Uint8Array) => void;
@@ -52,6 +52,12 @@ export class Rs623Outgoing {
     resumePauseButton(hash: number, slot = -1) { this.send(ClientOp.ResumePauseButton, new Writer().addLe16(slot & 0xffff).inverse32(hash).finish()); }
     resumeCount(value: number) { this.send(ClientOp.ResumeCount, new Writer().i32(value).finish()); }
     resumeString(text: string) { this.send(ClientOp.ResumeString, new Writer().text(text).finish()); }
+    /** CS2 3105: name entered (client packet 40, var-byte string). */
+    resumeName(text: string) { this.send(ClientOp.ResumeName, new Writer().text(text).finish()); }
+    /** Key presses of one cycle (client uba.a, packet 19): u8 Jagex key code + u16 delay in 50 ms units per key. */
+    keys(presses: readonly { code: number; delay: number }[]) {
+        const w = new Writer(); for (const k of presses) w.u8(k.code).u16(Math.min(65535, k.delay)); this.send(ClientOp.Keys, w.finish());
+    }
     resumeItem(item: number) { this.send(ClientOp.ResumeItem, new Writer().u16(item).finish()); }
     /** Widget target on widget (use item on item / spell on item): i32 target hash, addLe16 used id, add16 used slot, addLe16 target id, le16 target slot, le32 used hash. */
     widgetOnWidget(usedHash: number, usedSlot: number, usedItem: number, targetHash: number, targetSlot: number, targetItem: number) {
