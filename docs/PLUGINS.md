@@ -26,6 +26,7 @@ export default {
 | `onCameraUpdate(dt)` | every frame, before the built-in camera step | return `true` to claim; use `ctx.setCamera` |
 | `onRender(g, dt)` | every frame after the 3D scene | draw with `g.ctx` (2D context) over the viewport in native pixels (`g.width` x `g.height`); canvas state is saved/restored around each plugin |
 | `onMenu(entries)` | when a scene menu is built | top row first (index 0 = left click). Mutate in place or return a new list; a throwing plugin leaves the menu untouched |
+| `onMenuReorder(entries, info)` | after the client built and reordered a menu for the pointer, before the left-click default / hover text / right-click menu | additive. `entries` top row first, ending with Cancel; mutate or return a new list (throwing restores it). `info = {modifiers: {shift, ctrl, alt}, pointer: {x, y}, targetMode}`; modifiers are read from the DOM key/mouse events at that moment (ctrl includes Cmd), `targetMode` = a "Use X ->" selection is active. Covers interface entries (inventory, bank...) and, over the 3D view, the combined list. May run several times per hover/click: keep edits idempotent. Interface entries carry `widgetId`, `group`, `component`, `slot`, `op` (1..10) next to `itemId`/`targetName`/`action`. Promoting an op 6..10 entry (action 1007, e.g. the inventory's Drop, op 8) to the top turns it into a plain op so the left click runs it (the client would only open the menu); the +2000 de-prioritisation is lifted as for `onMenu`. Changing the modifier refreshes the hover text at once |
 | `onServerPacket(op, body)` | after the client world applied it | read only |
 | `onClientPacket(op, body)` | before a packet is sent | read only (see policy) |
 | `onLogin()` / `onLogout()` | world entered / left | also `login`/`logout` events |
@@ -98,18 +99,20 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 | `xp-tracker` | off | `skill` event, `onRender` text/boxes, per-hour rate, config |
 | `npc-info` | off | `world.npcs` + defs, `actorToScreen`, `tile`, `hitsplat` event hit tracker |
 | `view-distance` | off | zoom beyond the original range (0.25..4, configurable limits, mouse wheel over the 3D view only, hotkeys `=`/`-`/`0` configurable, smoothed, remembered) and draw distance / fog multiplier / fog on-off. Enable it in the plugin panel (Alt+P); disabling restores the original limits and renderer |
+| `shift-drop` | off | `onMenuReorder` with modifiers: hold Shift (or Ctrl/Alt) and left-click an inventory item to run its own **Drop** option (hover text reads `Drop <item>`). Config: modifier key, mode (`hold-to-drop`, `drop-unless-held` = reverse, `always`), never-drop name list (comma separated, trailing `*` prefix), also bank-side inventory (763) / deposit box (11). Items without a Drop option (Destroy, Release, Use-only) and `Use X ->` target mode are untouched; dragging is unchanged (a drag never runs the default entry). The original 623 client has no shift-drop (shift only matters for the debug `shiftclick` console command and key bindings); Ctrl-click means run in the original, so Shift is the default. Bank views normally offer no Drop, so the bank setting only matters where one exists |
 | `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
 
 ## Host wiring (what was added outside `src/plugins/`)
 
 - `src/game-view.ts`: creates `PluginHost` (overlay layer, packet/mouse/interaction taps), calls `host.layout/frame/hookWorld/dispose`, emits public chat, `plugins.login()` on show.
 - `src/main.ts`: registers the shipped plugins, creates the panel and restores remembered dynamic plugins.
+- `src/ui/input.ts` (`Input.reorder`), `src/ui/Rs623Ui.ts` (`refreshMenuHover`, scene-entry reorder) and `src/plugins/menu-reorder.ts`: the `onMenuReorder` chain; `host.ts` sets `input.reorder` and tracks modifiers.
 - `src/menu/index.ts`: plugin entry views carry ids (`entryView`), and the de-prioritisation lift above.
 - `PluginHost` wraps `session.send`, `ui.input.perform`, `runtime.script` and the world's `onHit/onObject/onVar` callbacks (restored on dispose).
 
 ## Tests
 
-`tests/plugins.test.ts`, `plugins-settings.test.ts` (export/import/conflicts), `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-flow.ts`
+`tests/plugins.test.ts`, `plugins-settings.test.ts` (export/import/conflicts), `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-shift-drop.test.ts` (menu hook ordering, modifiers, items without Drop), `tests/plugins-shift-drop-flow.ts` (WebKit: panel entry, Shift+click drops, plain click wields; `local/shift-drop-*.png`), `tests/plugins-flow.ts`
 (WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`) and `tests/plugins-ui-flow.ts` (panel UI on the login screen and in game, screenshots `local/plugins-ui-*.png`).
 
 ## Known limits

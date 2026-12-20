@@ -50,6 +50,19 @@ export interface MenuEntry {
   targetName?: string;
   /** Entity index / loc id / ground item id (rm.r) and tile (rm.q, rm.s) of scene entries (read-only). */
   key?: number; tileX?: number; tileY?: number; itemId?: number;
+  /** Interface entries (kind 'widget', and Use/target entries of an interface): packed widget id (`group << 16 | component`), its group and component, the
+   *  item slot (`childIndex`) and the 1..10 option number of the entry (read-only; `op` is only set for option entries, not for Use). */
+  widgetId?: number; group?: number; component?: number; slot?: number; op?: number;
+}
+/** Keyboard modifiers held when the menu was built (at click time for a left click). `ctrl` includes Cmd on macOS. */
+export interface MenuModifiers { shift: boolean; ctrl: boolean; alt: boolean }
+/** Context of `onMenuReorder`. The list always covers the interfaces under the pointer (and the 3D view entries when the pointer is over the scene). */
+export interface MenuBuildInfo {
+  modifiers: MenuModifiers;
+  /** Pointer in native client pixels. */
+  pointer: { x: number; y: number };
+  /** An item/spell is selected (the client is in "Use X ->" target mode); plugins normally leave such menus alone. */
+  targetMode: boolean;
 }
 
 // ---- config ----
@@ -241,6 +254,10 @@ export interface Plugin extends PluginMeta {
   onRender?(g: OverlayGraphics, dtMs: number): void;
   /** Called when the menu for a world click is built (top row first): add/remove/reorder/swap entries in place or return a new list. */
   onMenu?(entries: MenuEntry[]): MenuEntry[] | void;
+  /** Final reorder hook: called after the client built and reordered the entries for the pointer (interfaces; also after the scene entries were
+   *  added) and before the left-click default (top entry) is chosen, hover text drawn or the menu opened. `entries` is top row first and ends
+   *  with Cancel; mutate in place or return a new list. May run several times per click/hover (idempotent edits only). Throwing restores the list. */
+  onMenuReorder?(entries: MenuEntry[], info: MenuBuildInfo): MenuEntry[] | void;
   /** Incoming game packets (opcode + body), read only. */
   onServerPacket?(opcode: number, body: Uint8Array): void;
   /** Outgoing packets, read only. With unsafe packets enabled and declared, returning 'drop' cancels the packet. */

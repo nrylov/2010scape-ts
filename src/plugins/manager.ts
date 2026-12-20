@@ -1,4 +1,4 @@
-import { CAMERA_BOUNDS, CAMERA_EXTENDED, RENDER_DEFAULTS, RENDER_LIMITS, type CameraLimits, type RenderSettings, type CameraState, type ConfigSchema, type ConfigValue, type KeyInfo, type MenuEntry, type MouseInfo, type OverlayGraphics, type Plugin, type PluginContext, type PluginEventName, type PluginEvents, type PluginMeta, type PluginPolicy } from './api.ts';
+import { CAMERA_BOUNDS, CAMERA_EXTENDED, RENDER_DEFAULTS, RENDER_LIMITS, type CameraLimits, type RenderSettings, type CameraState, type ConfigSchema, type ConfigValue, type KeyInfo, type MenuBuildInfo, type MenuEntry, type MouseInfo, type OverlayGraphics, type Plugin, type PluginContext, type PluginEventName, type PluginEvents, type PluginMeta, type PluginPolicy } from './api.ts';
 import { coerceField, loadValues, validateSchema } from './config.ts';
 import { menuApi } from './menu-api.ts';
 import { makeWidgetApi, makeWorldApi, type HostServices } from './world-api.ts';
@@ -254,6 +254,18 @@ export class PluginManager {
     }
     return out;
   }
+  /** `onMenuReorder` chain (see api.ts). Same isolation as `menu`: a throwing plugin leaves the list as it was. */
+  menuReorder(entries: MenuEntry[], info: MenuBuildInfo): MenuEntry[] {
+    let out = entries;
+    for (const e of this.active()) if (e.plugin.onMenuReorder) {
+      const snapshot = out.slice(), seq = this.errorSeq;
+      const r = this.safe(e, 'onMenuReorder', () => e.plugin.onMenuReorder!(out, info));
+      if (this.errorSeq !== seq) { out.length = 0; out.push(...snapshot); }
+      else if (Array.isArray(r)) out = r as MenuEntry[];
+    }
+    return out;
+  }
+  hasMenuReorder() { return this.entries.some(e => e.running && !!e.plugin.onMenuReorder); }
   serverPacket(op: number, body: Uint8Array) { for (const e of this.active()) if (e.plugin.onServerPacket) this.safe(e, 'onServerPacket', () => e.plugin.onServerPacket!(op, body)); }
   /** Outgoing packet. Returns true when the packet must be dropped (only unsafe plugins may drop, and only while the policy allows it). */
   clientPacket(op: number, body: Uint8Array): boolean {

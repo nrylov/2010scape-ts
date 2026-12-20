@@ -75,7 +75,7 @@ test('npc info overlay labels nearby NPCs from their definitions and tracks dama
 });
 test('the shipped set is wasd (on) plus three opt-in samples', () => {
   const m = new PluginManager(); for (const p of builtinPlugins()) m.register(p);
-  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false], ['view-distance', false]]);
+  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', false], ['npc-info', false], ['fps-meter', false], ['view-distance', false], ['shift-drop', false]]);
   for (const p of m.list()) { expect(p.version).toBeTruthy(); expect(p.tags?.length).toBeGreaterThan(0); expect(p.description).toBeTruthy(); }
 });
 

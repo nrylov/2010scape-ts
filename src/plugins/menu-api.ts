@@ -20,10 +20,11 @@ export const menuEntryId = (action: number, option: string) => `${menuKind(actio
 export const targetName = (t: string) => t.replace(/<[^>]*>/g, '').replace(/\s*\(level: \d+\)\s*$/i, '').trim();
 
 /** Plugin-facing view of a built-in entry. `run` stays bound to the real entry. */
-export function entryView(e: { option: string; target: string; action: number; key: number; q: number; s: number; item: number }, run: () => void): MenuEntry {
-  const kind = menuKind(e.action), scene = kind === 'npc' || kind === 'player' || kind === 'loc' || kind === 'ground' || kind === 'examine' || kind === 'walk' || kind === 'use';
+export function entryView(e: { option: string; target: string; action: number; key: number; q: number; s: number; item: number; widget?: unknown }, run: () => void): MenuEntry {
+  const kind = menuKind(e.action), wid = e.widget !== undefined, scene = !wid && (kind === 'npc' || kind === 'player' || kind === 'loc' || kind === 'ground' || kind === 'examine' || kind === 'walk' || kind === 'use');
   return { id: `${kind}:${slug(e.option)}`, kind, option: e.option, target: e.target, targetName: targetName(e.target), action: e.action, key: e.key,
-    tileX: scene ? e.q : undefined, tileY: scene ? e.s : undefined, itemId: e.item >= 0 ? e.item : undefined, run };
+    tileX: scene ? e.q : undefined, tileY: scene ? e.s : undefined, itemId: e.item >= 0 ? e.item : undefined, run,
+    ...(wid ? { widgetId: e.s, group: e.s >>> 16, component: e.s & 0xffff, slot: e.q, op: (e.action % 2000 === 59 || e.action % 2000 === 1007) ? e.key : undefined } : {}) };
 }
 
 type Match = string | ((e: MenuEntry) => boolean);

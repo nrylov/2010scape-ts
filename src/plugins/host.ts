@@ -3,6 +3,7 @@ import type { MenuDefs } from '../menu/defs.ts';
 import type { SceneRenderer } from '../render/index.ts';
 import type { Rs623Ui } from '../ui/Rs623Ui.ts';
 import type { MouseInfo } from './api.ts';
+import { reorderForPlugins } from './menu-reorder.ts';
 import { menuEntryId, menuKind, targetName } from './menu-api.ts';
 import type { PluginManager } from './manager.ts';
 import { WorldObserver } from './observer.ts';
@@ -45,11 +46,29 @@ export class PluginHost {
     const input = ui.input, perform = input.perform.bind(input);
     input.perform = e => { plugins.interact({ id: menuEntryId(e.action, e.option), kind: menuKind(e.action), option: e.option, target: e.target, targetName: targetName(e.target), action: e.action }); perform(e); };
     this.offs.push(() => { input.perform = perform; });
+    // Final menu reorder (plugins' onMenuReorder): modifiers come from the DOM events themselves (the widget key queue only sees keys while a widget wants them).
+    input.reorder = (entries, x, y) => reorderForPlugins(plugins, entries, { modifiers: { ...this.mods }, pointer: { x, y }, targetMode: !!input.target });
+    this.offs.push(() => { input.reorder = undefined; });
+    this.modifierListeners();
     // CS2 scripts started by the interface runtime.
     const rt = ui.runtime, script = rt.script.bind(rt);
     rt.script = inv => { this.observer.script(inv); return script(inv); };
     this.offs.push(() => { rt.script = script; });
     this.mouseListeners();
+  }
+
+  /** Shift/Ctrl/Alt as of the last key or mouse event (blur clears). */
+  private readonly mods = { shift: false, ctrl: false, alt: false };
+  private setMods(e: KeyboardEvent | MouseEvent) {
+    const m = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey };
+    if (m.shift === this.mods.shift && m.ctrl === this.mods.ctrl && m.alt === this.mods.alt) return;
+    Object.assign(this.mods, m);
+    if (this.o.plugins.hasMenuReorder()) this.o.ui.refreshMenuHover();
+  }
+  private modifierListeners() {
+    const on = (e: Event) => this.setMods(e as KeyboardEvent), blur = () => { this.mods.shift = this.mods.ctrl = this.mods.alt = false; };
+    for (const n of ['keydown', 'keyup', 'mousedown', 'mousemove']) { window.addEventListener(n, on, true); this.offs.push(() => window.removeEventListener(n, on, true)); }
+    window.addEventListener('blur', blur); this.offs.push(() => window.removeEventListener('blur', blur));
   }
 
   private mouseListeners() {

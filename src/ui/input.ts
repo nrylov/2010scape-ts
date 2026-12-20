@@ -58,6 +58,8 @@ export class Rs623Input {
     private pressQueue: { x: number; y: number }[] = [];
     private wheel = 0;
     private keyQueue: { code: number; char: number; mods: number }[] = [];
+    /** Plugin hook (src/plugins/host.ts): final reorder of a finished menu (bottom -> top) for the pointer position. */
+    reorder?: (entries: MenuEntry[], x: number, y: number) => MenuEntry[];
     /** Set by the host while typed characters must not reach the widgets' key hooks (chat gated behind Enter; key codes still pass). */
     textBlocked = false;
     private readonly held = new Set<number>();
@@ -146,6 +148,7 @@ export class Rs623Input {
             this.addWidgetEntries(menu, h.widget);
         }
         menu.finalize();
+        if (this.reorder) menu.entries = this.reorder(menu.entries, x, y);
         return menu;
     }
 

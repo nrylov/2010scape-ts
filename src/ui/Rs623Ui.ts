@@ -365,6 +365,8 @@ export class Rs623Ui {
         }
         return false;
     }
+    /** Rebuilds the mouse-over text now (a modifier key changed while the pointer rests; plugin menu reorders may depend on it). */
+    refreshMenuHover() { if (!this.menu.open) { this.refreshHover(); this.dirty = true; } }
     private hoverText: string | undefined;
     private hoverMenu = new Rs623Menu();
     /** Recomputes the mouse-over text (top menu entry + "N more options") for the pointer position. */
@@ -398,8 +400,10 @@ export class Rs623Ui {
     private skinValues(): readonly number[] { const g = this.runtime.state.graphicsSprites; return g.length >= 11 ? g : DEFAULT_SKIN_VALUES; }
     /** Entries of the 3D view (src/menu pipeline, insertion order) are appended to the widget entries, then the list is reordered (R5). */
     private addSceneEntries(menu: Rs623Menu) {
-        for (const e of this.sceneMenu?.() ?? []) menu.add(e);
+        const scene = this.sceneMenu?.() ?? [];
+        for (const e of scene) menu.add(e);
         menu.finalize();
+        if (scene.length && this.input.reorder) menu.entries = this.input.reorder(menu.entries, this.input.pointer.x, this.input.pointer.y);
     }
     /**
      * Mouse and key input is captured on the stage (the 2D canvas itself is click-through) so events over the
