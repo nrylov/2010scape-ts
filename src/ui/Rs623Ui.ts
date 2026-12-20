@@ -22,6 +22,7 @@ import { Rs623Menu, MENU_FONT, MenuOp, mouseOverText, DEFAULT_SKIN_VALUES, type 
 import { Rs623Input, JK, type InputHost } from "./input";
 import type { WidgetModelRenderer } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
+import { minimapClickTile } from "./minimapClick";
 
 /** Game-side providers for what the cache widgets draw from live state (models, minimap). */
 export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource }
@@ -84,13 +85,16 @@ export class Rs623Ui {
     /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
     sceneMenu?: () => import("../menu/model").MenuEntry[] | undefined;
     /** Left click on the minimap (content type 1338): the host walks to the clicked world tile. */
-    onMinimapWalk?: (x: number, y: number) => void;
-    private minimapTileAt(px: number, py: number): { x: number; y: number } | undefined {
+    onMinimapWalk?: (x: number, y: number, yaw: number, fineX: number, fineY: number) => void;
+    private minimapTileAt(px: number, py: number): { x: number; y: number; yaw: number; fineX: number; fineY: number } | undefined {
         const h = this.painter.hits.find((q) => q.widget.contentType === 1338 && px >= q.x && py >= q.y && px < q.x + q.w && py < q.y + q.h);
         const snap = h && this.providers?.minimap?.snapshot();
         if (!h || !snap) return undefined;
-        const dx = px - (h.x + h.w / 2), dy = py - (h.y + h.h / 2), a = -snap.yaw / 326.11, sin = Math.sin(a), cos = Math.cos(a);
-        return { x: Math.floor(snap.worldX + (dx * cos + dy * sin) / snap.zoom), y: Math.floor(snap.worldY - (-dx * sin + dy * cos) / snap.zoom) };
+        const lx = px - h.x, ly = py - h.y;
+        if (!this.painter.minimapMaskHit(h.widget, h.w, h.h, lx, ly)) return undefined; // client.java:1738: row extents of the mask sprite
+        const fineX = Math.floor(snap.worldX * 512), fineY = Math.floor(snap.worldY * 512);
+        const t = minimapClickTile({ lx, ly, width: h.w, height: h.h, yaw: snap.yaw, fineX, fineY });
+        return { ...t, yaw: snap.yaw, fineX, fineY };
     }
     /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
     membersWorld: () => boolean = () => false;
@@ -426,7 +430,7 @@ export class Rs623Ui {
             if (!over) { return; }
             swallow(ev);
             const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
-            if (mt) { this.onMinimapWalk!(mt.x, mt.y); return; }
+            if (mt) { this.onMinimapWalk!(mt.x, mt.y, mt.yaw, mt.fineX, mt.fineY); return; }
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
             if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click

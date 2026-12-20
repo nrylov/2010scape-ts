@@ -11,6 +11,7 @@ import type { InterfaceState, WidgetInstance } from "./state";
 import type { ItemIconProvider } from "./itemIcons";
 import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
+import { minimapToScreen } from "./minimapClick";
 
 export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
 
@@ -125,7 +126,7 @@ export interface PainterServices {
 const NAME_ICONS_SPRITE = 1455;
 
 const CONTENT_MINIMAP = 1338, CONTENT_COMPASS = 1339;
-const YAW_TO_RAD = 1 / 326.11;
+const YAW_TO_RAD = (2 * Math.PI) / 2048;
 
 interface ModelEntry { key: string; draw?: ModelDraw; frame: number; cycles: number; lastNow: number; retryAt: number }
 
@@ -358,6 +359,29 @@ export class Painter {
         ctx.drawImage(sc, x + ((ww - mw) >> 1), y + ((hh - mh) >> 1));
     }
 
+    private readonly maskRows = new Map<number, { x0: number; x1: number }[]>();
+    /** client.java:1738: the pointer must lie inside the mask sprite's opaque extent on its row (widget-local pixel). */
+    minimapMaskHit(w: WidgetInstance, ww: number, hh: number, lx: number, ly: number): boolean {
+        const entry = this.sprites.get(w.sprite), f = entry?.sheet.frames[0], fc = entry?.frames[0] as HTMLCanvasElement | undefined;
+        if (!entry || !f || !fc) return true;
+        const mw = entry.sheet.width, mh = entry.sheet.height;
+        let rows = this.maskRows.get(w.sprite);
+        if (!rows) {
+            rows = [];
+            const d = fc.getContext("2d")?.getImageData(0, 0, fc.width, fc.height);
+            for (let y = 0; y < mh; y++) {
+                let x0 = -1, x1 = -1;
+                const fy = y - f.offsetY;
+                if (d && fy >= 0 && fy < fc.height) for (let x = 0; x < fc.width; x++) if (d.data[(fy * fc.width + x) * 4 + 3] > 0) { if (x0 < 0) x0 = x; x1 = x; }
+                rows.push(x0 < 0 ? { x0: 1, x1: 0 } : { x0: x0 + f.offsetX, x1: x1 + f.offsetX });
+            }
+            this.maskRows.set(w.sprite, rows);
+        }
+        const mx = lx - ((ww - mw) >> 1), my = ly - ((hh - mh) >> 1);
+        if (my < 0 || my >= mh) return false;
+        const r = rows[my]; return mx >= r.x0 && mx <= r.x1;
+    }
+
     private paintMinimap(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
         this.animating = true;
         const snap = this.s.minimap!.snapshot();
@@ -375,10 +399,9 @@ export class Painter {
             }
             c.restore();
             // Upright sprites placed on rotated positions (function icons, dots).
-            const sin = Math.sin(-snap.yaw * YAW_TO_RAD), cos = Math.cos(-snap.yaw * YAW_TO_RAD);
             const place = (tx: number, ty: number) => {
-                const rx = (tx - snap.worldX) * Z, ry = (snap.worldY - ty) * Z;
-                return { x: cx + rx * cos - ry * sin, y: cy + rx * sin + ry * cos };
+                const p = minimapToScreen(snap.yaw, snap.worldX, snap.worldY, tx, ty);
+                return { x: Math.floor(cx) + p.x, y: Math.floor(cy) + p.y };
             };
             const radius = Math.min(mw, mh) / 2 + 8;
             for (const i of snap.icons) {
@@ -398,7 +421,7 @@ export class Painter {
             }
             if (snap.flag) {
                 const p = place(snap.flag.x + 0.5, snap.flag.y + 0.5), fl = this.sprites.get(1222), ff = fl?.sheet.frames[0], fcv = fl?.frames[0];
-                if (ff && fcv) c.drawImage(fcv, Math.round(p.x - 2 + ff.offsetX), Math.round(p.y - fl!.sheet.height + ff.offsetY));
+                if (ff && fcv) c.drawImage(fcv, Math.round(p.x - fl!.sheet.width / 2 + ff.offsetX), Math.round(p.y - fl!.sheet.height / 2 + ff.offsetY));
             }
             c.fillStyle = "#fff"; c.fillRect(Math.round(cx) - 1, Math.round(cy) - 1, 3, 3); // local player
         });

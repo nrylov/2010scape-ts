@@ -17,6 +17,7 @@ import { SceneMenu } from './menu/index.ts';
 import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
 import type { PlayerOption } from './menu/scene.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
+import { minimapWalkTail } from './ui/minimapClick.ts';
 import type { PluginManager } from './plugins/manager.ts';
 import { PluginHost } from './plugins/host.ts';
 import type { KeyInfo } from './plugins/api.ts';
@@ -146,7 +147,7 @@ export class GameView {
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
-    this.ui.onMinimapWalk = (x, y) => { this.setFlag(x, y); this.session.walk(x, y); };
+    this.ui.onMinimapWalk = (x, y, yaw, fx, fy) => { const w = this.session.world; this.setFlag(x, y); this.session.minimapWalk(x, y, minimapWalkTail(yaw, fx - w.baseX * 512, fy - w.baseY * 512)); };
     window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());

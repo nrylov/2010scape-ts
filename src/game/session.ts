@@ -240,6 +240,11 @@ export class Session {
     this.send(ClientOp.Walk, new Writer().u8(run ? 1 : 0).add16(x).u16(y).finish());
   }
 
+  /** Minimap click walk (client uba.java action 60 key 1): the walk bytes plus 13 minimap state bytes, local fine position r/s. */
+  minimapWalk(x: number, y: number, tail: number[], run = false) {
+    this.send(ClientOp.MinimapWalk, new Writer().u8(run ? 1 : 0).add16(x).u16(y).raw(Uint8Array.from(tail)).finish());
+  }
+
   command(text: string) {
     this.send(ClientOp.Command, new Writer().u8(0).u8(0).text(text).finish());
   }
