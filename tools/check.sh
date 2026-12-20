@@ -14,5 +14,5 @@ echo "== unit tests"; bun test tests/*.test.ts || { echo "FAIL unit tests"; FAIL
 if [ "$QUICK" = 0 ]; then
   echo "== WebKit flows ($SET)"; bun tools/run-flows.ts --set "$SET" || FAIL=1
 fi
-[ "$FAIL" = 0 ] && echo "PASS check ($SET)" || echo "FAIL check ($SET)"
+L=$SET; [ "$QUICK" = 1 ] && L=quick; [ "$FAIL" = 0 ] && echo "PASS check ($L)" || echo "FAIL check ($L)"
 exit $FAIL
