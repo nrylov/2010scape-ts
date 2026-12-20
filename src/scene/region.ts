@@ -9,7 +9,7 @@
 import type { ReferenceTable } from '../cache/reference.ts';
 import { nameHash } from '../cache/reference.ts';
 import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHsl, packHsl, rgbToHsl } from './color.ts';
-import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, generatedHeight, tileIndex, DEFAULT_ENV,
+import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, decodeUnderwaterTerrain, generatedHeight, tileIndex, DEFAULT_ENV,
   type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
 import { decodeModel, texMapIndex, type DecodedModel } from './model.ts';
 import { SceneReader } from './binary.ts';
@@ -17,7 +17,7 @@ import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type Contou
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
-import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
+import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, VertexWriter, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -27,7 +27,7 @@ export interface SceneCache {
 
 const TILE = 128;
 /** overlay id without a definition: the legacy grey the classic builder used */
-const MISSING_OVERLAY: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0, waterOpacity: 16, hsl: 0x421, hidden: false, textureScale: 128, blend: false, priority: 8 };
+const MISSING_OVERLAY: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0, waterOpacity: 16, waterBias: 127, hsl: 0x421, hidden: false, textureScale: 128, blend: false, priority: 8 };
 const BLEND = 5;
 /**
  * Gamma of the GL toolkit's HSL palette `aj.n` (623-clean-cfr am.a(1333): pow(channel, 0.7 + random(-0.015, 0.015))), which every GL
@@ -152,6 +152,50 @@ export class SceneData {
 
   constructor(readonly cache: SceneCache, readonly options: RegionOptions = {}) {}
 
+  /**
+   * HD underwater scene (vr: `cs.c = new js(1, ..)` from `um`/`ul`, built when the toolkit supports it and water detail is high): the river /
+   * sea bed below the transparent shader-4 water surface, plus the underwater locs (bridge pillars, sea weed, rocks). Its ground and locs are
+   * tinted towards the surface overlay's water colour by depth (sda vertex programs, see `bedTint`). Set by the renderer (high preset).
+   */
+  underwaterScene = true;
+  /** set on the underwater scene: the surface scene it lies under */
+  bedOf?: SceneData;
+  private bed?: SceneData;
+  /** The underwater scene of this (surface) scene, sharing the definition / model caches. */
+  bedScene(): SceneData {
+    if (!this.bed) {
+      const b = new SceneData(this.cache, { ...this.options, keys: undefined });
+      b.bedOf = this; b.shadows = false;
+      b.underlays = this.underlays; b.overlays = this.overlays; b.locTypes = this.locTypes; b.models = this.models; b.locMeshes = this.locMeshes; b.varbitDefs = this.varbitDefs; b.mapTable = this.mapTable;
+      this.bed = b;
+    }
+    return this.bed;
+  }
+  /** Whether a surface tile or one of its 8 neighbours (plane 0) is HD water (shader 2/4 overlay): only there the bed can be seen. */
+  private nearSurfaceWater(x: number, y: number, overlays: Map<number, Overlay>): boolean {
+    const m = this.options.materials; if (!m) return false;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const id = this.field('overlays', 0, x + dx, y + dy) - 1; if (id < 0) continue;
+      const o = overlays.get(id); if (o && m.isWater(o.textureId)) return true;
+    }
+    return false;
+  }
+  /**
+   * Underwater tint of a bed vertex (sda programs 1/2 for the ground with ah = MAX: per-vertex depth; 3/4 for locs: depth below the
+   * water plane): fogFactor.y = depth / Ef + Og / 255 (Ef = 8 * qm.b = 32 * overlay op 14, Og = op 16 of the surface tile: ks -> ev.a ->
+   * ka/gd/gp), clamped, looked up in the 2-texel alpha ramp (0 -> 255, linear, clamped: t = 2 f - 0.5) and used to INTERPOLATE the lit,
+   * textured colour towards the water colour (unit 1, constant colour = op 13). Tiles without a surface overlay have colour 0 / Ef 0
+   * (the arrays' defaults): fully tinted black; they lie under the bank and are not visible. Depth in client units (4 x ours).
+   */
+  private bedTint(tx: number, ty: number, x: number, y: number, z: number, overlays: Map<number, Overlay>): { colour: number; t: number } {
+    const s = this.bedOf!;
+    const id = s.field('overlays', 0, tx, ty) - 1, o = id >= 0 ? overlays.get(id) : undefined;
+    if (!o || o.waterOpacity <= 0) return { colour: o?.waterColor ?? 0, t: 255 };
+    const depth = 4 * (y - s.planeGroundHeight(0, x, z));
+    const f = Math.min(1, Math.max(0, depth / (32 * o.waterOpacity) + o.waterBias / 255));
+    return { colour: o.waterColor, t: Math.round(Math.min(1, Math.max(0, 2 * f - 0.5)) * 255) };
+  }
+
   private groupFor(prefix: string, sx: number, sy: number) {
     this.mapTable ??= this.cache.table(5);
     return this.mapTable.then(t => t.names.get(nameHash(`${prefix}${sx}_${sy}`)));
@@ -171,9 +215,9 @@ export class SceneData {
       p = (async () => {
         if (sx < 0 || sy < 0 || sx > 255 || sy > 255) return undefined;
         try {
-          const g = await this.groupFor('m', sx, sy); if (g === undefined) return undefined;
+          const g = await this.groupFor(this.bedOf ? 'um' : 'm', sx, sy); if (g === undefined) return undefined;
           const f = await this.cache.files(5, g); const bytes = f.get(0) ?? f.values().next().value;
-          return bytes ? time('decodeTerrain', () => decodeTerrain(bytes)) : undefined;
+          return bytes ? time('decodeTerrain', () => (this.bedOf ? decodeUnderwaterTerrain : decodeTerrain)(bytes)) : undefined;
         } catch (e) { this.diagnostics.push(`terrain ${sx}_${sy}: ${(e as Error).message}`); return undefined; } // a square that fails to load is empty, never fatal
       })();
       this.terrains.set(key, p);
@@ -193,12 +237,13 @@ export class SceneData {
     const key = (sx << 8) | sy;
     // outside the server's region window there is no key, so nothing to decrypt: the original client never reads these landscapes
     if (this.options.keys && !this.options.keys.has(key)) return Promise.resolve([]);
+    const bed = !!this.bedOf; // underwater locs `ul<x>_<y>` are not encrypted (vr: kba.J.b(0, gq.G[n], ..) without a key)
     let p = this.placementsCache.get(key);
     if (!p) {
       p = (async () => {
         try {
-          const g = await this.groupFor('l', sx, sy); if (g === undefined) return [];
-          const f = await this.cache.files(5, g, this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
+          const g = await this.groupFor(bed ? 'ul' : 'l', sx, sy); if (g === undefined) return [];
+          const f = await this.cache.files(5, g, bed ? undefined : this.options.keys?.get(key)); const bytes = f.get(0) ?? f.values().next().value;
           return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
         } catch (e) { this.diagnostics.push(`locs ${sx}_${sy}: ${(e as Error).message}`); return []; }
       })();
@@ -406,15 +451,25 @@ export class SceneData {
    * Meshes one render level of a map square (level = plane 0..3 after bridge / "ground level" flag adjustments, see levelOf): the tiles and
    * locs that belong to that level, each triangle tagged with its tile for roof removal. Level 0 also carries the scenery-shadow coverage.
    */
-  async buildSquare(sx: number, sy: number, plane = 0): Promise<SquareMesh> {
+  async buildSquare(sx: number, sy: number, plane = 0, into?: { opaque: VertexWriter; alpha: VertexWriter; mesh: { minY: number; maxY: number } }): Promise<SquareMesh> {
     const ox = sx * 64, oy = sy * 64;
     const [underlays, overlays] = await this.floors();
     const placements = (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
     await this.warmModels(sx, sy, plane, placements);
     // neighbouring squares' loc placements also spill into this square only for large objects; ignored (objects are
     // drawn by the square that owns their origin tile).
-    const opaque = new VertexWriter(), alpha = new VertexWriter();
-    const mesh = { minY: 1e9, maxY: -1e9 };
+    const opaque = into?.opaque ?? new VertexWriter(), alpha = into?.alpha ?? new VertexWriter();
+    const mesh = into?.mesh ?? { minY: 1e9, maxY: -1e9 };
+    // the underwater scene of this square goes first into the same buffers (opaque, drawn before the transparent water surface)
+    let bedAnimated: import('../effects/types.ts').AnimLoc[] = [];
+    if (plane === 0 && !this.bedOf && this.underwaterScene && !this.dynamicMode && this.options.materials) {
+      const bed = this.bedScene();
+      try {
+        await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy);
+        await bed.buildSquare(sx, sy, 0, { opaque, alpha, mesh });
+        bedAnimated = bed.animLocs.get(sx << 8 | sy) ?? [];
+      } catch (e) { this.diagnostics.push(`underwater ${sx}_${sy}: ${(e as Error).message}`); }
+    }
     const pal = hslPalette(0.8), palUnlit = hslPalette(UNLIT_BRIGHTNESS);
     const materials = this.options.materials;
 
@@ -486,6 +541,7 @@ export class SceneData {
     // --- terrain
     const originX = ox * TILE, originZ = oy * TILE;
     const emit = (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number, lightScale = 1) => {
+      if (this.bedOf) { const tint = this.bedTint(ox + (w.tag & 63), oy + (w.tag >> 6), x, y, z, overlays); baked = tint.colour; a = tint.t; flags |= FLAG_UNDERWATER; }
       const gy = -y;
       if (gy < mesh.minY) mesh.minY = gy; if (gy > mesh.maxY) mesh.maxY = gy;
       w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags, lightScale);
@@ -529,6 +585,7 @@ export class SceneData {
     for (let x = ox; x < ox + 64; x++) for (let y = oy; y < oy + 64; y++) {
       if (y === oy) await slice();
       opaque.tag = alpha.tag = (x & 63) | ((y & 63) << 6);
+      if (this.bedOf) { if (this.bedOf.nearSurfaceWater(x, y, overlays)) time('mesh.tile', () => this.emitTile(x, y, 0, blendOf(0), NB, bx0, by0, underlays, overlays, opaque, alpha, emit, pal, palUnlit, getOcc, tileLight, materials)); continue; }
       for (let tp = plane; tp <= 3; tp++) {
         if (this.levelOf(tp, x, y) !== plane) continue;
         if (tp > 0 && !this.field('underlays', tp, x, y) && !this.field('overlays', tp, x, y)) continue;
@@ -538,7 +595,7 @@ export class SceneData {
 
     // --- locs
     const particleEmitters: { type: number; tri: number[] }[] = [];
-    const animated: import('../effects/types.ts').AnimLoc[] = [];
+    const animated: import('../effects/types.ts').AnimLoc[] = [...bedAnimated];
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
@@ -553,6 +610,7 @@ export class SceneData {
 
     // --- scenery shadows (GL toolkit only; plane 0 ground, ks.a: flag 0x10 for plane 0): silhouettes of shadow-casting locs
     let shadow: Uint8Array | undefined;
+    if (into) return undefined as unknown as SquareMesh; // underwater scene: written into the surface square's buffers
     if (plane === 0 && this.shadows) {
       shadow = new Uint8Array(SHADOW_SIZE * SHADOW_SIZE);
       const [dx, dy, dz] = this.shadowLight;
@@ -602,6 +660,10 @@ export class SceneData {
     if (shape === 0 && !own) shape = 12;
     const ownDef = own;
     if (own && own.hidden) own = undefined; // colour absent (e == -1): the overlay part of the tile is a hole
+    // underwater scene: the bed's shore tiles carry the magenta overlay 41 over the part that lies under the bank; a hole there showed the
+    // clear colour through the water along every bank (the reference shows the bed). Unverified in sm (a -1 vertex colour is not skipped
+    // there); drawn as a whole underlay tile, which the depth tint colours anyway.
+    if (this.bedOf && ownDef?.hidden) shape = 12;
     const bl3 = !!own && own.blend && underlayId >= 0 && shape !== 0;
     const uid = (dx: number, dy: number) => this.field('underlays', tp, x + dx, y + dy);
     if (shape === 0 || shape === 12) { // plain tile: the diagonal follows the surrounding underlay ids, then the corner heights
@@ -799,6 +861,10 @@ export class SceneData {
           if (mirrored) { faceUv[o] = m.faceUv[s + 4]; faceUv[o + 1] = m.faceUv[s + 5]; faceUv[o + 2] = m.faceUv[s + 2]; faceUv[o + 3] = m.faceUv[s + 3]; faceUv[o + 4] = m.faceUv[s]; faceUv[o + 5] = m.faceUv[s + 1]; }
           else for (let j = 0; j < 6; j++) faceUv[o + j] = m.faceUv[s + j];
         }
+        if (mirrored && tex[fo + i] !== -1 && texCoord[fo + i] === -1 && Number.isNaN(faceUv[(fo + i) * 6])) {
+          // ji.FA mirrors after the uvs exist (swaps corners a and c): the fixed no-mapping corners a (0,1), b (1,1), c (0,0) swap too
+          faceUv.set([0, 0, 1, 1, 0, 1], (fo + i) * 6);
+        }
       }
       if (m.texP) for (let i = 0; i < m.texP.length; i++) { texP.push(m.texP[i] + vo); texM.push(m.texM![i] + vo); texN.push(m.texN![i] + vo); }
       vo += m.x.length; fo += m.a.length;
@@ -832,7 +898,7 @@ export class SceneData {
   private emitLoc(m: LocMesh, px: number, py: number, pz: number, spec: ContourSpec | null, opaque: VertexWriter, alpha: VertexWriter, emit: (...a: any[]) => void, flags = 0) {
     const contour = spec && makeContour(spec, boundsOf(m.x, m.y, m.z, m.faces * 3)), v = [0, 0, 0];
     for (let f = 0; f < m.faces; f++) {
-      const w = m.alpha[f] < 255 ? alpha : opaque;
+      const w = m.alpha[f] < 255 && !this.bedOf ? alpha : opaque; // underwater faces carry the tint in their alpha byte: opaque
       for (let k = 0; k < 3; k++) {
         const i = f * 3 + k;
         let x = m.x[i], y = m.y[i], z = m.z[i];
@@ -857,10 +923,6 @@ export class SceneData {
 /**
  * ji.S + ji.a(tm, boolean) + tm.a: a model's shadow sprite is the binary coverage of its faces with transparency <= 128 that face
  * the projection, every vertex projected along the sun onto the ground plane (x - y * fh >> 8, z - y * Zg >> 8, model-local y) and
-        if (mirrored && tex[fo + i] !== -1 && texCoord[fo + i] === -1 && Number.isNaN(faceUv[(fo + i) * 6])) {
-          // ji.FA mirrors after the uvs exist (swaps corners a and c): the fixed no-mapping corners a (0,1), b (1,1), c (0,0) swap too
-          faceUv.set([0, 0, 1, 1, 0, 1], (fo + i) * 6);
-        }
  * quantised to 32 client units (8 scene units); cu/he.a add the sprites into the ground's shadow map. `ox`/`oz` = loc origin in
  * shadow-map space (scene units).
  */

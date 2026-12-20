@@ -1,18 +1,19 @@
 /** GPU side of the HD water (see water.ts): the 3D normal volume and the sky reflection cube of the current region environment. */
 import type { TextureAtlas } from './textures.ts';
-import { WATER_DEPTH, WATER_SIZE, waterHeightVolume, waterNormalVolume } from './water.ts';
+import { WATER_DEPTH, WATER_SIZE } from './water.ts';
+import { waterLumVolume } from './waterNoise.ts';
 
 /** Sky materials of the title scene's region record; the sky cube of regions without a record of their own uses them too (the client's world default `qga.G` comes from a cache table not decoded here). */
 export const DEFAULT_SKY = [682, 683, 684, 685, 686, 687];
 const CUBE = 128;
 const NORMAL_LEVELS = Math.log2(WATER_SIZE) + 1;
 
-/** 2x2 box filter of every slice of a (size x size x WATER_DEPTH) RGBA8 volume (rgb = normal: the averaged length < 1 drives the shader's glint falloff). */
+/** 2x2 box filter of every slice of a (size x size x WATER_DEPTH) RG8 volume. */
 function halveSlices(src: Uint8Array, size: number): Uint8Array {
-  const n = size >> 1, out = new Uint8Array(n * n * WATER_DEPTH * 4);
+  const C = 2, n = size >> 1, out = new Uint8Array(n * n * WATER_DEPTH * C);
   for (let s = 0; s < WATER_DEPTH; s++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const a = ((s * size + 2 * y) * size + 2 * x) * 4, b = a + 4, c = a + size * 4, d = c + 4, o = ((s * n + y) * n + x) * 4;
-    for (let k = 0; k < 4; k++) out[o + k] = (src[a + k] + src[b + k] + src[c + k] + src[d + k] + 2) >> 2;
+    const a = ((s * size + 2 * y) * size + 2 * x) * C, b = a + C, c = a + size * C, d = c + C, o = ((s * n + y) * n + x) * C;
+    for (let k = 0; k < C; k++) out[o + k] = (src[a + k] + src[b + k] + src[c + k] + src[d + k] + 2) >> 2;
   }
   return out;
 }
@@ -30,7 +31,7 @@ export class WaterResources {
     // One layer per time slice (the shader interpolates two slices, = linear filtering along the volume's time axis with wrap) and a
     // spatial mip chain per slice: the unmipmapped volume aliased at a distance, so reflections and the sun glint sparkled while moving.
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.normals);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, NORMAL_LEVELS, gl.RGBA8, WATER_SIZE, WATER_SIZE, WATER_DEPTH);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, NORMAL_LEVELS, gl.RG8, WATER_SIZE, WATER_SIZE, WATER_DEPTH);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, w, gl.REPEAT);
     this.sky = gl.createTexture()!;
@@ -40,13 +41,17 @@ export class WaterResources {
     for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_CUBE_MAP, w, gl.CLAMP_TO_EDGE);
     // 80 ms of noise + 60 ms of normals, once, off the constructor's frame
     setTimeout(() => {
-      const data = waterNormalVolume(waterHeightVolume());
+      // ap / nn sample the LUMINANCE_ALPHA volume hi.A (bs: ridged noise, luminance = alpha = v * 3 >> 5); the em/dca normal volume
+      // (kw.Db -> wca.j, water.ts) is not used: dca.b() is false (shader 8 -> ap) and em (shader 9) has no material in the 623 cache
+      const data = waterLumVolume();
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.normals);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // 2-byte texels: rows of the small mips are not 4-byte aligned
       let level: Uint8Array = data;
       for (let l = 0, n = WATER_SIZE; l < NORMAL_LEVELS; l++, n >>= 1) {
         if (l) level = halveSlices(level, n * 2);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, 0, n, n, WATER_DEPTH, gl.RGBA, gl.UNSIGNED_BYTE, level);
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, 0, n, n, WATER_DEPTH, gl.RG, gl.UNSIGNED_BYTE, level);
       }
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       this.ready = true;
     }, 0);
   }

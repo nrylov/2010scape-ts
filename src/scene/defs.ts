@@ -43,6 +43,29 @@ export function decodeTerrain(data: Uint8Array): Terrain {
   return t;
 }
 
+/**
+ * Underwater landscape `um<x>_<y>` (ks.a with h = true, one plane; js(1, ..) in vr): the river / sea bed. Same tile opcodes as `m`, but
+ * opcode 1 is a depth BELOW the surface plane (+h * 8 here, client h * 8 << 2; no "1 = 0" rule), a tile without opcode 1 has depth 0
+ * (no procedural height), settings opcodes are ignored and there are no records after the tiles. Plane 0 of the returned terrain only.
+ */
+export function decodeUnderwaterTerrain(data: Uint8Array): Terrain {
+  const r = new SceneReader(data), n = 4 * 64 * 64;
+  const t: Terrain = { heights: new Int32Array(n), explicit: new Uint8Array(n), underlays: new Uint8Array(n), overlays: new Uint8Array(n), shapes: new Uint8Array(n), rotations: new Uint8Array(n), settings: new Uint8Array(n) };
+  t.explicit.fill(1);
+  for (let x = 0; x < 64; x++) for (let y = 0; y < 64; y++) {
+    const i = tileIndex(0, x, y);
+    for (;;) {
+      const op = r.u8();
+      if (op === 0) break;
+      if (op === 1) { t.heights[i] = r.u8() * 8; break; }
+      if (op <= 49) { t.overlays[i] = r.u8(); t.shapes[i] = (op - 2) >> 2; t.rotations[i] = (op - 2) & 3; }
+      else if (op <= 81) { /* settings: not read for the underwater scene */ }
+      else t.underlays[i] = op - 81;
+    }
+  }
+  return t;
+}
+
 /** Records after the tile data (js.a): opcode 0 is the lighting record `gba`. */
 function decodeEnvironment(r: SceneReader): RegionEnvironment | undefined {
   const env: RegionEnvironment = { ...DEFAULT_ENV, direction: [...DEFAULT_ENV.direction] };
@@ -88,7 +111,7 @@ export function generatedHeight(x: number, y: number): number {
 export interface Underlay { rgb: number; textureId: number; textureScale: number; hue: number; saturation: number; lightness: number; hueMultiplier: number; }
 export interface Overlay {
   rgb: number; textureId: number; secondaryRgb: number; hideUnderlay: boolean; name?: string;
-  waterColor: number; waterOpacity: number; hsl: number; /** packed colour; -2 when the magenta "hidden" colour */ hidden: boolean;
+  waterColor: number; waterOpacity: number; /** qm op 16 (r, default 127): base underwater tint (sda fogParams.w = r / 255) */ waterBias: number; hsl: number; /** packed colour; -2 when the magenta "hidden" colour */ hidden: boolean;
   /** qm opcode 9 (s = u16 << 2 client units, default 512 = 1 tile), in scene units (1 tile = 128) */
   textureScale: number;
   /** qm opcode 12 (m): the overlay blends into neighbouring tiles; opcode 11 (p, default 8): blend priority */
@@ -108,7 +131,7 @@ export function decodeUnderlay(bytes: Uint8Array): Underlay {
 
 export function decodeOverlay(bytes: Uint8Array): Overlay {
   const r = new SceneReader(bytes);
-  const o: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0x122b3d, waterOpacity: 16, hsl: 0, hidden: false, textureScale: 128, blend: false, priority: 8 };
+  const o: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0x122b3d, waterOpacity: 16, waterBias: 127, hsl: 0, hidden: false, textureScale: 128, blend: false, priority: 8 };
   for (;;) {
     const op = r.u8(); if (!op) break;
     if (op === 1) o.rgb = r.medium();
@@ -120,7 +143,7 @@ export function decodeOverlay(bytes: Uint8Array): Overlay {
     else if (op === 9) o.textureScale = r.u16(); // (u16 << 2) client units / 4
     else if (op === 15) r.u16();
     else if (op === 11) o.priority = r.u8();
-    else if (op === 16) r.u8();
+    else if (op === 16) o.waterBias = r.u8();
     else if (op === 13) o.waterColor = r.medium();
     else if (op === 14) o.waterOpacity = r.u8();
     else if (op === 12) o.blend = true;
@@ -148,6 +171,8 @@ export interface LocType {
   castsShadow: boolean;
   /** fga.fb (opcode 107): map-function id drawn as an icon on the minimap, -1 = none. */
   mapFunction: number;
+  /** fga.pb (opcode 102): map-scene id drawn on the minimap instead of wall lines, -1 = none; fga.Sb (opcode 97) rotates it by fga.k (opcode 101). */
+  mapScene: number; mapSceneRotates: boolean; mapSceneRotation: number;
 }
 
 /** Revision-623 loc decoder (`fga`): the opcode table of tsps `LocType.decodeOpcode623`. */
@@ -171,8 +196,6 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 14) t.sizeX = r.u8(); else if (op === 15) t.sizeY = r.u8();
     else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) t.interactType = r.u8(); if (op === 17) t.solid = false; }
     else if (op === 21) { t.contourType = 1; }
-  /** fga.pb (opcode 102): map-scene id drawn on the minimap instead of wall lines, -1 = none; fga.Sb (opcode 97) rotates it by fga.k (opcode 101). */
-  mapScene: number; mapSceneRotates: boolean; mapSceneRotation: number;
     else if (op === 22) t.mergeNormals = true;
     else if (op === 23) { /* model clipped */ }
     else if (op === 24) { t.seqId = u16(); if (t.seqId === 65535) t.seqId = -1; }
@@ -186,6 +209,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
       if (op === 40) { t.recolorFrom = from; t.recolorTo = to; } else { t.retextureFrom = from; t.retextureTo = to; }
     }
     else if (op === 42) { const n = r.u8(); r.take(n); }
+    else if (op === 97) t.mapSceneRotates = true;
     else if (op === 62) t.isRotated = true;
     else if (op === 64) t.clipped = false;
     else if (op === 65) t.scaleX = u16(); else if (op === 66) t.scaleY = u16(); else if (op === 67) t.scaleZ = u16();
@@ -205,11 +229,10 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 79) { r.take(5); r.take(r.u8() * 2); }
     else if (op === 81) { t.contourType = 2; t.contourParam = r.u8() * 256; } // fga.tb = 2, fga.V = u8 * 256
     else if (op === 88) t.castsShadow = false;
-    else if (op === 82 || op === 91 || op === 89 || op === 97 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
+    else if (op === 82 || op === 91 || op === 89 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
     else if (op === 93) { t.contourType = 3; t.contourParam = r.u16(); } // fga.V = u16: footprint/clamp bytes of the tilt contour
     else if (op === 94) t.contourType = 4;
     else if (op === 95) { t.contourType = 5; t.contourParam = r.i16(); }
-    else if (op === 97) t.mapSceneRotates = true;
     else if (op === 99 || op === 100) r.take(3);
     else if (op === 101) t.mapSceneRotation = r.u8(); else if (op === 104) r.u8();
     else if (op === 107) { t.mapFunction = r.u16(); if (t.mapFunction === 65535) t.mapFunction = -1; }

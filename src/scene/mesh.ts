@@ -6,7 +6,7 @@
  *   w4      unorm8 rgba: unlit base colour (a = face alpha)
  *   w5      unorm8 rgba: baked classic vertex-lit colour (a = weight of the ground blend material, see FLAG_BLEND_SHIFT)
  *   w6..w7  float32 uv (texture space, tile-repeating)
- *   w8      u16 material id + 1 (0 = untextured) | u16 flags (bit 0: water, 1: floor-normalised texture, 2: ground, 3..12: blend material + 1, 15: floor decoration)
+ *   w8      u16 material id + 1 (0 = untextured) | u16 flags (bit 0: water, 1: floor-normalised texture, 2: ground, 3..12: blend material + 1, 13: underwater, 15: floor decoration)
  */
 export const VERTEX_STRIDE = 36;
 export const FLAG_WATER = 1;
@@ -21,6 +21,9 @@ export const FLAG_BLEND_MASK = 1023;
 /** floor decoration (loc shape 22) lying on the ground: drawn with a small depth bias towards the eye so it never z-fights the ground
  *  it covers (the software client paints it after the tile; coplanar ground/decoration faces fought in the depth buffer) */
 export const FLAG_DECAL = 1 << 15;
+/** underwater scene vertex (river / sea bed and its locs, SceneData.bedOf): the baked colour holds the water colour and the unlit alpha
+ *  byte the tint towards it (sda), the vertex itself is opaque */
+export const FLAG_UNDERWATER = 1 << 13;
 
 export class VertexWriter {
   private buffer = new ArrayBuffer(VERTEX_STRIDE * 4096);

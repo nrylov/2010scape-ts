@@ -126,6 +126,8 @@ void main() {
   if (u_debug == 6 && (flags & 4) == 0) discard; // minimap top-down: terrain only (the original draws loc shapes as lines/icons)
   bool water = (flags & 1) != 0;
   if (water) { shoreDepth = alpha * 4.0; alpha = 1.0; } // water vertices carry the distance to the shore (tiles / 4) in their alpha byte
+  bool under = (flags & 8192) != 0; // underwater scene (bed + its locs): alpha byte = tint towards the water colour (baked rgb), opaque
+  if (under) alpha = 1.0;
   vec3 tc = vec3(1.0);
   float texAlpha = 1.0;
   if (u_texEnabled == 1) {
@@ -159,31 +161,25 @@ void main() {
       float a = texture(u_shadow, (v_local / 8.0 + 1.0) / u_shadowSize).r;
       rgb *= 1.0 - a;
     }
-    float f = clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0);
+    // sda (underwater scene): unit 1 GL_INTERPOLATE of the lit, textured colour towards the constant water colour by the depth ramp
+    if (under) rgb = mix(rgb, v_baked.rgb, v_unlit.a);
+    float band = max(u_fogFar - u_fogNear, 1.0);
+    float f = clamp((v_depth - u_fogNear) / band, 0.0, 1.0);
     if (water) {
       if (u_waterFx == 1) {
-        // dca / em fragment shader (623 GL water): reflect the view ray off a normal from the animated volume, look the reflection up in
-        // the sky cube, fresnel * shore as the surface alpha, sun specular on top, fogged like the rest of the scene
-        vec3 wv = normalize(v_world - u_wrap - u_eye);
-        // time axis: linear between the two nearest of the 16 slices, wrapping (what the 3D volume's R filtering did)
-        float ts = fract(u_time / 40.0) * 16.0 - 0.5, t0 = floor(ts);
-        vec2 wuv = v_world.xz / 1024.0;
-        vec4 nt = mix(texture(u_waterNormals, vec3(wuv, mod(t0, 16.0))), texture(u_waterNormals, vec3(wuv, mod(t0 + 1.0, 16.0))), ts - t0);
-        vec3 nraw = nt.rbg * 2.0 - 1.0;
-        float nlen = max(length(nraw), 1e-3);
-        vec3 wn = nraw / nlen;
-        vec3 refl = reflect(wv, wn);
-        vec3 env = texture(u_sky, refl).rgb;
-        // Toksvig: mip-averaged normals are shorter where the waves vary under one pixel; widen the glint there instead of letting
-        // single pixels flash at full intensity (specular aliasing)
-        float sp = 96.0 + 928.0 * abs(u_sunDir.y), nl = min(nlen * 1.006, 1.0), tk = nl / (nl + sp * (1.0 - nl)); // 1.006: 8-bit normals of mip 0 are 1 +- 0.006
-        float spec = pow(clamp(dot(u_sunDir, refl), 0.0, 1.0), sp * tk) * tk;
-        float shore = clamp(shoreDepth / 1.5 - 0.35 * nt.a, 0.0, 1.0);
-        float fres = pow(1.0 - abs(dot(wv, wn)), 2.0);
-        vec3 surface = env + u_sunColor * spec * shore;
-        vec3 base = mix(rgb, u_fogColor, f);
-        rgb = mix(base, mix(surface, u_fogColor, f), clamp(fres * shore, 0.0, 1.0));
-        f = 0.0;
+        // ap (material shader 4; shader 8 falls back to it because dca.b() is false, ls.<init>): no material texture. Unit 0 = the
+        // LUMINANCE_ALPHA noise volume hi.A (bs, 128x128x16) at texcoord * 0.25 (texture matrix scale), r = (time % 4000) / 4000,
+        // GL_COMBINE rgb ADD (texel + vertex colour) x RGB_SCALE 2, alpha MODULATE (texel alpha x vertex alpha 1). Unit 1 adds an eye-linear
+        // alpha ramp (2-texel alpha texture, s = 0.25 + 0.5 (depth - fogStart) / band): the surface turns opaque across the fog band.
+        // While it draws, the fog is pulled in by one band (kga.a(0.5, vg): end = end - band, start = end - band / 2).
+        float ts = fract(u_time / 4.0) * 16.0 - 0.5, t0 = floor(ts);
+        vec2 wuv = v_uv * 0.25;
+        vec2 la = mix(texture(u_waterNormals, vec3(wuv, mod(t0, 16.0))).rg, texture(u_waterNormals, vec3(wuv, mod(t0 + 1.0, 16.0))).rg, ts - t0);
+        rgb = clamp(2.0 * (rgb + la.r), 0.0, 1.0);
+        alpha = clamp(la.g + clamp((v_depth - u_fogNear) / band, 0.0, 1.0), 0.0, 1.0);
+        if (alpha <= 0.0) discard; // kga alpha test GREATER 0
+        float wEnd = u_fogFar - band;
+        f = clamp((v_depth - (wEnd - 0.5 * band)) / (0.5 * band), 0.0, 1.0);
       } else {
         float w = sin(v_world.x * 0.0207087 + u_time * 1.3) * sin(v_world.z * 0.0168739 - u_time * 1.1);
         rgb = mix(rgb, vec3(0.55, 0.75, 0.95), 0.10 + 0.08 * w);
