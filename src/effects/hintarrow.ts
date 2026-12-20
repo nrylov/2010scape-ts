@@ -14,7 +14,7 @@ import type { ClientWorld } from '../game/world.ts';
 
 const CYCLE_MS = 20;
 /** edge offsets in tiles (x, y) of tile hint types 2..6 (ii.java: c / e of 256 = centre, 0 / 512 = edge) */
-const TILE_OFFSET: Record<number, [number, number]> = { 2: [0.5, 0.5], 3: [0, 0.5], 4: [1, 0.5], 5: [0.5, 0], 6: [0.5, 1] };
+export const TILE_OFFSET: Record<number, [number, number]> = { 2: [0.5, 0.5], 3: [0, 0.5], 4: [1, 0.5], 5: [0.5, 0], 6: [0.5, 1] };
 
 export class HintArrows {
   readonly canvas = document.createElement('canvas');

@@ -18,6 +18,16 @@ export interface MinimapSnapshot {
     tiles: MinimapTileRef[];
     icons: MinimapIconRef[];
     dots: MinimapDot[];
+    /**
+     * Hint arrows (server HintArrow slots, eu.java:473-500): world position in tiles (fractional), the sprite frame `wu.i` and the squared
+     * range in minimap pixels at 4 px per tile (entities 600 px, tiles (radius << 7)^2). Drawn blinking: `hint_mapmarkers` inside the
+     * minimap circle, else `hint_mapedge` rotated at the rim pointing at it (eq.a).
+     */
+    hints?: { x: number; y: number; frame: number; range2: number }[];
+    /** A plugin route (shortest-path plugin) drawn as a line under the dots: world tiles, first step first. */
+    path?: readonly { x: number; y: number }[];
+    /** Sprite groups "hint_mapmarkers" / "hint_mapedge" (resolved by name). */
+    hintSprites?: { marker: number; edge: number };
     /** Destination flag (tile coordinates) if a walk target is pending. */
     flag?: { x: number; y: number };
     /** MinimapState 13 == 2: the map is drawn black and cannot be clicked (client wb.b 2 or 5, eu.a). */

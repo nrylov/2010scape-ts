@@ -48,6 +48,13 @@ export interface InputHost {
     frameSize(): { width: number; height: number };
     /** Opens `menu` at the point (a left click whose default entry is op 6-10 behaves as a right click, R10). */
     openMenu?(menu: Rs623Menu, x: number, y: number): void;
+    /**
+     * Entries a content-type component adds in the widget walk right after its own widget entries (client.java:1512-1558: the minimap's
+     * Walk here, R58), so components painted above it still end up on top of the menu.
+     */
+    contentEntries?(menu: Rs623Menu, hit: PaintHit, x: number, y: number): void;
+    /** Entries added after the whole walk (rba.a -> rw.a: world-map element ops, R67). */
+    afterWalk?(menu: Rs623Menu, x: number, y: number): void;
 }
 
 export class Rs623Input {
@@ -146,7 +153,9 @@ export class Rs623Input {
         for (const h of this.hitsAt(x, y)) {
             if (h.widget.noClickThrough) { menu.reset(); } // R4 (client.java:1408-1429): a click-blocking component wipes everything below it
             this.addWidgetEntries(menu, h.widget);
+            this.host.contentEntries?.(menu, h, x, y);
         }
+        this.host.afterWalk?.(menu, x, y);
         menu.finalize();
         if (this.reorder) menu.entries = this.reorder(menu.entries, x, y);
         return menu;

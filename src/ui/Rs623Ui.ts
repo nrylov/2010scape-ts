@@ -25,6 +25,9 @@ import type { WidgetModelRenderer } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
 import { minimapClickTile } from "./minimapClick";
 import { WorldMap } from "../worldmap/WorldMap";
+import { makeEntry } from "../menu/model";
+import { drawnPath } from "../plugins/pathing";
+import { decodeClientScript } from "./script";
 
 /** Game-side providers for what the cache widgets draw from live state (models, minimap). */
 export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource; /** local player world tile (world map centre, current area) */ player?: () => { x: number; y: number; plane: number } | null }
@@ -50,7 +53,7 @@ export class Rs623Ui {
     readonly painter: Painter;
     /** World map (content types 1400/1401 of interface 755). */
     readonly worldMap: WorldMap;
-    private wmDrag: { x: number; y: number; w: number; h: number; overview: boolean } | null = null;
+    private wmDrag: { x: number; y: number; w: number; h: number; overview: boolean; px: number; py: number } | null = null;
     readonly commands: HostCommands;
     private readonly ctx: CanvasRenderingContext2D;
     private readonly inventories = new Map<number, Item[]>();
@@ -90,10 +93,14 @@ export class Rs623Ui {
     onOutgoing?: (opcode: number, body: Uint8Array) => void;
     /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
     sceneMenu?: () => import("../menu/model").MenuEntry[] | undefined;
-    /** Left click on the minimap (content type 1338): the host walks to the clicked world tile. */
+    /** "Walk here" on the minimap (content type 1338, R58 action 60 key 1): the host walks to the clicked world tile. */
     onMinimapWalk?: (x: number, y: number, yaw: number, fineX: number, fineY: number) => void;
-    private minimapTileAt(px: number, py: number): { x: number; y: number; yaw: number; fineX: number; fineY: number } | undefined {
-        const h = this.painter.hits.find((q) => q.widget.contentType === 1338 && px >= q.x && py >= q.y && px < q.x + q.w && py < q.y + q.h);
+    /** Use/cast on a minimap tile (R58 action 57 key 1, target mode with mask 0x40). */
+    onMinimapUseOnTile?: (x: number, y: number) => void;
+    /** Server walk option text/cursor (packet 77) for the minimap entry; default "Walk here". */
+    walkOption?: () => { text?: string; cursor?: number };
+    private minimapTileAt(px: number, py: number, hit?: PaintHit): { x: number; y: number; yaw: number; fineX: number; fineY: number } | undefined {
+        const h = hit ?? this.painter.hits.find((q) => q.widget.contentType === 1338 && px >= q.x && py >= q.y && px < q.x + q.w && py < q.y + q.h);
         const snap = h && this.providers?.minimap?.snapshot();
         if (!h || !snap || snap.noClick) return undefined;
         const lx = px - h.x, ly = py - h.y;
@@ -169,8 +176,10 @@ export class Rs623Ui {
             invalidate: () => { this.dirty = true; },
             members: () => this.membersWorld(),
             sendClick: (packed) => this.out.worldMapClick(packed),
+            runScript: (id, ints) => { void this.runTriggerScript(id, ints); },
         });
         this.commands.client.worldMap = this.worldMap;
+        this.worldMap.route = drawnPath;
         // the area list ("details") is loaded with the client in the original (cr.java:280), so scripts can name areas the moment the map opens
         if (options.gamePackets !== false) void this.worldMap.init().catch(() => {});
         this.painter = new Painter({
@@ -188,6 +197,8 @@ export class Rs623Ui {
             hits: () => this.painter.hits, invalidate: () => { this.dirty = true; },
             frameSize: () => ({ width: this.canvas.width, height: this.canvas.height }),
             openMenu: (m, x, y) => this.openMenuFor(m, x, y),
+            contentEntries: (m, h, x, y) => this.contentEntries(m, h, x, y),
+            afterWalk: (m, x, y) => this.worldMapEntries(m, x, y),
         };
         this.input = new Rs623Input(host);
         if (options.gamePackets !== false) this.extensions.push(new InteractionCommands(this.out, () => this.runtime, cache).execute);
@@ -195,7 +206,7 @@ export class Rs623Ui {
         // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
         // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).
         if (!this.stackedPointer) {
-            this.inputTimer = window.setInterval(() => { try { this.input.step(); } catch (e) { this.noteError(e); } }, 20);
+            this.inputTimer = window.setInterval(() => { try { this.input.step(); this.worldMapHoverCycle(); } catch (e) { this.noteError(e); } }, 20);
             this.unsubscribe = rs623Bus.subscribe((op, data) => { void this.packet(op, data); });
         }
         let lastAnim = 0;
@@ -384,7 +395,9 @@ export class Rs623Ui {
             if (h.widget.type === 4 && !h.widget.text && !h.widget.noClickThrough && !this.interactive(h.widget)) continue;
             if (h.widget.type !== 0) return true;
         }
-        return false;
+        // No 3D viewport on screen (a full-screen interface such as the world map replaced it): every point inside the interface is UI,
+        // so neither scene entries ("Walk here") nor scene clicks reach through it.
+        return !this.painter.hits.some((h) => h.widget.contentType === 1337) && this.painter.hits.some((h) => x >= h.clip[0] && y >= h.clip[1] && x < h.clip[2] && y < h.clip[3]);
     }
     /** Rebuilds the mouse-over text now (a modifier key changed while the pointer rests; plugin menu reorders may depend on it). */
     refreshMenuHover() { if (!this.menu.open) { this.refreshHover(); this.dirty = true; } }
@@ -420,6 +433,50 @@ export class Rs623Ui {
     private openMenuFor(m: Rs623Menu, x: number, y: number) {
         const f = this.painter.fonts.get(MENU_FONT);
         if (m.count > 1 && f) m.openAt(x, y, f, this.canvas.width, this.canvas.height); else this.menu.close();
+    }
+    // ---- content-type entries (minimap R58, world map R67) and the world-map press (client.java:1408-1614) ----
+    /**
+     * The world-map view (1400) or overview (1401) hit under a point, unless a click-blocking component painted above it covers the
+     * point (client.java:1408-1425: such a component clears ts.s and the map drag ei.d).
+     */
+    private worldMapAt(x: number, y: number, type = 1400): PaintHit | undefined {
+        let found: PaintHit | undefined;
+        for (const h of this.input.hitsAt(x, y)) { if (h.widget.contentType === type) found = h; else if (found && h.widget.noClickThrough) found = undefined; }
+        return found;
+    }
+    /** client.java:1527-1558 (R58): the minimap adds Walk here (action 60 key 1) or, in target mode with mask 0x40, use-on-tile (57 key 1). */
+    private contentEntries(m: Rs623Menu, h: PaintHit, x: number, y: number) {
+        if (h.widget.contentType !== 1338 || this.menu.open) return;
+        const t = this.minimapTileAt(x, y, h); if (!t) return;
+        const target = this.input.target;
+        if (target && (target.mask & 0x40) !== 0) m.add(makeEntry({ option: target.verb, target: " ->", action: 57, key: 1, q: t.x, s: t.y, cursor: target.cursor, run: () => this.onMinimapUseOnTile?.(t.x, t.y) }));
+        else { const wo = this.walkOption?.(); m.add(makeEntry({ option: wo?.text || "Walk here", action: 60, key: 1, q: t.x, s: t.y, cursor: wo?.cursor ?? -1, run: () => this.onMinimapWalk?.(t.x, t.y, t.yaw, t.fineX, t.fineY) })); }
+    }
+    /** rba.a -> rw.a (R67): after the walk, the ops of the map elements under the pointer (no packet; their client scripts run). */
+    private worldMapEntries(m: Rs623Menu, x: number, y: number) {
+        if (!this.worldMap.area || !this.worldMapAt(x, y)) return;
+        for (const e of this.worldMap.elementEntries(x, y)) m.add(makeEntry({ option: e.option, target: e.target, action: e.action, key: e.key, s: e.s, run: () => this.worldMap.elementOp(e.action, e.key, e.s) }));
+    }
+    /** rw.a per cycle while the pointer is over the map (ts.s): element enter / leave / repeat triggers. */
+    private worldMapHoverCycle() {
+        const { x, y, inside } = this.input.pointer;
+        if (!inside || this.menu.open || !this.worldMap.area || !this.worldMapAt(x, y)) return;
+        this.worldMap.pointerAt(x, y); this.worldMap.hoverCycle(x, y);
+    }
+    private readonly triggerLocals = new Map<number, number>();
+    /** ot.a(hu, id, category): runs a map-element trigger script with the pointer ints (truncated to the script's locals). */
+    private async runTriggerScript(id: number, ints: readonly number[]) {
+        let n = this.triggerLocals.get(id);
+        if (n === undefined) { const b = (await this.cacheSystem.files(12, id)).get(0); n = b ? decodeClientScript(id, b).intLocals : 0; this.triggerLocals.set(id, n); }
+        await this.runtime.script({ script: id, ints: ints.slice(0, n) }).catch((e) => this.noteError(e));
+        this.dirty = true;
+    }
+    /** bj.a (client.java:1606-1612): a map press released without dragging runs the default entry at the press point, or opens the menu. */
+    private deferredMapClick(x: number, y: number) {
+        const m = this.input.buildMenu(this.menu, x, y), top = m.top;
+        if (top && top.action % 2000 === MenuOp.IfOpLow && m.count > 2) this.openMenuFor(m, x, y);
+        else if (top) this.input.perform(top); else this.input.cancelTarget();
+        this.refreshHover();
     }
     /** The skinned menu's sprites/colours: the values CS2 5424 stored (script 51), else the cache's own script-51 values. */
     private readonly menuSkin: MenuSkin = {
@@ -467,19 +524,21 @@ export class Rs623Ui {
             }
             if (me.button !== 0) { if (over) ev.stopPropagation(); return; }
             this.input.press(p.x, p.y);
-            const wmHit = this.painter.hits.filter((h) => (h.widget.contentType === 1400 || h.widget.contentType === 1401) && p.x >= h.clip[0] && p.y >= h.clip[1] && p.x < h.clip[2] && p.y < h.clip[3]).pop();
-            if (wmHit) {
-                // client.java:1775 / 1830: the map view pans by dragging, the overview jumps to the pressed spot
-                const overview = wmHit.widget.contentType === 1401;
-                this.wmDrag = { x: wmHit.x, y: wmHit.y, w: wmHit.w, h: wmHit.h, overview };
-                if (overview) this.worldMap.overviewClick(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h); else this.worldMap.pointerDown(p.x - wmHit.x, p.y - wmHit.y, wmHit.w, wmHit.h);
+            // The map view and the minimap no longer take the press before the widget walk: a component painted above them (the map's
+            // Close button, the zoom buttons, the compass) keeps its left click, as in the original where they only add menu entries.
+            const wmView = this.worldMapAt(p.x, p.y), wmOverview = wmView ? undefined : this.worldMapAt(p.x, p.y, 1401);
+            if (wmView) {
+                // client.java:1566-1593: the press starts the map drag (ei.d = 1) and defers the click to the release (bj.a)
+                this.wmDrag = { x: wmView.x, y: wmView.y, w: wmView.w, h: wmView.h, overview: false, px: p.x, py: p.y };
+                this.worldMap.pointerDown(p.x - wmView.x, p.y - wmView.y, wmView.w, wmView.h);
                 swallow(ev); this.dirty = true; return;
             }
-            if (!over) { return; }
+            if (wmOverview) { // dfa.a: the overview jumps to the pressed spot (and follows while held); the click itself runs as usual
+                this.wmDrag = { x: wmOverview.x, y: wmOverview.y, w: wmOverview.w, h: wmOverview.h, overview: true, px: p.x, py: p.y };
+                this.worldMap.overviewClick(p.x - wmOverview.x, p.y - wmOverview.y, wmOverview.w, wmOverview.h);
+            }
+            if (!over && !wmOverview) { return; }
             swallow(ev);
-
-            const mt = this.onMinimapWalk && this.minimapTileAt(p.x, p.y);
-            if (mt) { this.onMinimapWalk!(mt.x, mt.y, mt.yaw, mt.fineX, mt.fineY); return; }
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
             if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click
@@ -489,7 +548,12 @@ export class Rs623Ui {
         const onUp = (ev: Event) => {
             const me = ev as MouseEvent; const p = this.toLogical(me);
             if (me.button !== 0) { if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation(); return; }
-            if (this.wmDrag) { this.wmDrag = null; this.worldMap.pointerUp(); this.input.release(p.x, p.y); swallow(ev); this.dirty = true; return; }
+            if (this.wmDrag) {
+                const r = this.wmDrag; this.wmDrag = null;
+                const dragged = this.worldMap.pointerUp(); this.input.release(p.x, p.y); swallow(ev);
+                if (!r.overview && !dragged) this.deferredMapClick(r.px, r.py);
+                this.dirty = true; return;
+            }
             this.input.release(p.x, p.y);
             if (this.input.drag) { swallow(ev); this.input.endPress(p.x, p.y); this.dirty = true; }
             else if (this.pointerOverUi(p.x, p.y)) ev.stopPropagation();

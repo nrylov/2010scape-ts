@@ -60,3 +60,33 @@ describe('world map formats (623 client rj/hw/li/vc)', () => {
     expect(calls).toEqual(['q5201', 'r5200']);
   });
 });
+
+describe('world map element menus and triggers (rw.a, ib.a, vt.a)', () => {
+  test('script keys: by element id, then category + 65536, then the trigger default', async () => {
+    const { triggerKeys } = await import('../src/worldmap/WorldMap.ts');
+    expect(triggerKeys(10, 491, 948)).toEqual([10 | (491 << 10), ((948 + 65536) << 10) | 10, 0x3fffc00 | 10]);
+  });
+  test('element entries: op5..op1 (1004, 1010, 1012, 1008, 1002) for the boxes under the pointer; op triggers run the element script', async () => {
+    const { WorldMap, boxHit } = await import('../src/worldmap/WorldMap.ts');
+    const ran: [number, number[]][] = [];
+    const names = new Map<number, number>([[10 | (491 << 10), 316], [((948 + 65536) << 10) | 17, 2008]]);
+    const host = { files: async () => new Map(), table: async () => ({ names }), varp: () => 0, varbitDef: async () => ({ varp: 0, lsb: 0, msb: 0 }), sprites: () => ({ get: () => undefined }),
+      player: () => null, invalidate() {}, members: () => false, sendClick() {}, runScript: (id: number, ints: readonly number[]) => ran.push([id, [...ints]]) } as never;
+    const wm = new WorldMap(host) as any;
+    const def = decodeElement(491, new Uint8Array([10, ...str('Open'), 12, ...str('Look'), 17, ...str('Map'), 19, ...u16(948), 0]));
+    wm.progress = 100;
+    wm.boxes = [{ e: { n: 491, flag: false }, def, ix0: 10, ix1: 20, iy0: 10, iy1: 20, lx0: 30, lx1: 40, ly0: 30, ly1: 34 }];
+    expect(boxHit(wm.boxes[0], 35, 32)).toBe(true);
+    expect(wm.elementEntries(15, 15)).toEqual([
+      { option: 'Look', target: 'Map', action: 1012, key: 491, s: 948 },
+      { option: 'Open', target: 'Map', action: 1002, key: 491, s: 948 },
+    ]);
+    expect(wm.elementEntries(25, 25)).toEqual([]);
+    wm.elementOp(1002, 491, 948); await new Promise(r => setTimeout(r, 0));
+    expect(ran).toEqual([[316, []]]);
+    // hover: enter (15, no script) then repeat (17, by category) with the pointer relative to the map component
+    wm.origin = { x: 5, y: 5 }; wm.pointerAt(12, 14); wm.hoverCycle(12, 14); await new Promise(r => setTimeout(r, 0));
+    expect(wm.boxes[0].e.flag).toBe(true);
+    expect(ran.at(-1)).toEqual([2008, [7, 9]]);
+  });
+});

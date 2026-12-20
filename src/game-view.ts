@@ -16,7 +16,7 @@ import type { ScriptStacks } from './ui/vm.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
-import { defaultEntry, finalizeMenu, cancelEntry } from './menu/model.ts';
+import { defaultEntry, finalizeMenu, cancelEntry, makeEntry } from './menu/model.ts';
 import type { PlayerOption } from './menu/scene.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import { minimapWalkTail } from './ui/minimapClick.ts';
@@ -31,7 +31,9 @@ import { GameCamera } from './camera/gameCamera.ts';
 import { applyCameraPacket } from './camera/packets.ts';
 import { getAudio } from './audio/index.ts';
 import { EffectSystem } from './effects/index.ts';
-import { HintArrows } from './effects/hintarrow.ts';
+import { HintArrows, TILE_OFFSET as HINT_TILE_OFFSET } from './effects/hintarrow.ts';
+import { setPathingHost, pathingHost, drawnPath, type PathingHost } from './plugins/pathing.ts';
+import type { LocCollision } from './scene/collision.ts';
 import { SocialClient } from './social/client.ts';
 import type { MiscPacket } from './game/handlers/misc.ts';
 import { ChatGate } from './console/chatGate.ts';
@@ -161,6 +163,9 @@ export class GameView {
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
     this.ui.onMinimapWalk = (x, y, yaw, fx, fy) => { const w = this.session.world; this.setFlag(x, y); this.session.minimapWalk(x, y, minimapWalkTail(yaw, fx - w.baseX * 512, fy - w.baseY * 512)); };
+    this.ui.onMinimapUseOnTile = (x, y) => { this.sceneMenu?.run(makeEntry({ option: '', action: 57, q: x, s: y })); };
+    this.ui.walkOption = () => this.session.world.misc.walkOption;
+    setPathingHost(this.pathing);
     window.addEventListener('mousemove', this.onMouseMove, true);
     this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -288,6 +293,36 @@ export class GameView {
     if (this.minimapIconVersion !== this.minimapIconRev) { this.minimapIconVersion = this.minimapIconRev; this.minimapIconAll = [...this.minimapIcons.values()].flat(); }
     return this.minimapIconAll;
   }
+  /** Collision / walk bridge of the shortest-path plugin (src/plugins/pathing.ts). */
+  private readonly pathing: PathingHost = {
+    ensure: async (grid, x0, y0, x1, y1) => {
+      const data = this.scene?.data; if (!data) return;
+      const w = this.session.world, jobs: Promise<void>[] = [];
+      for (let sx = x0 >> 6; sx <= x1 >> 6; sx++) for (let sy = y0 >> 6; sy <= y1 >> 6; sy++) {
+        if (grid.has(sx, sy) && grid.exact.has((sx << 8) | sy)) continue;
+        jobs.push((async () => {
+          const [terrain, placements] = await Promise.all([data.terrain(sx, sy), data.effectivePlacements(sx, sy).catch(() => [])]);
+          const types = new Map<number, LocCollision | undefined>();
+          await Promise.all([...new Set(placements.map(p => p.id))].map(async id => { const raw = await data.locType(id); types.set(id, raw?.transforms ? (await data.resolveLoc(id)) ?? raw : raw); }));
+          grid.build({ sx, sy, terrain, placements }, id => types.get(id), placements.length > 0 || w.regionKeys.has((sx << 8) | sy));
+        })());
+      }
+      await Promise.all(jobs);
+    },
+    revision: () => {
+      const data = this.scene?.data, w = this.session.world; if (!data || !w.x) return 0;
+      let h = 0; for (let sx = (w.baseX >> 6); sx <= (w.baseX + 103) >> 6; sx++) for (let sy = (w.baseY >> 6); sy <= (w.baseY + 103) >> 6; sy++) for (const c of data.liveSignature(sx, sy)) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0;
+      return h;
+    },
+    walkTo: (x, y) => { if (!this.sceneMenu) return false; return this.sceneMenu.run(makeEntry({ option: 'Walk here', action: 60, q: x, s: y })); },
+    sceneBounds: () => { const w = this.session.world; return w.x ? { x0: w.baseX, y0: w.baseY, x1: w.baseX + 103, y1: w.baseY + 103 } : undefined; },
+  };
+  private hintSpriteIds?: { marker: number; edge: number }; private hintSpritesLoading = false;
+  private async loadHintSprites() {
+    if (this.hintSpritesLoading) return; this.hintSpritesLoading = true;
+    const t = await this.cache.table(8), marker = t.names.get(nameHash('hint_mapmarkers')), edge = t.names.get(nameHash('hint_mapedge'));
+    if (marker !== undefined && edge !== undefined) this.hintSpriteIds = { marker, edge };
+  }
   private minimapSnapshot(): MinimapSnapshot | undefined {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
@@ -304,7 +339,19 @@ export class GameView {
     for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
     for (const p of w.players.values()) if (p.index !== w.index) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
     const me = at('self', w.x, w.y);
-    return { worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: this.minimapIconList(), dots, flag: this.flag && { x: this.flag.x, y: this.flag.y }, blank: [2, 5].includes(this.session.world.misc.minimapState), noClick: ![0, 3].includes(this.session.world.misc.minimapState) };
+    const hints: NonNullable<MinimapSnapshot['hints']> = [];
+    for (const hint of w.hints.values()) {
+      if (hint.type === 1 || hint.type === 10) {
+        const p = hint.type === 1 ? w.npcs.get(hint.entity!) : w.players.get(hint.entity!);
+        if (p) hints.push({ ...at(`${hint.type === 1 ? 'n' : 'p'}${hint.entity}`, p.x, p.y), frame: hint.sprite, range2: 360000 });
+      } else if (hint.x !== undefined && hint.y !== undefined) {
+        const [ox, oy] = HINT_TILE_OFFSET[hint.type] ?? [0.5, 0.5], r = (hint.radius ?? 0) << 7;
+        hints.push({ x: hint.x + ox, y: hint.y + oy, frame: hint.sprite, range2: r * r });
+      }
+    }
+    if (hints.length && !this.hintSpriteIds) void this.loadHintSprites();
+    const route = drawnPath(), path = route && route.plane === w.plane ? route.tiles : undefined;
+    return { path, hints, hintSprites: this.hintSpriteIds, worldX: me.x, worldY: me.y, level: w.plane, yaw: this.plugins.camera.yaw, zoom: 4, tiles: this.minimapTileList(), icons: this.minimapIconList(), dots, flag: this.flag && { x: this.flag.x, y: this.flag.y }, blank: [2, 5].includes(this.session.world.misc.minimapState), noClick: ![0, 3].includes(this.session.world.misc.minimapState) };
   }
 
   /** Server face-entity value -> actor id: 32768 + n is player index n, other values are NPC indices; null/0xffff = none. */
@@ -545,5 +592,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

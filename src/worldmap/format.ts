@@ -164,12 +164,13 @@ export interface MapElement {
   range1: { varbit: number; varp: number; min: number; max: number } | null;
   range2: { varbit: number; varp: number; min: number; max: number } | null;
   actions: (string | null)[]; menuName: string | null;
+  /** i (op 18): sprite of the arrow drawn at the view edge while the element is outside the view (cw.a), -1 none */ edgeSprite: number;
   /** polygon bounds (vc.C) */ pminX: number; pmaxX: number; pminY: number; pmaxY: number;
 }
 
 export function decodeElement(id: number, bytes: Uint8Array): MapElement {
   const r = new Bytes(bytes);
-  const e: MapElement = { id, sprite: -1, sprite2: -1, text: null, textColour: 0, fontSize: 0, fill: 0, outline: 0, enabled: true, highlight: true, selectable: true, group: -1, polygon: null, polyBorder: 0, polyFill: 0, range1: null, range2: null, actions: [null, null, null, null, null], menuName: null, pminX: 2147483647, pmaxX: -2147483648, pminY: 2147483647, pmaxY: -2147483648 };
+  const e: MapElement = { id, sprite: -1, sprite2: -1, text: null, textColour: 0, fontSize: 0, fill: 0, outline: 0, enabled: true, highlight: true, selectable: true, group: -1, polygon: null, polyBorder: 0, polyFill: 0, range1: null, range2: null, actions: [null, null, null, null, null], menuName: null, edgeSprite: -1, pminX: 2147483647, pmaxX: -2147483648, pminY: 2147483647, pmaxY: -2147483648 };
   for (;;) {
     const op = r.u8(); if (op === 0) break;
     if (op === 1) e.sprite = r.u16();
@@ -189,7 +190,7 @@ export function decodeElement(id: number, bytes: Uint8Array): MapElement {
     }
     else if (op === 16) e.selectable = false;
     else if (op === 17) e.menuName = r.str();
-    else if (op === 18) r.u16();
+    else if (op === 18) e.edgeSprite = r.u16();
     else if (op === 19) e.group = r.u16();
     else if (op === 20) { const vb = r.u16(), vp = r.u16(); e.range2 = { varbit: vb === 0xffff ? -1 : vb, varp: vp === 0xffff ? -1 : vp, min: r.i32(), max: r.i32() }; }
     else if (op === 21) e.fill = r.i32();

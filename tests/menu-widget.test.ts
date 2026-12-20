@@ -154,3 +154,25 @@ test('client.java:1764 the selected component disappearing (interface closed) le
   w.alive = false; input.step();
   expect(input.target).toBeNull();
 });
+
+// Content-type components add their entries inside the widget walk (client.java:1512-1558) and the world map's element ops after it
+// (rba.a -> rw.a): a button painted above the minimap / map keeps its left click (regression: the world map's Close button did nothing on
+// left click because the map view took the press before the walk).
+test('content entries come in walk order: a button above the minimap wins the left click; Walk here stays below it', () => {
+  const minimap = widget({ contentType: 1338 }), compass = widget({ options: ['Face North'] }, ev.op(1));
+  const { input, host } = setup([minimap, compass]);
+  (host as any).contentEntries = (m: Rs623Menu, h: any) => { if (h.widget.contentType === 1338) m.add({ ...cancelEntry(), option: 'Walk here', action: 60, key: 1 }); };
+  expect(rows(input)).toEqual(['Face North | 59 | 1', 'Walk here | 60 | 1', 'Cancel | 1003 | 0']);
+  const { input: alone, host: h2 } = setup([minimap]);
+  (h2 as any).contentEntries = (host as any).contentEntries;
+  expect(alone.buildMenu(new Rs623Menu()).top?.option).toBe('Walk here');
+});
+test('world-map element ops (after the walk, actions >= 1000) sort below an interface op such as Close', () => {
+  const map = widget({ contentType: 1400 }), close = widget({ options: ['Close'] }, ev.op(1));
+  const { input, host } = setup([map, close]);
+  (host as any).afterWalk = (m: Rs623Menu) => { m.add({ ...cancelEntry(), option: 'Open', target: 'Map', action: 1002, key: 491 }); };
+  expect(rows(input)).toEqual(['Close | 59 | 1', 'Open | 1002 | 491', 'Cancel | 1003 | 0']);
+  const { input: mapOnly, host: h2 } = setup([map]);
+  (h2 as any).afterWalk = (host as any).afterWalk;
+  expect(mapOnly.buildMenu(new Rs623Menu()).top?.action).toBe(1002);
+});

@@ -473,6 +473,11 @@ export class Painter {
                 const f = s?.sheet.frames[0], fc = s?.frames[0];
                 if (f && fc) c.drawImage(fc, Math.round(p.x - s!.sheet.width / 2 + f.offsetX), Math.round(p.y - s!.sheet.height / 2 + f.offsetY));
             }
+            if (snap.path && snap.path.length > 1) { // plugin route (not an original element): a thin line from the player along the tiles
+                c.save(); c.beginPath(); c.moveTo(cx, cy);
+                for (const t of snap.path) { const p = place(t.x + 0.5, t.y + 0.5); c.lineTo(p.x, p.y); }
+                c.strokeStyle = "rgba(0,255,255,0.85)"; c.lineWidth = 2; c.stroke(); c.restore();
+            }
             const dots = this.sprites.get(300);
             for (const d of snap.dots) {
                 const p = place(d.x, d.y);
@@ -480,6 +485,24 @@ export class Painter {
                 const f = dots?.sheet.frames[d.kind], fc = dots?.frames[d.kind];
                 if (f && fc) c.drawImage(fc, Math.round(p.x - dots!.sheet.width / 2 + f.offsetX), Math.round(p.y - dots!.sheet.height / 2 + f.offsetY));
                 else { c.fillStyle = d.kind === 0 ? "#f00" : d.kind === 1 ? "#ff0" : "#fff"; c.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 2, 2); }
+            }
+            // eq.a: hint arrows blink (eba.t % 20 < 10); in the circle the marker sits on the point, else the edge arrow points at it
+            if (snap.hints?.length && snap.hintSprites && Math.floor(performance.now() / 20) % 20 < 10) {
+                const marker = this.sprites.get(snap.hintSprites.marker), edge = this.sprites.get(snap.hintSprites.edge), half = Math.min(ww / 2, hh / 2);
+                for (const hint of snap.hints) {
+                    const ux = (hint.x - snap.worldX) * 4, uy = (hint.y - snap.worldY) * 4, d2 = ux * ux + uy * uy;
+                    if (d2 > hint.range2) continue;
+                    const p = place(hint.x, hint.y);
+                    if (half * half >= d2) {
+                        const f = marker?.sheet.frames[hint.frame], fc = marker?.frames[hint.frame];
+                        if (f && fc) c.drawImage(fc, Math.round(p.x - marker!.sheet.width / 2 + f.offsetX), Math.round(p.y - marker!.sheet.height / 2 + f.offsetY));
+                        continue;
+                    }
+                    const f = edge?.sheet.frames[hint.frame], fc = edge?.frames[hint.frame]; if (!f || !fc) continue;
+                    const angle = Math.atan2(p.x - cx, cy - p.y), r = half - 10; // clockwise from north, as d2 = atan2(n13, n14)
+                    c.save(); c.translate(cx + r * Math.sin(angle), cy - r * Math.cos(angle)); c.rotate(angle);
+                    c.drawImage(fc, -edge!.sheet.width / 2 + f.offsetX, -edge!.sheet.height / 2 + f.offsetY); c.restore();
+                }
             }
             if (snap.flag) {
                 const p = place(snap.flag.x + 0.5, snap.flag.y + 0.5), fl = this.sprites.get(1222), ff = fl?.sheet.frames[0], fcv = fl?.frames[0];

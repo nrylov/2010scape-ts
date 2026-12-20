@@ -35,11 +35,15 @@ export class SceneMenu {
   build(px: number, py: number, tile: { x: number; y: number } | undefined): MenuEntry[] {
     const hits = this.d.picker.pick(px, py, tile);
     const built = buildSceneEntries(this.state(), hits, tile);
-    const ctx: DispatchContext = { ...this.d.dispatch, send: (op, body) => this.d.session.send(op, body), selfIndex: () => this.d.session.world.index };
+    const ctx = this.context();
     const bind = (e: MenuEntry): MenuEntry => { if (!e.run) e.run = () => { dispatchEntry({ ...e, run: undefined }, ctx); }; return e; };
     for (const e of built) bind(e);
     return this.applyPlugins(finalizeMenu(built));
   }
+
+  private context(): DispatchContext { return { ...this.d.dispatch, send: (op, body) => this.d.session.send(op, body), selfIndex: () => this.d.session.world.index }; }
+  /** Dispatches an entry built outside the scene pipeline (the minimap's use-on-tile, R58). */
+  run(e: MenuEntry): boolean { return dispatchEntry({ ...e, run: undefined }, this.context()); }
 
   /** The plugin API shows `{option, target, run}` objects in display order; entries a plugin adds are external actions. */
   private applyPlugins(entries: MenuEntry[]): MenuEntry[] {

@@ -24,6 +24,20 @@ export interface WorldMapHost extends SceneCache {
   members(): boolean;
   /** Sends the WorldMapClick packet (client op 57) */
   sendClick(packed: number): void;
+  /** Runs a client script with int arguments (the map-element triggers, ot.a(hu, id, category)). */
+  runScript?(id: number, ints: readonly number[]): void;
+}
+
+/** Client-script triggers of the map elements (hu codes): op1..op5 (ib.a), mouse enter / leave / repeat (rw.a). */
+export const ELEMENT_TRIGGER = { op: [10, 11, 12, 13, 14], enter: 15, leave: 16, repeat: 17 } as const;
+/** Menu action codes of element ops 1..5 (rw.a: L[0] 1002, L[1] 1008, L[2] 1012, L[3] 1010, L[4] 1004). */
+export const ELEMENT_ACTIONS = [1002, 1008, 1012, 1010, 1004] as const;
+/** One element's hover rectangles (class `on`): the icon box and the label box, screen pixels, inclusive. */
+export interface ElementBox { e: { n: number; flag: boolean }; def: MapElement; ix0: number; ix1: number; iy0: number; iy1: number; lx0: number; lx1: number; ly0: number; ly1: number }
+export const boxHit = (b: ElementBox, x: number, y: number) => (b.ix0 <= x && x <= b.ix1 && b.iy0 <= y && y <= b.iy1) || (b.lx0 <= x && x <= b.lx1 && b.ly0 <= y && y <= b.ly1);
+/** vt.a: the script of a trigger: by element id, else by category (group), else the trigger's default; the group name hash is the key. */
+export function triggerKeys(trigger: number, id: number, category: number): number[] {
+  return [(trigger | (id << 10)) | 0, (((category + 65536) << 10) | trigger) | 0, (0x3fffc00 | trigger) | 0];
 }
 
 /** zoom percent -> rj.n value (gj.b) and back (ni.b) */
@@ -31,7 +45,7 @@ const ZOOM: [number, number][] = [[37, 3], [50, 4], [75, 6], [100, 8], [200, 16]
 const zoomValue = (pct: number) => ZOOM.find(z => z[0] === pct)?.[1] ?? 8;
 const FONT_SIZES: number[][] = [[11, 12, 14, 17], [14, 17, 19, 22], [19, 22, 26, 30]];
 
-interface Ff extends Placed { t: number; q: number; def?: MapElement }
+interface Ff extends Placed { t: number; q: number; def?: MapElement; plane: number }
 
 export class WorldMap {
   area: MapArea | null = null;
@@ -65,8 +79,14 @@ export class WorldMap {
   private overview: HTMLCanvasElement | null = null; private overviewKey = '';
   /** drag state: ei.d 0 idle / 1 pressed / 2 dragging */
   private drag = { state: 0, sx: 0, sy: 0, px: 0, py: 0, cx: 0, cy: 0, moved: false, pending: false, w: 0, h: 0 };
-  /** element under the pointer (label hit test) */
-  hover: Ff | null = null;
+  /** kda.j: hover rectangles of the elements drawn in the last paint (screen pixels) */
+  boxes: ElementBox[] = [];
+  /** kf.b (CS2 5228): every element hidden */
+  private elementsOff = false;
+  /** bga.b iteration state of CS2 5212 / 5213 */
+  private iter = 0;
+  /** fg.g origin: the map widget's top-left of the last paint, for the trigger mouse arguments */
+  private origin = { x: 0, y: 0 };
   errors: string[] = [];
 
   constructor(private readonly host: WorldMapHost) {
@@ -153,17 +173,17 @@ export class WorldMap {
         const files = await this.host.files(ARCHIVE, seGroup);
         for (const e of decodeStaticElements(files.values(), this.host.members())) {
           const m = worldToMap(area, (e.coord >> 14) & 0x3fff, e.coord >>> 28, e.coord & 0x3fff);
-          if (m) placed.push({ n: e.id, x: m.x - map.originX, y: m.y - map.originY, flag: false, t: 0, q: 0 });
+          if (m) placed.push({ n: e.id, x: m.x - map.originX, y: m.y - map.originY, flag: false, t: 0, q: 0, plane: e.coord >>> 28 });
         }
       }
       const tl = map.tiles;
       for (let y = 0; y < tl.height; y++) for (let x = 0; x < tl.width; x++) {
         const v = tl.loc[x + y * tl.width]; if (!v) continue;
-        if (v === 0xffff) { const m = tl.multi.get((x << 16) | y); if (m) for (const id of m.locs) { const fn = resolved.get(id) ?? -1; if (fn !== -1) placed.push({ n: fn, x, y, flag: false, t: 0, q: 0 }); } }
-        else { const fn = resolved.get(v - 1) ?? -1; if (fn !== -1) placed.push({ n: fn, x, y, flag: false, t: 0, q: 0 }); }
+        if (v === 0xffff) { const m = tl.multi.get((x << 16) | y); if (m) for (const id of m.locs) { const fn = resolved.get(id) ?? -1; if (fn !== -1) placed.push({ n: fn, x, y, flag: false, t: 0, q: 0, plane: 0 }); } }
+        else { const fn = resolved.get(v - 1) ?? -1; if (fn !== -1) placed.push({ n: fn, x, y, flag: false, t: 0, q: 0, plane: 0 }); }
       }
       const lx = map.originX >> 6, ly = map.originY >> 6;
-      tl.layers.forEach(layer => layer.forEach((col, a) => col.forEach((list, b) => { if (list) for (const t2 of list) if (t2.locs) for (const id of t2.locs) { const fn = resolved.get(id) ?? -1; if (fn !== -1) placed.push({ n: fn, x: (a + lx) * 64 + t2.x - map.originX, y: (b + ly) * 64 + t2.y - map.originY, flag: false, t: 0, q: 0 }); } })));
+      tl.layers.forEach(layer => layer.forEach((col, a) => col.forEach((list, b) => { if (list) for (const t2 of list) if (t2.locs) for (const id of t2.locs) { const fn = resolved.get(id) ?? -1; if (fn !== -1) placed.push({ n: fn, x: (a + lx) * 64 + t2.x - map.originX, y: (b + ly) * 64 + t2.y - map.originY, flag: false, t: 0, q: 0, plane: 0 }); } })));
       // varbit definitions of the element range checks
       const need = new Set<number>(); for (const p of placed) { const d = this.defs.get(p.n); for (const r of [d?.range1, d?.range2]) if (r && r.varp === -1 && r.varbit !== -1) need.add(r.varbit); }
       await Promise.all([...need].map(async v => { try { this.varbits.set(v, await this.host.varbitDef(v)); } catch { /* unknown varbit: treated as 0 */ } }));
@@ -273,7 +293,14 @@ export class WorldMap {
       this.clampCentre();
     }
   }
-  pointerUp() { this.drag.state = 0; }
+  /** Ends a press; true when it was a drag (ei.d reached 2), i.e. the deferred click must not run. A press released before its first
+   *  cycle still reports its tile (WorldMapClick, the server's double-click marker). */
+  pointerUp(): boolean {
+    const d = this.drag; if (d.state === 0) return false;
+    const dragged = d.state === 2 || d.moved || d.px !== d.sx || d.py !== d.sy;
+    if (d.pending) { const px = d.px, py = d.py; d.px = d.sx; d.py = d.sy; this.pressCycle(); d.px = px; d.py = py; }
+    d.state = 0; return dragged;
+  }
   /** Clicks/drags on the overview (dfa.a): the view centre jumps to the clicked fraction of the area. */
   overviewClick(px: number, py: number, w: number, h: number) {
     const m = this.map; if (!m) return;
@@ -322,13 +349,24 @@ export class WorldMap {
       case 5222: { const c = this.currentArea(), t = c && m ? mapToWorld(c, this.cx + m.originX, this.cy + m.originY) : null; return t ? [t.x, t.y] : [-1, -1]; }
       case 5224: { const c = this.currentArea(); if (!c) return [-1, -1]; const t = worldToMap(c, (n(0) >> 14) & 0x3fff, (n(0) >>> 28) & 3, n(0) & 0x3fff); return t ? [t.x, t.y] : [-1, -1]; }
       case 5225: { const c = this.currentArea(); if (!c) return [-1, -1]; const t = mapToWorld(c, (n(0) >> 14) & 0x3fff, n(0) & 0x3fff); return t ? [t.x, t.y] : [-1, -1]; }
-      case 5229: return [0];
+      case 5212: this.iter = 0; return this.nextElement();
+      case 5213: return this.nextElement();
+      case 5229: return [this.elementsOff ? 1 : 0];
       case 5232: return [this.hiddenGroups.has(n(0)) ? 1 : 0];
       case 5234: return [this.hiddenKinds.has(n(0)) ? 1 : 0];
       case 5235: return [a ? a.id : -1];
       case 5236: { const ar = this.areas.get(n(0)); if (!ar) return [-1]; return [ar.id]; }
     }
     return undefined;
+  }
+  /** le.a / eq.a: the next selectable element (M) whose variable ranges pass: [id, plane << 28 | x << 14 | y] or [-1, -1]. */
+  private nextElement(): [number, number] {
+    const m = this.map; if (!m) return [-1, -1];
+    while (this.iter < this.placed.length) {
+      const e = this.placed[this.iter++], d = this.defs.get(e.n);
+      if (d && d.selectable && this.rangeOk(d)) return [e.n, (e.plane << 28) | ((e.x + m.originX) << 14) | (e.y + m.originY)];
+    }
+    return [-1, -1];
   }
   request(op: number, args: readonly (number | string)[]): boolean {
     const n = (i: number) => args[i] as number;
@@ -341,7 +379,7 @@ export class WorldMap {
       case 5221: this.panTo((n(0) >> 14) & 0x3fff, n(0) & 0x3fff); return true;
       case 5226: this.flashId = n(0); this.flashGroup = -1; this.flashCount = 3; this.flashTimer = 100; return true;
       case 5230: this.flashGroup = n(0); this.flashId = -1; this.flashCount = 3; this.flashTimer = 100; return true;
-      case 5228: return true;
+      case 5228: this.elementsOff = n(0) === 1; this.host.invalidate(); return true;
       case 5231: if (n(1) === 1) this.hiddenGroups.add(n(0)); else this.hiddenGroups.delete(n(0)); return true;
       case 5233: if (n(1) === 1) this.hiddenKinds.add(n(0)); else this.hiddenKinds.delete(n(0)); return true;
       case 5237: return true;
@@ -403,6 +441,7 @@ export class WorldMap {
     }
     ctx.drawImage(buf, 0, 0, w, h + 1, x, y, w, h + 1);
     this.drawElements(ctx, x, y, w, h, v, ui);
+    this.drawRoute(ctx, x, y, v);
     ctx.restore();
   }
 
@@ -452,11 +491,25 @@ export class WorldMap {
   }
   envLocs?: Map<number, LocType>; sceneDefs?: Map<number, MapSceneDef>;
 
+  /** A plugin route (shortest-path plugin; not an original map element), world tiles. Drawn as a line over the elements. */
+  route?: () => { plane: number; tiles: readonly { x: number; y: number }[]; destination: { x: number; y: number } } | undefined;
+  private drawRoute(ctx: CanvasRenderingContext2D, x: number, y: number, v: View) {
+    const r = this.route?.(), a = this.area, m = this.map; if (!r || !a || !m || r.tiles.length < 2) return;
+    const sx = Math.trunc(((v.F - v.w) * 65536) / (v.P - v.I)), sy = Math.trunc(((v.M - v.K) * 65536) / (v.u - v.B));
+    const at = (t: { x: number; y: number }) => { const q = worldToMap(a, t.x, r.plane, t.y); return q ? [x + v.w + ((sx * (q.x - m.originX - v.I)) >> 16) + (sx >> 17), y + v.M - ((sy * (q.y - m.originY - v.B)) >> 16) - (sy >> 17)] : undefined; };
+    ctx.save(); ctx.beginPath(); let open = false;
+    for (const t of r.tiles) { const p = at(t); if (!p) { open = false; continue; } if (open) ctx.lineTo(p[0], p[1]); else { ctx.moveTo(p[0], p[1]); open = true; } }
+    ctx.strokeStyle = 'rgba(0,255,255,0.9)'; ctx.lineWidth = Math.max(2, Math.min(4, this.zoom / 4)); ctx.stroke();
+    const d = at(r.destination); if (d) { ctx.fillStyle = '#0ff'; ctx.fillRect(d[0] - 3, d[1] - 3, 7, 7); }
+    ctx.restore();
+  }
+
   /** ag.a / cw.a / gea.a: icons, labels, polygon areas and the flash markers. */
   private drawElements(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, v: View, ui: WorldMapUi) {
     const m = this.map!; const sx = Math.trunc(((v.F - v.w) * 65536) / (v.P - v.I)), sy = Math.trunc(((v.M - v.K) * 65536) / (v.u - v.B));
     const o = this.zoom, sprites = ui.sprites();
-    this.hover = null;
+    this.boxes = []; this.origin = { x, y };
+    if (this.elementsOff) return; // bm.a: kf.b skips the elements (and their hover boxes)
     const fontIdx = (size: number) => { if (o === 3) return 0; if (o === 4) return 1; if (o === 6) return 2; if (o >= 8) return 3; return -1; };
     for (const e of this.placed) {
       const d = this.defs.get(e.n); if (!this.shown(d)) continue;
@@ -470,6 +523,7 @@ export class WorldMap {
         if (d.polyFill) { ctx.fillStyle = argbCss(d.polyFill); ctx.fill(); }
         if (d.polyBorder) { ctx.strokeStyle = argbCss(d.polyBorder); ctx.lineWidth = 1; ctx.stroke(); }
       }
+      const box: ElementBox = { e, def: d, ix0: MAXI, ix1: MINI, iy0: MAXI, iy1: MINI, lx0: MAXI, lx1: MINI, ly0: MAXI, ly1: MINI };
       let sp = d.sprite !== -1 && d.sprite !== 0xffff ? sprites.get(d.sprite) : undefined;
       if (e.flag && d.sprite2 !== -1) sp = sprites.get(d.sprite2) ?? sp;
       if (lt < -200 || lt > w + 200 || lq < -100 || lq > h + 100) continue;
@@ -484,7 +538,9 @@ export class WorldMap {
           for (const r of [7, 5, 3, 1, 0]) { ctx.beginPath(); ctx.arc(e.t, e.q, (sw >> 1) + r, 0, Math.PI * 2); ctx.stroke(); }
         }
         top = e.q - (sh >> 1);
-        if (!d.text) { this.hit(e, d, e.t - (sw >> 1), e.q - (sh >> 1), sw, sh, ui); continue; }
+        // ag.a: n9/n10/n11/n12 = t -/+ (w + 1) / 2, q -/+ (h + 1) / 2
+        box.ix0 = e.t - ((sw + 1) >> 1); box.ix1 = e.t + ((sw + 1) >> 1); box.iy0 = e.q - ((sh + 1) >> 1); box.iy1 = e.q + ((sh + 1) >> 1);
+        if (!d.text) { this.boxes.push(box); continue; }
       }
       if (d.text) {
         const fi = fontIdx(d.fontSize); if (fi < 0) continue;
@@ -498,11 +554,52 @@ export class WorldMap {
         if (d.fill) { ctx.fillStyle = argbCss(d.fill); ctx.fillRect(e.t - (maxW >> 1) - 5, ty + 2, maxW + 10, blockH - 1); }
         if (d.outline) { ctx.strokeStyle = argbCss(d.outline); ctx.lineWidth = 1; ctx.strokeRect(e.t - (maxW >> 1) - 5 + 0.5, ty + 2 + 0.5, maxW + 9, blockH - 2); }
         for (const l of lines) { ui.mapText(size, l, e.t, ty, d.textColour, true); ty += lineH; }
-        this.hit(e, d, e.t - (maxW >> 1), t0, maxW, blockH, ui);
+        box.lx0 = e.t - (maxW >> 1); box.lx1 = e.t + (maxW >> 1); box.ly0 = t0; box.ly1 = t0 + blockH;
       }
+      if (d.sprite !== -1 || d.text) this.boxes.push(box);
     }
   }
-  private hit(_e: Ff, _d: MapElement, _x: number, _y: number, _w: number, _h: number, _ui: WorldMapUi) { /* hover targets are resolved by the interface layer */ }
+
+  // ---- element hover and menu (rw.a, ib.a) -------------------------------------------------------------------------------
+
+  /** Element entries under the pointer (rw.a:61-79): op5..op1, i.e. op1 ends up topmost. `key` = element id, `s` = category. */
+  elementEntries(x: number, y: number): { option: string; target: string; action: number; key: number; s: number }[] {
+    const out: { option: string; target: string; action: number; key: number; s: number }[] = [];
+    if (this.progress < 100) return out;
+    for (const b of this.boxes) {
+      if (!boxHit(b, x, y)) continue;
+      for (let i = 4; i >= 0; i--) { const op = b.def.actions[i]; if (op != null) out.push({ option: op, target: b.def.menuName ?? '', action: ELEMENT_ACTIONS[i], key: b.e.n, s: b.def.group }); }
+    }
+    return out;
+  }
+  /** ib.a: an element op ran (action 1002/1008/1012/1010/1004): its client script, no packet. */
+  elementOp(action: number, id: number, category: number) {
+    const i = ELEMENT_ACTIONS.indexOf(action as (typeof ELEMENT_ACTIONS)[number]); if (i < 0) return;
+    void this.trigger(ELEMENT_TRIGGER.op[i], id, category, false);
+  }
+  /** One cycle of rw.a:53-89 with the pointer over the map (ts.s): leave / enter / repeat triggers; `k` selects the highlight sprite. */
+  hoverCycle(x: number, y: number) {
+    if (this.progress < 100) return;
+    for (const b of this.boxes) {
+      const e = b.e;
+      if (!boxHit(b, x, y)) { if (e.flag) { e.flag = false; void this.trigger(ELEMENT_TRIGGER.leave, e.n, b.def.group, true); this.host.invalidate(); } continue; }
+      if (!e.flag) { e.flag = true; void this.trigger(ELEMENT_TRIGGER.enter, e.n, b.def.group, true); this.host.invalidate(); }
+      void this.trigger(ELEMENT_TRIGGER.repeat, e.n, b.def.group, true);
+    }
+  }
+  /** ot.a(hu, id, category): hover triggers get the pointer relative to the map component as the first two ints. */
+  private async trigger(trigger: number, id: number, category: number, mouse: boolean) {
+    if (!this.host.runScript) return;
+    const t = await this.host.table(12);
+    let group: number | undefined;
+    for (const k of triggerKeys(trigger, id, category)) { group = t.names.get(k); if (group !== undefined) break; }
+    if (group === undefined) return;
+    const { x, y } = this.lastPointer;
+    this.host.runScript(group, mouse ? [x - this.origin.x, y - this.origin.y] : []);
+  }
+  private lastPointer = { x: 0, y: 0 };
+  /** Records the pointer for the trigger arguments (gq.S position at the time of the cycle). */
+  pointerAt(x: number, y: number) { this.lastPointer = { x, y }; }
 
   // ---- overview (content type 1401) ---------------------------------------------------------------------------------------
 
@@ -552,6 +649,7 @@ function worldMapDirect(a: MapArea, x: number, y: number): { x: number; y: numbe
   for (const q of a.rects) if (x >= q.sx0 && x <= q.sx1 && y >= q.sy0 && y <= q.sy1) return { x: x + q.dx0 - q.sx0, y: y + q.dy0 - q.sy0 };
   return null;
 }
+const MAXI = 2147483647, MINI = -2147483648;
 const argbCss = (c: number) => `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},${(((c >>> 24) || 255) / 255).toFixed(3)})`;
 /**
  * The client tints each loaded area with a small random hue / lightness offset (rj.s, rj.j: sr.a state 10 drifts them by -2..2 per load,
