@@ -110,13 +110,19 @@ export class ModelInstance {
     const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data);
   }
 
+  /**
+   * Animated-alpha templates (`faceOf` set) keep every face in one range whose alpha changes per frame, so that range is drawn in BOTH passes:
+   * the world shader keeps alpha >= 0.999 fragments only in pass 0 and the rest only in pass 1, so a face that the sequence makes opaque
+   * (e.g. Turmoil's lightning, spot animation 2226, whose frames switch the bolts from 255 to 0 transparency) is not discarded in both.
+   */
   draw(pass: number) {
     const gl = this.gl, t = this.tpl;
     gl.bindVertexArray(this.vao);
+    if (t.faceOf) { gl.drawArrays(gl.TRIANGLES, 0, t.vertexCount); return; }
     if (pass === 0) { if (t.opaqueCount) gl.drawArrays(gl.TRIANGLES, 0, t.opaqueCount); }
     else if (t.vertexCount > t.opaqueCount) gl.drawArrays(gl.TRIANGLES, t.opaqueCount, t.vertexCount - t.opaqueCount);
   }
-  hasPass(pass: number) { return pass === 0 ? this.tpl.opaqueCount > 0 : this.tpl.vertexCount > this.tpl.opaqueCount; }
+  hasPass(pass: number) { return this.tpl.faceOf ? this.tpl.vertexCount > 0 : pass === 0 ? this.tpl.opaqueCount > 0 : this.tpl.vertexCount > this.tpl.opaqueCount; }
 
   free() { if (this.disposed) return; this.disposed = true; this.gl.deleteVertexArray(this.vao); this.gl.deleteBuffer(this.vbo); }
 }

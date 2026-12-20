@@ -4,7 +4,7 @@ import { decodeGroundItem, decodeSpotAnim, stackVariant } from '../src/effects/d
 import type { Seq } from '../src/render/actors/anim.ts';
 
 const flat = () => 0;
-const seq = (lengths: number[], loopOffset = -1): Seq => ({ id: 0, frameLengths: lengths, frameIds: lengths.map((_, i) => i), loopOffset, maxLoops: 99, leftHand: -1, rightHand: -1 });
+const seq = (lengths: number[], loopOffset = -1): Seq => ({ id: 0, frameLengths: lengths, frameIds: lengths.map((_, i) => i), loopOffset, maxLoops: 99, leftHand: -1, rightHand: -1, priority: 5, walkPrecedence: -1, standPrecedence: -1, replayMode: 2 });
 
 describe('projectile flight (client kh)', () => {
   test('straight flight (no slope) reaches the target height and tile at the arrival cycle', () => {
@@ -75,5 +75,23 @@ describe('face transparency frames (client daa.a type 5)', () => {
     expect([...ap.alpha]).toEqual([255, 10, 255]);
     poseModel(model, { base, groups: [0], x: [-1], y: [0], z: [0], resetOrigin: [-1] }, [], out, ap);
     expect([...ap.alpha]).toEqual([0, 10, 192]);
+  });
+});
+
+describe('animated-alpha spot models are drawn in both passes (Turmoil lightning, spot animation 2226)', () => {
+  test('the whole face range is submitted to the opaque and the blended pass; static templates keep their split', async () => {
+    const { ModelInstance, ModelTemplate } = await import('../src/effects/gpu.ts');
+    const calls: [number, number][] = [];
+    const gl = new Proxy({} as any, { get: (_t, k) => k === 'drawArrays' ? (_m: number, first: number, n: number) => calls.push([first, n]) : typeof k === 'string' && /^[A-Z_]+$/.test(k) ? 0 : () => ({}) });
+    const mesh = { x: new Int32Array(3), y: new Int32Array(3), z: new Int32Array(3) } as any;
+    const animated = new ModelTemplate(new Uint8Array(36 * 6), 6, 0, new Int32Array(6), mesh, [], Int32Array.from([0, 1]), [], new Uint8Array(2));
+    const inst = new ModelInstance(gl, animated);
+    expect([inst.hasPass(0), inst.hasPass(1)]).toEqual([true, true]);
+    inst.draw(0); inst.draw(1);
+    expect(calls).toEqual([[0, 6], [0, 6]]);
+    calls.length = 0;
+    const split = new ModelInstance(gl, new ModelTemplate(new Uint8Array(36 * 6), 6, 3, new Int32Array(6), mesh, []));
+    split.draw(0); split.draw(1);
+    expect(calls).toEqual([[0, 3], [3, 3]]);
   });
 });
