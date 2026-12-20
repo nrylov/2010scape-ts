@@ -13,6 +13,8 @@ export interface EmitterDef {
   /** op16: [startsActive, startTick, period, repeats] window */
   window: { active: boolean; from: number; period: number; repeat: boolean } | null;
   minDetail: number; unlit: boolean; lowDetailTexture: boolean;
+  /** kea.c (default true, op 34 clears it): a particle below the level-0 terrain dies (a.a) */
+  groundKill: boolean;
 }
 export interface ForceDef { x: number; y: number; z: number; kind: number; }
 
@@ -27,7 +29,7 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
   const r = new R(bytes);
   const e: EmitterDef = { yawMin: 0, yawMax: 0, pitchMin: 0, pitchMax: 0, speedMin: 0, speedMax: 0, endSpeed: -1, speedPct: 100, sizeMin: 0, sizeMax: 0, endSize: -1, sizePct: 100,
     colorMin: 0, colorMax: 0, endColor: 0, colorPct: 100, alphaPct: 100, independentChannels: false, lifeMin: 1, lifeMax: 1, rateMin: 0, rateMax: 0, forces: [], texture: -1, warmup: 0,
-    window: null, minDetail: 0, unlit: true, lowDetailTexture: false };
+    window: null, minDetail: 0, unlit: true, lowDetailTexture: false, groundKill: true };
   for (;;) {
     const op = r.u8(); if (op === 0) break;
     switch (op) {
@@ -60,7 +62,8 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
       case 29: r.i16(); break;
       case 30: e.lowDetailTexture = true; break;
       case 32: e.unlit = false; break;
-      case 26: case 33: case 34: break;
+      case 34: e.groundKill = false; break;
+      case 26: case 33: break;
       default: throw new Error('particle emitter opcode ' + op);
     }
   }

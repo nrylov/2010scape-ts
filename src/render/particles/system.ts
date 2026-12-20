@@ -17,7 +17,9 @@ const TWO_PI_16384 = (2 * Math.PI) / 16384;
 interface Particle { x: number; y: number; z: number; dx: number; dy: number; dz: number; speed: number; life: number; age: number; size: number; r: number; g: number; b: number; a: number; sr: number; sg: number; sb: number; sa: number; }
 interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; particles: Particle[]; cx: number; cy: number; cz: number; owner: number; level: number; tile?: number; hidden: boolean;
   /** moving emitters (client wh of an au owned by an actor / spot animation / projectile): the triangle at the previous tick (wh.C) and the frame it was last refreshed */
-  prev?: number[]; seen?: number; stopped?: boolean; }
+  prev?: number[]; seen?: number; stopped?: boolean;
+  /** wh.K: the three vertices coincide (a face the sequence scales away), no spawning; the trail restarts from the triangle when it reopens */
+  collapsed?: boolean; }
 
 const VERT = `#version 300 es
 precision highp float;
@@ -78,6 +80,8 @@ export class ParticleSystem {
   }
 
   private forces = new Map<number, ForceDef>();
+  /** level-0 terrain height (scene y, down positive) at a scene x / z: particles below it die (client a.a, kea.c) */
+  ground?: (x: number, z: number) => number;
   private loaded?: { emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> };
   private readonly moving = new Map<string, Emitter>();
   private frame = 0;
@@ -99,6 +103,9 @@ export class ParticleSystem {
       if (def.texture >= 0) void this.atlas.prepareIds([def.texture], 'particles:moving');
     }
     for (let i = 0; i < 9; i++) em.tri[i] = tri[i];
+    const collapsed = tri[0] === tri[3] && tri[0] === tri[6] && tri[1] === tri[4] && tri[1] === tri[7] && tri[2] === tri[5] && tri[2] === tri[8];
+    if (em.collapsed && !collapsed) for (let i = 0; i < 9; i++) em.prev![i] = tri[i];
+    em.collapsed = collapsed;
     em.cx = (tri[0] + tri[3] + tri[6]) / 3; em.cy = (tri[1] + tri[4] + tri[7]) / 3; em.cz = (tri[2] + tri[5] + tri[8]) / 3;
     em.seen = this.frame; em.stopped = false;
   }
@@ -169,7 +176,7 @@ export class ParticleSystem {
 
   private stepEmitter(em: Emitter) {
     const d = em.def, ticks = em.ticks++;
-    let on = !em.stopped;
+    let on = !em.stopped && !em.collapsed;
     if (on && d.window) { const w = d.window; let t = ticks; if (w.period !== 65535 && w.period !== -1) { if (w.repeat || w.period >= t) t %= Math.max(1, w.period); else on = false; } if (on) on = w.active ? t < w.from : t >= w.from; }
     if (on) {
       em.acc += Math.trunc(Math.random() * (d.rateMax - d.rateMin) + d.rateMin);
@@ -180,6 +187,7 @@ export class ParticleSystem {
     const midC = (a: number, b: number, s: number) => (((a >>> s) & 255) + ((b >>> s) & 255)) / 2;
     const forces: ForceDef[] = d.forces.map(i => this.forces.get(i)).filter((f): f is ForceDef => !!f && f.kind === 2);
     const list = em.particles; let w = 0;
+    const ground = d.groundKill ? this.ground : undefined;
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       if (++p.age >= p.life) { this.total--; continue; }
@@ -190,6 +198,7 @@ export class ParticleSystem {
       for (const f of forces) { p.dx += f.x; p.dy += f.y; p.dz += f.z; }
       const k = p.speed * SPEED_K;
       p.x += p.dx * k; p.y += p.dy * k; p.z += p.dz * k;
+      if (ground && p.y > ground(p.x, p.z)) { this.total--; continue; } // a.a: below the level-0 ground (kea.c) = removed
       list[w++] = p;
     }
     list.length = w;

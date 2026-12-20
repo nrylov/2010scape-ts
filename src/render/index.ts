@@ -130,6 +130,10 @@ export class SceneRenderer {
     if (this.pool) { const pool = this.pool; this.textures.offload = (id, size, flipV, brightness) => pool.texture(id, size, flipV, brightness); }
     this.waterGpu = new WaterResources(gl, this.textures);
     this.particles = new ParticleSystem(gl, cache, this.textures);
+    this.particles.ground = (x, z) => { // bilinear level-0 terrain (client a.a compares with plane 0 below the lowest level)
+      const d = this.data, tx = Math.floor(x / 128), ty = Math.floor(z / 128), fx = x - tx * 128, fy = z - ty * 128, h = (a: number, b: number) => d.height(0, a, b);
+      return ((h(tx, ty) * (128 - fx) + h(tx + 1, ty) * fx) * (128 - fy) + (h(tx, ty + 1) * (128 - fx) + h(tx + 1, ty + 1) * fx) * fy) / 16384;
+    };
     this.shadows = new ShadowMaps(gl);
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
