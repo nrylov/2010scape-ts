@@ -15,7 +15,8 @@ export PATH="/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:$PATH"
 mkdir -p "$O"/{data,lp,tls,www,logs,pids}
 
 lan_ips() { ifconfig | awk '/inet /{print $2}' | grep -v '^127\.' | sort -u; }
-san_list() { { echo "IP:127.0.0.1"; echo "IP:::1"; echo "DNS:localhost"; echo "DNS:$(scutil --get LocalHostName 2>/dev/null || hostname -s).local"; echo "DNS:$(scutil --get LocalHostName 2>/dev/null || hostname -s)"; lan_ips | sed 's/^/IP:/'; } | sort -u | paste -sd, -; }
+ts_names() { command -v tailscale >/dev/null 2>&1 || return 0; tailscale status --json 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin)["Self"]["DNSName"].rstrip(".");print(d);print(d.split(".")[0])' 2>/dev/null || true; }
+san_list() { { echo "IP:127.0.0.1"; echo "IP:::1"; echo "DNS:localhost"; echo "DNS:$(scutil --get LocalHostName 2>/dev/null || hostname -s).local"; echo "DNS:$(scutil --get LocalHostName 2>/dev/null || hostname -s)"; lan_ips | sed 's/^/IP:/'; ts_names | sed 's/^/DNS:/'; } | sort -u | paste -sd, -; }
 
 cmd_cert() {
   [ -r "$CA_KEY" ] && [ -r "$CA_CERT" ] || { echo "CA files not found ($CA_CERT / $CA_KEY)"; return 1; }
