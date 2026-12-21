@@ -31,7 +31,7 @@ const footprintMb = (pid: number) => {
 
 const before = pids();
 const b = await webkit.launch({ executablePath: WEBKIT });
-const ctx = await b.newContext({ ...device });
+const ctx = await b.newContext({ ...device, ignoreHTTPSErrors: true }); // the official instance uses the LAN CA (not in Playwright WebKit)
 let p: Page = await ctx.newPage();
 await p.goto('about:blank');
 const mine = [...pids()].filter(([pid]) => !before.has(pid));
