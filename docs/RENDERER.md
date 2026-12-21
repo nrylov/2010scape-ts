@@ -179,6 +179,22 @@ Follow-up (same day): the device still crashed with 2cb28db. No Xcode on this Ma
   budget), `?noworkers`, `?quality=high`. Assumption behind the default: iOS attributes the GPU process' WebGL allocations of a page to its
   WebContent jetsam footprint, so GPU bytes (here ~350 MB of vertex buffers for 9 squares) count toward the kill limit; not verified.
 
+Retest 2026-12-21 (phone 192.168.50.230, `sid us47kzog` in diag.log, lean level 1): stayed in the world (~1 min, logout normal) at 4 squares,
+GPU est. 252 MB (vertices 192 MB, pick meshes 22 MB, worker pool 0, worker meshes 7 MB). The crashing builds held 9 squares / ~450-480 MB
+(no device crumb of those crashes reached diag.log: the phone's saved crumb was overwritten by loads in between). So the device limit lies
+between ~250 and ~450 MB of GPU estimate on this page. One `"Script error."` at t=55.8 s (`:0:0`, no stack, 36 s into the world) is WebKit's
+opaque cross-origin report: no script of ours is cross-origin, so most likely an extension / browser-injected script; the handler now records
+the error type, file/line, phase and visibility, resource load failures (capture phase), rejection types, CSP violations and worker
+error positions / message errors, so the next one can be attributed.
+
+**Lean level 2** (iOS default now; `?lean=1` = level 1, `?lean=0` = off): the same square budget (draw distance capped at the Safe preset's
+22 tiles, so the near radius and squares are unchanged) with the user's own preset (HD lighting, fog, water, particles, shadows, MSAA).
+Emulated: GPU est. 213 -> 238 MB (MSAA 24 MB, back buffer 6 MB; vertices unchanged at 164 MB / 3 squares); WebContent peak 1218-1296 MB
+vs 997-1353 MB at level 1 (noisy; not clearly larger). On the phone expect ~280-300 MB at 4 squares. `profile` values are in every `load`
+line, and a `profile-world` line (preset, reach, canvas sizes) follows the first world frame: compare `sid`s by these.
+The ~1 GB WebContent spike at world load is present at every level and with `?noworkers`, so it is not the scene size or the worker's
+build buffers alone; not found yet.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

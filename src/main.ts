@@ -37,14 +37,15 @@ const mobile = mobileActive();
 // low-memory budget (src/render/budget.ts): mobile, or ?lowmem=1|0 for one load
 // lean (src/render/budget.ts): ?lean=1|0, default on iOS WebKit (iPhone / iPad, also iPadOS desktop mode with touch)
 const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-setLowMemory(params.has('lowmem') ? params.get('lowmem') !== '0' : mobile, params.has('lean') ? params.get('lean') !== '0' : ios && mobile);
+setLowMemory(params.has('lowmem') ? params.get('lowmem') !== '0' : mobile, params.has('lean') ? leanParam(params.get('lean')) : ios && mobile ? 2 : 0);
+function leanParam(v: string | null) { const n = Number(v); return v === '' || v === null ? 2 : Number.isFinite(n) ? Math.max(0, Math.min(2, Math.round(n))) : 2; }
 RegionStreamer.nearOnly = budget.nearOnly;
 SceneRenderer.meshCacheLimit = budget.mainMeshes;
 // crash breadcrumb (src/debug/crumb.ts): report a previous session that died in the world; on such a crash with high detail, the next
 // world entry uses the existing 'safe' preset (persisted like the options-menu choice, which switches it back)
 {
   const crash = installCrumb();
-  installRemoteDiag(params.has('diag') ? params.get('diag') !== '0' : mobile, { mobile, ios, lowMemory: budget.lowMemory, lean: budget.lean, quality: clientPrefs.quality ?? 'high', crashBefore: !!crash });
+  installRemoteDiag(params.has('diag') ? params.get('diag') !== '0' : mobile, { mobile, ios, ...budget, maxDpr: budget.maxDpr === Infinity ? 'none' : budget.maxDpr, maxDrawTiles: budget.maxDrawTiles === Infinity ? 'none' : budget.maxDrawTiles, quality: clientPrefs.quality ?? 'high', crashBefore: !!crash });
   if (crash) {
     let text = describeCrash(crash);
     if (crash.quality === 'high' && clientPrefs.quality !== 'safe') { clientPrefs.setQuality('safe'); text += ' Graphics switched to Safe mode (Options can switch it back).'; }

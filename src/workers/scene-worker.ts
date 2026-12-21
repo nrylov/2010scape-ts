@@ -130,7 +130,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
     case 'init': {
-      setLowMemory(!!m.lowMemory, !!m.lean);
+      setLowMemory(!!m.lowMemory, m.lean ?? 0);
       const viaMain = (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); });
       // A JS5 connection of this worker's own (same relay): no main-thread hop per container. Any failure of it (refused, closed, timed
       // out) falls back to the main thread's connection for that request and every later one.

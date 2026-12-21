@@ -34,10 +34,11 @@ export class ScenePool {
     for (let i = 0; i < size; i++) {
       const w = factory(), slot: Slot = { w, busy: 0, tex: 0, broken: false }, index = i;
       w.onmessage = (e: MessageEvent<FromWorker>) => time('pool.receive', () => this.receive(index, e.data)); // e.data: the structured-clone read happens here
-      w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message}`); };
+      w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message} (${String(e.filename ?? '').split('/').pop()}:${e.lineno}:${e.colno})`); };
+      w.onmessageerror = () => diagHook.event?.('worker-messageerror', { slot: index });
       // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
       slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
-      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory, lean: budget.lean } satisfies ToWorker);
+      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory, lean: budget.leanLevel } satisfies ToWorker);
       this.slots.push(slot);
     }
   }

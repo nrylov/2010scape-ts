@@ -12,7 +12,7 @@ const ENDPOINT = '/__diag';
 const sid = Math.random().toString(36).slice(2, 10);
 const build = (() => { try { return new URL(import.meta.url).pathname.split('/').pop() ?? '?'; } catch { return '?'; } })();
 const t0 = performance.now();
-let enabled = false, seq = 0, errors = 0;
+let enabled = false, seq = 0, errors = 0, currentPhase = 'boot';
 
 export function diag(kind: string, data: Record<string, unknown> = {}) {
   if (!enabled) return;
@@ -30,12 +30,33 @@ export function installRemoteDiag(on: boolean, profile: Record<string, unknown>)
   enabled = on; if (!on) return;
   diag('load', { ua: navigator.userAgent, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, screen: [screen.width, screen.height], secure: isSecureContext, cores: navigator.hardwareConcurrency, mem: (navigator as { deviceMemory?: number }).deviceMemory, profile, url: location.pathname + location.search.replace(/[?&](user|pass|name)=[^&]*/g, '') });
   try { const prev = localStorage.getItem('rs623-crumb-prev'); if (prev) diag('prev-crumb', { crumb: JSON.parse(prev) }); } catch { /* unreadable */ }
-  window.addEventListener('error', (e: ErrorEvent) => { if (errors++ < 30) diag('error', { msg: String(e.message).slice(0, 400), src: `${(e.filename ?? '').split('/').pop()}:${e.lineno}:${e.colno}`, stack: String((e.error as Error | undefined)?.stack ?? '').slice(0, 800) }); });
-  window.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => { if (errors++ < 30) diag('rejection', { msg: String((e.reason as Error)?.message ?? e.reason).slice(0, 400), stack: String((e.reason as Error)?.stack ?? '').slice(0, 800) }); });
+  // Errors. "Script error." with no position is WebKit's opaque report (a script of another origin, e.g. a browser extension's injected code,
+  // or an error object it may not expose): record what is still known - the error's type, the phase, the time - to tell it apart from ours.
+  window.addEventListener('error', (e: Event) => {
+    if (errors++ >= 30) return;
+    const t = e.target as (HTMLElement & { src?: string; href?: string }) | null;
+    if (!(e instanceof ErrorEvent) && t && t !== (window as unknown) && t.tagName) { diag('resource-error', { tag: t.tagName, src: String(t.src ?? t.href ?? '').replace(location.origin, '').slice(0, 200) }); return; }
+    const ee = e as ErrorEvent, err = ee.error as Error | undefined;
+    diag('error', { msg: String(ee.message).slice(0, 400), file: String(ee.filename ?? '').replace(location.origin, '').slice(0, 200), line: ee.lineno, col: ee.colno, type: err?.constructor?.name ?? typeof ee.error, name: err?.name, stack: String(err?.stack ?? '').slice(0, 800), opaque: ee.message === 'Script error.' && !ee.filename, phase: currentPhase, vis: document.visibilityState });
+  }, true); // capture: also resource load failures (script / img / link elements), which do not bubble
+  window.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => {
+    if (errors++ >= 30) return;
+    const r = e.reason as Error | undefined;
+    diag('rejection', { msg: String(r?.message ?? r).slice(0, 400), type: r?.constructor?.name ?? typeof r, name: r?.name, stack: String(r?.stack ?? '').slice(0, 800), phase: currentPhase });
+  });
+  window.addEventListener('securitypolicyviolation', e => diag('csp', { blocked: String(e.blockedURI).slice(0, 200), dir: e.violatedDirective }));
   addEventListener('pagehide', e => diag('pagehide', { persisted: (e as PageTransitionEvent).persisted }));
   addEventListener('pageshow', e => { if ((e as PageTransitionEvent).persisted) diag('pageshow'); });
   document.addEventListener('visibilitychange', () => diag('visibility', { state: document.visibilityState }));
   diagHook.event = (kind, data) => diag(kind, { ...data, mem: kind.startsWith('webgl') ? compactMem() : undefined });
 }
 /** A crumb phase change (with the full memory report) or a periodic sample (the sample only). */
-export function diagCrumb(phase: string, sample: unknown, changed: boolean) { diag(changed ? 'phase' : 'sample', changed ? { phase, sample, mem: compactMem() } : { phase, sample }); }
+export function diagCrumb(phase: string, sample: unknown, changed: boolean) {
+  currentPhase = phase;
+  diag(changed ? 'phase' : 'sample', changed ? { phase, sample, mem: compactMem() } : { phase, sample });
+  // the world as it is drawn: one line with the effective profile, to compare retests
+  if (changed && phase === 'world-rendering') {
+    const s = (window as any).__scene as { quality?: string; reachTiles?: number; canvas?: HTMLCanvasElement; viewSettings?: { drawDistanceTiles?: number } } | undefined;
+    diag('profile-world', { quality: s?.quality, reachTiles: s?.reachTiles, drawOverride: s?.viewSettings?.drawDistanceTiles ?? null, canvas: s?.canvas ? [s.canvas.width, s.canvas.height] : null, css: s?.canvas ? [Math.round(s.canvas.getBoundingClientRect().width), Math.round(s.canvas.getBoundingClientRect().height)] : null });
+  }
+}

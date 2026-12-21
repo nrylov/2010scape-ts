@@ -30,6 +30,7 @@ import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
 import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
+import { budget } from './budget.ts';
 
 export type Quality = 'high' | 'safe';
 export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
@@ -255,7 +256,7 @@ export class SceneRenderer {
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
   /** Radial draw reach of the current quality/view settings in tiles (the far plane + 512 units; cells beyond it are never drawn). */
-  get reachTiles(): number { const q = QUALITY[this.quality], vs = this.viewSettings; return (Math.min(SCENE_TILES, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128 + 512) / 128; }
+  get reachTiles(): number { const q = QUALITY[this.quality], vs = this.viewSettings; return (Math.min(SCENE_TILES, budget.maxDrawTiles, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128 + 512) / 128; }
   /** Squares (any level) currently on the GPU, as `sx << 8 | sy`. */
   loadedSquares(): number[] { return [...new Set([...this.batches.keys()].map(k => k & 0xffff))]; }
   /** Frees every level mesh of a square, its shadow map and its decode caches. */
@@ -586,7 +587,7 @@ export class SceneRenderer {
       const eyeGround = -this.data.groundHeight(eye[0], -eye[2]);
       if (eye[1] < eyeGround + 40) eye[1] = eyeGround + 40;
     }
-    const vs = this.viewSettings, far = Math.min(SCENE_TILES, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128, fogOn = vs.fog ?? q.fog;
+    const vs = this.viewSettings, far = Math.min(SCENE_TILES, budget.maxDrawTiles, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128, fogOn = vs.fog ?? q.fog; // budget.maxDrawTiles: lean level 2 caps the draw distance
     perspective(c.fov, w / h, 20, far + 512, this.proj);
     lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], this.view);
     if (fc?.roll) rollView(this.view, fc.roll);

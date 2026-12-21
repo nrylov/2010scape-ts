@@ -2,7 +2,7 @@
  * Low-memory mobile flow (src/render/budget.ts, src/login/scene.ts release(), src/debug/crumb.ts), WebKit iPhone 17 Pro Max emulation:
  * world entry frees the title scene and caps the 3D canvas at DPR 2; logout reloads the title scene; re-entry works; the crash breadcrumb
  * of a session that died in the world is reported on the next load and switches high detail to Safe. The iOS default lean profile
- * (?lean, src/render/budget.ts): no title scene, Safe preset this session (not persisted), near squares only.
+ * (?lean=2, src/render/budget.ts): no title scene, near squares only, the stored preset with a 22-tile draw distance.
  * usage: bun tests/mem-flow.ts [baseUrl]
  */
 import { webkit, devices, type Page } from 'playwright-core';
@@ -75,10 +75,11 @@ await main(async () => {
   await p3.evaluate(() => 0).catch(() => {});
   await boot(p3, '');
   await p3.evaluate(() => { const pr = JSON.parse(localStorage.getItem('rs623-prefs') ?? '{"v":{}}'); pr.quality = 'high'; localStorage.setItem('rs623-prefs', JSON.stringify(pr)); });
+  await boot(p3, ''); // again: the stored preference (Safe after the injected crash above) is read at page load
   check('lean (iOS default): no title scene renderer started', (await names(p3)).length === 0 || !(await p3.evaluate(() => (window as any).__titleScene.enabled)), JSON.stringify(await names(p3)));
   await touchLogin(p3, name + "l"); // a fresh account: the closed pages' character is still retained for reconnect
-  const l = await p3.evaluate(() => { const v = (window as any).__view, s = (window as any).__scene; return { quality: v.quality, sceneQ: s.quality, squares: s.loadedSquares().length, stored: JSON.parse(localStorage.getItem('rs623-prefs') ?? '{}').quality, ratio: s.canvas.width / s.canvas.getBoundingClientRect().width }; });
-  check('lean: Safe preset this session, stored preference untouched', l.quality === 'safe' && l.sceneQ === 'safe' && l.stored === 'high', JSON.stringify(l));
+  const l = await p3.evaluate(() => { const v = (window as any).__view, s = (window as any).__scene; return { quality: v.quality, sceneQ: s.quality, squares: s.loadedSquares().length, reach: s.reachTiles, stored: JSON.parse(localStorage.getItem('rs623-prefs') ?? '{}').quality, ratio: s.canvas.width / s.canvas.getBoundingClientRect().width }; });
+  check('lean level 2 (iOS default): the stored HD preset, draw distance capped at 22 tiles', l.quality === 'high' && l.sceneQ === 'high' && l.stored === 'high' && l.reach === 26, JSON.stringify(l));
   check('lean: only near squares meshed (< 9) and DPR <= 1.5', l.squares > 0 && l.squares < 9 && l.ratio <= 1.51, JSON.stringify(l));
   await p3.screenshot({ path: 'local/mem-flow-lean.png' });
   return b;
