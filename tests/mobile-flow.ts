@@ -61,6 +61,8 @@ async function touchLogin(p: Page, name: string, tag: string) {
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 90000 });
   await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 75000 });
   await p.waitForFunction(() => !!(window as any).__mobile.frame?.current, null, { timeout: 15000 }).catch(() => {});
+  // a loaded machine can take a while for the world: wait for the side-stone icons (746:20..35) and the tab interfaces
+  await p.waitForFunction(() => { const ui = (window as any).__view.ui; return ui.runtime.state.attachments.size >= 20 && (ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 746 && (h.widget.id & 0xffff) >= 20 && (h.widget.id & 0xffff) < 36 && h.widget.sprite > 0).length >= 16; }, null, { timeout: 120000 }).catch(() => {});
   await wait(p, 3000);
 }
 /** Client point (CSS px) of the centre of the first painted widget matching `pred` (a JS expression over h = PaintHit). */
@@ -85,7 +87,7 @@ async function pickMenu(p: Page, a: Pt, option: string, target = ''): Promise<bo
 /** Hover scan of the 3D view for a top entry starting with `prefix` (mouse moves; the frame keeps the centre of the screen free). */
 async function scan(p: Page, prefix: string, contains: string): Promise<Pt | null> {
   const { win } = await frameInfo(p);
-  for (let y = Math.round(win[1] * 0.1); y < win[1] * 0.9; y += 12) for (let x = Math.round(win[0] * 0.08); x < win[0] * 0.92; x += 12) {
+  for (let y = Math.round(win[1] * 0.1); y < win[1] * 0.9; y += 16) for (let x = Math.round(win[0] * 0.08); x < win[0] * 0.92; x += 14) {
     await p.mouse.move(x, y); await wait(p, 15);
     const h: string = await p.evaluate(() => (window as any).__view.ui.hoverText ?? '');
     if (h.startsWith(prefix) && h.includes(contains)) { await p.mouse.move(1, 1); return { x, y }; }
@@ -169,17 +171,18 @@ async function device(b: import('playwright-core').Browser, dev: string) {
     await p.evaluate(() => { const m = (window as any).__plugins; m.camera.yaw = (m.camera.yaw + 512) % 2048; m.cameraDirty = true; }); await wait(p, 1500);
     sk = await scan(p, 'Talk-to', 'Shop assistant');
   }
-  check(`${dev}: found the shop assistant`, !!sk);
+  check(`${dev}: found the shop assistant`, !!sk); if (!sk) await shot('shop-scan-failed');
   if (sk) {
     // Trade first (the player then stands at the counter), Talk-to afterwards
     let traded = await pickMenu(p, sk, 'Trade', 'Shop assistant');
     for (let i = 0; i < 2 && !traded; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) traded = await pickMenu(p, s2, 'Trade', 'Shop assistant'); }
     check(`${dev}: long-press the shop assistant, tap Trade`, traded);
-    await wait(p, 3000);
+    // the player walks round the counter first
+    await p.waitForFunction(() => ((window as any).__view.ui.painter.hits as any[]).some(h => h.widget.id >>> 16 === 620), null, { timeout: 15000 }).catch(() => {}); await wait(p, 800);
     const g = await groups(p);
     check(`${dev}: shop (620) opens fitted inside the screen, with its inventory (621) in the side panel`, g.includes(620) && g.includes(621), JSON.stringify(g));
     const box = await p.evaluate(() => { const hs = ((window as any).__view.ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 620); return { x0: Math.min(...hs.map(h => h.clip[0])), x1: Math.max(...hs.map(h => h.clip[2])), y0: Math.min(...hs.map(h => h.clip[1])), y1: Math.max(...hs.map(h => h.clip[3])) }; });
-    check(`${dev}: shop not cut off`, box.x0 >= 0 && box.y0 >= 0 && box.x1 <= W && box.y1 <= H, JSON.stringify(box));
+    check(`${dev}: shop not cut off`, Number.isFinite(box.x0) && box.x0 >= 0 && box.y0 >= 0 && box.x1 <= W && box.y1 <= H, JSON.stringify(box));
     await shot('shop');
     const close = await point(p, 'h.widget.id >>> 16 === 620 && h.widget.options.some(o => o === "Close")');
     if (close) { await tap(p, close); await wait(p, 1200); }
@@ -187,7 +190,7 @@ async function device(b: import('playwright-core').Browser, dev: string) {
     let talked = false;
     for (let i = 0; i < 3 && !talked; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) talked = await pickMenu(p, s2, 'Talk-to', 'Shop assistant'); }
     check(`${dev}: long-press the shop assistant, tap Talk-to`, talked);
-    await wait(p, 3000);
+    await p.waitForFunction(() => (window as any).__view.ui.runtime.state.attachments.has((752 << 16) | 13), null, { timeout: 15000 }).catch(() => {}); await wait(p, 800);
     const dlg = await p.evaluate(() => { const st = (window as any).__view.ui.runtime.state; return st.attachments.get((752 << 16) | 13) ?? -1; });
     check(`${dev}: NPC dialogue opens in the chat`, dlg > 0, String(dlg));
     await shot('dialogue');
