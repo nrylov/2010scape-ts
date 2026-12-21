@@ -79,7 +79,7 @@ async function pickMenu(p: Page, a: Pt, option: string, target = ''): Promise<bo
   const row = await p.evaluate(([o, t]) => { const ui = (window as any).__view.ui, m = ui.menu; if (!m.open) return null;
     const i = m.entries.findIndex((e: any) => String(e.option).startsWith(o) && String(e.target ?? '').includes(t)); if (i < 0) return null;
     const r = ui.canvas.getBoundingClientRect(), k = r.width / ui.canvas.width; return { x: r.left + (m.x + m.w / 2) * k, y: r.top + (m.baseline(i) - 4) * k }; }, [option, target]);
-  if (!row) { await tap(p, { x: 5, y: 5 }); return false; }
+  if (!row) { console.log('menu:', JSON.stringify(await p.evaluate(() => (window as any).__view.ui.menu.entries.map((e: any) => `${e.option} ${e.target ?? ''}`)))); await tap(p, { x: 5, y: 5 }); return false; }
   await tap(p, row); await wait(p, 300); return true;
 }
 /** Hover scan of the 3D view for a top entry starting with `prefix` (mouse moves; the frame keeps the centre of the screen free). */
@@ -164,29 +164,34 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   // shop + dialogue (Lumbridge general store)
   await cmd(p, 'item 995 500'); await cmd(p, 'tele 3214 3243');
   await p.evaluate(() => { const m = (window as any).__plugins, c = m.camera; c.yaw = 0; c.pitch = 128; c.zoom = 1; m.cameraDirty = true; }).catch(() => {}); await wait(p, 3500);
-  const sk = await scan(p, 'Talk-to', 'Shop assistant');
+  let sk = await scan(p, 'Talk-to', 'Shop assistant');
+  for (let i = 0; i < 3 && !sk; i++) { // it wanders (out of view, behind the counter): turn the camera a quarter and look again
+    await p.evaluate(() => { const m = (window as any).__plugins; m.camera.yaw = (m.camera.yaw + 512) % 2048; m.cameraDirty = true; }); await wait(p, 1500);
+    sk = await scan(p, 'Talk-to', 'Shop assistant');
+  }
   check(`${dev}: found the shop assistant`, !!sk);
   if (sk) {
-    let talked = await pickMenu(p, sk, 'Talk-to', 'Shop assistant');
-    for (let i = 0; i < 2 && !talked; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) talked = await pickMenu(p, s2, 'Talk-to', 'Shop assistant'); }
-    check(`${dev}: long-press the shop assistant, tap Talk-to`, talked);
-    await wait(p, 3000);
-    const dlg = await p.evaluate(() => { const st = (window as any).__view.ui.runtime.state; return st.attachments.get((752 << 16) | 13) ?? -1; });
-    check(`${dev}: NPC dialogue opens in the chat`, dlg > 0, String(dlg));
-    await shot('dialogue');
-    await p.keyboard.press('Escape'); await tap(p, { x: c.x, y: c.y + 60 }); await wait(p, 1500);
-    let traded = false; // the assistant wanders: rescan and retry
-    for (let i = 0; i < 3 && !traded; i++) { const sk2 = (await scan(p, 'Talk-to', 'Shop assistant')) ?? sk; traded = await pickMenu(p, sk2, 'Trade', 'Shop assistant'); if (!traded) await wait(p, 800); }
+    // Trade first (the player then stands at the counter), Talk-to afterwards
+    let traded = await pickMenu(p, sk, 'Trade', 'Shop assistant');
+    for (let i = 0; i < 2 && !traded; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) traded = await pickMenu(p, s2, 'Trade', 'Shop assistant'); }
     check(`${dev}: long-press the shop assistant, tap Trade`, traded);
     await wait(p, 3000);
-    const g = await groups(p); F = await frameInfo(p);
-    check(`${dev}: shop (620) opens fitted inside the screen, with its inventory (621) in the side panel`, g.includes(620) && g.includes(621) , JSON.stringify(g));
+    const g = await groups(p);
+    check(`${dev}: shop (620) opens fitted inside the screen, with its inventory (621) in the side panel`, g.includes(620) && g.includes(621), JSON.stringify(g));
     const box = await p.evaluate(() => { const hs = ((window as any).__view.ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 620); return { x0: Math.min(...hs.map(h => h.clip[0])), x1: Math.max(...hs.map(h => h.clip[2])), y0: Math.min(...hs.map(h => h.clip[1])), y1: Math.max(...hs.map(h => h.clip[3])) }; });
     check(`${dev}: shop not cut off`, box.x0 >= 0 && box.y0 >= 0 && box.x1 <= W && box.y1 <= H, JSON.stringify(box));
     await shot('shop');
     const close = await point(p, 'h.widget.id >>> 16 === 620 && h.widget.options.some(o => o === "Close")');
     if (close) { await tap(p, close); await wait(p, 1200); }
     check(`${dev}: shop Close works by touch`, !(await groups(p)).includes(620));
+    let talked = false;
+    for (let i = 0; i < 3 && !talked; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) talked = await pickMenu(p, s2, 'Talk-to', 'Shop assistant'); }
+    check(`${dev}: long-press the shop assistant, tap Talk-to`, talked);
+    await wait(p, 3000);
+    const dlg = await p.evaluate(() => { const st = (window as any).__view.ui.runtime.state; return st.attachments.get((752 << 16) | 13) ?? -1; });
+    check(`${dev}: NPC dialogue opens in the chat`, dlg > 0, String(dlg));
+    await shot('dialogue');
+    await tap(p, { x: d.w * 0.3, y: d.h * 0.62 }); await wait(p, 1500); // walking away closes the dialogue
   }
 
   // bank
