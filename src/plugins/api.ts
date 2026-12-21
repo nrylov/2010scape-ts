@@ -128,7 +128,11 @@ export interface LocalPlayerState {
   levels: readonly number[]; xp: readonly number[];
 }
 export interface ActorQuery { /** Chebyshev tile distance from the local player (default: any). */ within?: number; name?: string | RegExp; id?: number; plane?: number }
-export interface DefView { id: number; name: string; level?: number; options?: readonly (string | null)[] }
+export interface DefView {
+  id: number; name: string; level?: number; options?: readonly (string | null)[];
+  /** Items only (additive): store value ("cost" in the item cache), stackable, tradeable at the exchange, noted-item links (`noteTemplate >= 0` = this is the noted form of `noteId`) and the ground options (Take...). */
+  value?: number; stackable?: boolean; exchangeable?: boolean; noteId?: number; noteTemplate?: number; groundOptions?: readonly (string | null)[];
+}
 
 /** Widget (interface component) snapshot. Packed `id` = group << 16 | component. Dynamic children have childIndex >= 0. */
 export interface WidgetView {

@@ -72,7 +72,7 @@ export function localPlayer(s: HostServices): LocalPlayerState {
 export function makeWorldApi(s: () => HostServices): WorldApi {
   const keep = (q: ActorQuery | undefined, v: { distance: number; plane: number; name: string; id?: number }) =>
     !(q?.within !== undefined && v.distance > q.within) && !(q?.plane !== undefined && v.plane !== q.plane) && !(q?.id !== undefined && v.id !== q.id) && nameMatches(q ?? {}, v.name);
-  const def = (d: { id?: number; name: string; level?: number; options?: readonly (string | null)[] } | null | undefined, id: number): DefView | undefined => d ? { id, name: d.name, level: d.level, options: d.options } : undefined;
+  const def = (d: { id?: number; name: string; level?: number; options?: readonly (string | null)[]; value?: number; stackable?: boolean; exchangeable?: boolean; noteId?: number; noteTemplate?: number; groundOptions?: readonly (string | null)[] } | null | undefined, id: number): DefView | undefined => d ? { id, name: d.name, level: d.level, options: d.options, ...(d.value !== undefined ? { value: d.value, stackable: d.stackable, exchangeable: d.exchangeable, noteId: d.noteId, noteTemplate: d.noteTemplate, groundOptions: d.groundOptions } : {}) } : undefined;
   return {
     player: () => localPlayer(s()),
     players(q) {

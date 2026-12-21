@@ -12,8 +12,8 @@ import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
-import type { ScriptStacks } from './ui/vm.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
+import type { ScriptStacks } from './ui/vm.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
 import { defaultEntry, finalizeMenu, cancelEntry, makeEntry } from './menu/model.ts';
@@ -152,13 +152,13 @@ export class GameView {
     this.cross = new ClickCross(stage, this.ui.runtime.assets, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.hints = new HintArrows(stage, this.ui.runtime.assets, () => this.scene, session.world, async name => (await this.cache.table(8)).names.get(nameHash(name)));
     this.overhead = new OverheadText(stage, this.ui.runtime.assets, () => this.scene);
-    this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer, destination: () => this.flag });
     // overhead stack wiring (rg.a): bar slot/timer heights feed the head-icon stack, whose top positions the hint icons; Yc picks the player bar frame
     { const w = session.world, keyIndex = (key: string) => Number(key.slice(1)); this.headIcons.barLayout = (key, npc) => this.hitsplats.barLayout(key, npc); this.hints.stackTop = key => this.headIcons.stackTop(key);
       this.hitsplats.altBar = key => key === 'self' ? !!w.priority : !!w.players.get(keyIndex(key))?.priority;
       this.overhead.effectsOff = () => (w.varps.get(171) ?? 0) !== 0;
       this.overhead.show = (key, npc) => { if (npc) return true; const mode = this.ui.commands.chatFilters.publicChat; return mode === 0 || mode === 3 || (mode === 1 && (key === 'self' || this.social.state.isFriend(w.players.get(keyIndex(key))?.name))); };
       w.onTimerBar = (npc, index, bar) => this.hitsplats.addTimer(npc ? `n${index}` : index === w.index ? 'self' : `p${index}`, bar, npc); }
+    this.pluginHost = new PluginHost({ plugins, session, ui: this.ui, stage, sceneCanvas: this.sceneCanvas, scene: () => this.scene, defs: () => this.picker?.defs, tileAtPointer: () => this.tileAtPointer(), pointer: () => this.pointer, destination: () => this.flag });
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
@@ -244,7 +244,6 @@ export class GameView {
     }
   }
   private setFlag(x: number, y: number) { this.flag = { x, y, plane: this.session.world.plane }; }
-  /** Left click in the 3D view runs the top menu entry (the original's default action). */
   /** Original `pea.a`: destination flag at the path end of a ground-item/NPC/player action (nothing when already in reach). */
   private approachFlag(kind: 'ground' | 'npc' | 'player', a: number, b: number) {
     const w = this.session.world;
@@ -256,6 +255,7 @@ export class GameView {
     this.setFlag(tx, ty);
     this.flag!.soft = { at: performance.now(), moved: false, last: `${w.x},${w.y}`, still: 0 };
   }
+  /** Left click in the 3D view runs the top menu entry (the original's default action). */
   private leftClickScene() {
     const top = defaultEntry(finalizeMenu([cancelEntry(), ...(this.sceneEntries() ?? [])]));
     if (top) this.ui.input.perform(top); else this.ui.input.cancelTarget();
@@ -327,13 +327,13 @@ export class GameView {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
     if (this.flag && (this.flag.plane !== w.plane || (this.flag.x === w.x && this.flag.y === w.y))) this.flag = undefined;
-    // Interpolated sub-tile positions as drawn by the actor system (the original minimap uses the rendered position, so it scrolls smoothly).
     const soft = this.flag?.soft;
     if (soft) {
       const now = performance.now(), here = `${w.x},${w.y}`;
       if (here !== soft.last) { soft.last = here; soft.moved = true; soft.still = now; } else if (!soft.still) soft.still = now;
       if ((soft.moved && now - soft.still > 450) || (!soft.moved && now - soft.at > 2400)) this.flag = undefined;
     }
+    // Interpolated sub-tile positions as drawn by the actor system (the original minimap uses the rendered position, so it scrolls smoothly).
     const dots = [] as { x: number; y: number; kind: number }[], a = this.scene.actors, h = { x: 0, y: 0, top: 0 };
     const at = (id: string, fx: number, fy: number) => a.headOf(id, h) ? { x: h.x, y: h.y } : { x: fx + 0.5, y: fy + 0.5 };
     for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
@@ -377,8 +377,8 @@ export class GameView {
     const world = this.session.world;
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene;
-    scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     scene.roofRemoval = roofRemovalFromPref(this.ui.commands.client.preference(6103)); // options 'Remove roofs' (6103)
+    scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     // the 3D canvas stays hidden until the world interface defines the viewport (layout() shows it at its final rect): no frame of a
     // default-sized 300x150 canvas at the stage corner; until then the loading screen covers the expected viewport of the display mode
     this.showLoading();
