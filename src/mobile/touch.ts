@@ -75,6 +75,7 @@ export class TouchInput {
     if (e.pointerType === 'mouse') return;
     if (kind === 'down') {
       if (!this.owns(e.target)) return;
+      if (this.machine.has(e.pointerId)) this.run(this.machine.cancel()); // its up never arrived: never stay stuck in an old gesture
       if (!this.machine.active) {
         const r = e.target instanceof Element ? this.remapOf(e.target) : undefined;
         this.remap = r ? r() : null;

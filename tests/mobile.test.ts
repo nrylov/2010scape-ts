@@ -78,6 +78,12 @@ describe('gestures', () => {
   });
 });
 
+test('a lost pointer up is detectable (the touch layer cancels the stale gesture on the next down)', () => {
+  const g = new GestureMachine({ longPressMs: 450, slop: 10 });
+  g.down(1, 10, 10, 0, 'ui'); expect(g.has(1)).toBe(true); expect(g.active).toBe(true);
+  g.cancel(); expect(g.has(1)).toBe(false); expect(g.active).toBe(false);
+});
+
 describe('mode', () => {
   const touch = { coarse: true, maxTouchPoints: 5 }, desk = { coarse: false, maxTouchPoints: 0 };
   test('query wins, then stored, then auto', () => {

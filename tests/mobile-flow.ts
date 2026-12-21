@@ -28,7 +28,10 @@ async function touch(p: Page, steps: { t: 'down' | 'move' | 'up'; id: number; x:
     if (s.wait) await wait(p, s.wait);
   }
 }
-const tap = (p: Page, a: Pt) => touch(p, [{ t: 'down', id: 1, ...a, wait: 50 }, { t: 'up', id: 1, ...a }]);
+/** A tap in one page task (down, 50 ms, up): two round trips on a loaded machine can exceed the 450 ms hold and open a menu instead. */
+const tap = (p: Page, a: Pt) => p.evaluate(async a => {
+  const fire = (t: string) => (document.elementFromPoint(a.x, a.y) ?? document.body).dispatchEvent(new PointerEvent('pointer' + t, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: a.x, clientY: a.y, bubbles: true, cancelable: true, composed: true, buttons: t === 'up' ? 0 : 1 }));
+  fire('down'); await new Promise(r => setTimeout(r, 50)); fire('up'); }, a);
 const drag = (p: Page, a: Pt, b: Pt, n = 8) => touch(p, [{ t: 'down', id: 1, ...a, wait: 30 }, ...Array.from({ length: n }, (_, i) => ({ t: 'move' as const, id: 1, x: a.x + (b.x - a.x) * (i + 1) / n, y: a.y + (b.y - a.y) * (i + 1) / n, wait: 16 })), { t: 'up', id: 1, ...b }]);
 const longPress = (p: Page, a: Pt) => touch(p, [{ t: 'down', id: 1, ...a, wait: 650 }, { t: 'up', id: 1, ...a }]);
 

@@ -38,6 +38,8 @@ export class GestureMachine {
   constructor(readonly opts: GestureOptions = DEFAULT_GESTURES) {}
 
   get active() { return this.state !== 'idle'; }
+  /** a pointer with this id is down (a second down for it means its up was lost) */
+  has(id: number) { return this.pts.has(id); }
 
   down(id: number, x: number, y: number, t: number, ctx: TouchCtx): Action[] {
     this.pts.set(id, { x, y });
