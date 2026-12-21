@@ -168,6 +168,17 @@ meshes (~105 MB) for picking, which only reads corner positions; the 3D canvas r
 The macOS GPU process does not shrink when buffers are deleted or the context is lost (ANGLE pools freed memory and reuses it), so its
 footprint (~2.3 GB here, ~400 MB of it the first context) is not a useful before/after number; iOS was not measured. Unverified on a device.
 
+Follow-up (same day): the device still crashed with 2cb28db. No Xcode on this Mac, so no iOS Simulator. Added:
+- **Remote diagnostics** (`src/debug/remote.ts`, mobile by default, `?diag=1|0`): sendBeacon JSON to `/__diag` on the serving origin
+  (`tools/official-proxy.ts` -> `local/official/logs/diag.log`, plus `access.log` of page / bundle / socket requests, both capped at 4 MB):
+  load (UA, viewport, DPR, profile, build chunk), the previous load's crumb, every crumb phase (with the memory report) and sample, JS errors,
+  unhandled rejections, WebGL context loss / restore, worker failures, page hide / show. No credentials, names or chat.
+- **Lean profile** (`?lean=1|0`, default on iOS WebKit in mobile mode): near squares only (`RegionStreamer.nearOnly`: the window's squares
+  within the visible radius, the rest as the player walks into range), the Safe preset for the session (not stored), no animated title scene,
+  3D canvas DPR <= 1.5, smaller pools / caches. Bisect a retest with `?lean=0` (previous low-memory build), `?lean=0&lowmem=0` (desktop
+  budget), `?noworkers`, `?quality=high`. Assumption behind the default: iOS attributes the GPU process' WebGL allocations of a page to its
+  WebContent jetsam footprint, so GPU bytes (here ~350 MB of vertex buffers for 9 squares) count toward the kill limit; not verified.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

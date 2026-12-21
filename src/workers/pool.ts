@@ -11,7 +11,7 @@ import type { LocMesh } from '../scene/region.ts';
 import type { BuildState, FromWorker, ToWorker, WireBuild } from './scene-wire.ts';
 import { time } from '../scene/prof.ts';
 import { setBzip2Offload } from '../cache/container.ts';
-import { memoryHooks } from '../debug/memory.ts';
+import { memoryHooks, diagHook } from '../debug/memory.ts';
 import { budget } from '../render/budget.ts';
 import { vertexPoolStats } from '../scene/mesh.ts';
 
@@ -37,7 +37,7 @@ export class ScenePool {
       w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message}`); };
       // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
       slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
-      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory } satisfies ToWorker);
+      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory, lean: budget.lean } satisfies ToWorker);
       this.slots.push(slot);
     }
   }
@@ -45,7 +45,7 @@ export class ScenePool {
   /** Retires a worker: its build is rejected (the renderer meshes it on the main thread), other waits settle, later work goes elsewhere. */
   private fail(index: number, why: string) {
     const slot = this.slots[index]; if (!slot || slot.broken) return;
-    slot.broken = true; clearTimeout(slot.watchdog); console.warn(why);
+    slot.broken = true; clearTimeout(slot.watchdog); console.warn(why); diagHook.event?.('worker-fail', { slot: index, why });
     slot.w.onmessage = null; // not terminated: terminating a worker stuck inside WebKit can block the page thread; it is simply dropped
     for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error(why)); }
     for (const x of this.unzipWaits.values()) x.reject(new Error(why)); this.unzipWaits.clear(); // callers decompress themselves

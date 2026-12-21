@@ -76,12 +76,30 @@ export class RegionStreamer {
     this.scene.setPlane(w.plane);
     const px = w.x >> 6, py = w.y >> 6;
     if (px !== this.px || py !== this.py) { this.px = px; this.py = py; this.scene.setEnvironment(px, py); }
+    if (RegionStreamer.nearOnly && this.applied !== null && (Math.abs(w.x - this.nearX) >= 4 || Math.abs(w.y - this.nearY) >= 4)) { this.nearX = w.x; this.nearY = w.y; void this.topUpNear(); }
     const rb = w.lastRebuild;
     if (rb !== this.seen || (!rb && !this.seen && this.target.size === 0)) {
       this.seen = rb;
       const token = ++this.windowToken;
       this.windowRun = this.windowRun.then(() => (token === this.windowToken ? this.applyWindow(rb, token) : undefined)).catch(e => { this.stats.failed++; console.error('region window failed', e); });
     }
+  }
+  /**
+   * Diagnostic lean mode (?lean, src/render/budget.ts): only the window's squares within the visible radius are loaded and meshed; the
+   * others follow as the player walks into range (topUpNear), instead of the whole 104x104 region at once.
+   */
+  static nearOnly = false;
+  private nearX = 0; private nearY = 0;
+  private loadInputs?: (list: number[]) => Promise<void>;
+  private async topUpNear() {
+    const w = this.src, list = [...this.target].filter(sq => !this.known.has(sq) && squareDistance(sq >> 8, sq & 255, w.x, w.y) <= this.radius());
+    if (!list.length || !this.loadInputs) return;
+    for (const sq of list) this.known.add(sq); // claimed: a second call before the inputs arrive does not queue them twice
+    const token = this.windowToken;
+    await this.loadInputs(list);
+    if (token !== this.windowToken) return;
+    for (const sq of list) this.known.delete(sq);
+    this.queueSquares(list, []); this.pump();
   }
   /** Resolves once every queued build finished (the window applied and meshed). */
   async settled(): Promise<void> {
@@ -196,7 +214,8 @@ export class RegionStreamer {
     await load(near);
     this.queueSquares(near, changedDyn);
     this.applied = rb; this.pump();
-    if (far.length && token === this.windowToken) { await load(far); this.queueSquares(far, changedDyn); }
+    if (far.length && token === this.windowToken && !RegionStreamer.nearOnly) { await load(far); this.queueSquares(far, changedDyn); }
+    this.loadInputs = load;
     // drop decode caches outside the window ring
     for (const sq of data.cachedSquareKeys()) if (!need.has(sq) && !sources.has(sq) && !target.has(sq)) data.evictSquare(sq >> 8, sq & 255);
     this.stats.window = squares.slice(); this.stats.lastEvent = `window ${rb?.dynamic ? 'dynamic' : 'normal'} ${squares.length} squares (${near.length} near) in ${(performance.now() - t0).toFixed(0)}ms`;

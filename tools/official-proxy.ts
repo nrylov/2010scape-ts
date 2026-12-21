@@ -1,7 +1,9 @@
 /** TLS front for the official instance: serves the built client (static dir) over HTTPS and proxies /socket (WSS -> relay WS) and
  *  /config.json (-> relay HTTP) on the same origin. Fixed upstream only. Not a general proxy.
- *  env: WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional) */
-import { existsSync, statSync } from 'node:fs';
+ *  Device diagnostics: POST /__diag (src/debug/remote.ts beacons, <= 16 KB each) appends one JSON line per beacon to LOG_DIR/diag.log, and
+ *  page / bundle / socket requests are logged to LOG_DIR/access.log; both are capped at 4 MB (the previous file is kept as .1).
+ *  env: WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
+import { existsSync, statSync, appendFileSync, renameSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
 
 const www = resolve(process.env.WWW_DIR ?? 'local/official/www');
@@ -17,6 +19,20 @@ function serveFile(root: string, rel: string, immutable: boolean): Response {
   return new Response(Bun.file(file), { headers: { 'content-type': type, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache' } });
 }
 
+const logDir = resolve(process.env.LOG_DIR ?? 'local/official/logs');
+const LOG_CAP = 4 << 20;
+function logLine(name: string, line: string) {
+  try {
+    mkdirSync(logDir, { recursive: true });
+    const f = join(logDir, name);
+    if (existsSync(f) && statSync(f).size > LOG_CAP) renameSync(f, f + '.1');
+    appendFileSync(f, line + '\n');
+  } catch { /* logging must never break serving */ }
+}
+const clientOf = (req: Request, srv: { requestIP(r: Request): { address: string } | null }) => srv.requestIP(req)?.address ?? '?';
+/** page loads, bundles, workers, config and socket upgrades (not every asset) */
+const logged = (p: string) => p === '/' || p.endsWith('.html') || /^\/assets\/(main|scene-worker|index)-[^/]+\.js$/.test(p) || p === '/config.json' || p === '/socket';
+
 interface WsData { up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
 const server = Bun.serve<WsData>({
   hostname: '0.0.0.0',
@@ -25,6 +41,12 @@ const server = Bun.serve<WsData>({
   maxRequestBodySize: 1 << 20,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (logged(url.pathname)) logLine('access.log', `${new Date().toISOString()} ${clientOf(req, srv)} ${req.method} ${url.pathname}${url.search.length < 80 ? url.search : ''} ${(req.headers.get('user-agent') ?? '').slice(0, 160)}`);
+    if (url.pathname === '/__diag' && req.method === 'POST') {
+      const body = (await req.text()).slice(0, 16384).replace(/[\r\n]+/g, ' ');
+      logLine('diag.log', `{"ts":"${new Date().toISOString()}","ip":"${clientOf(req, srv)}","d":${(() => { try { JSON.parse(body); return body; } catch { return JSON.stringify(body); } })()}}`);
+      return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/socket') return srv.upgrade(req, { data: { queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
     if (url.pathname === '/config.json') {
       try { return new Response(await (await fetch(`http://${relay}/config.json`)).arrayBuffer(), { headers: { 'content-type': 'application/json', 'cache-control': 'no-cache' } }); }

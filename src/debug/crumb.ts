@@ -6,6 +6,7 @@
  * Format (`rs623-crumb`): { v, phase, at, t (ms since load), open, hidden, quality, mem: { gpu, js, sq, vtx, pool, wpool, wmesh }, samples: [...] }.
  */
 import { memoryReport, memoryHooks, renderers } from './memory.ts';
+import { diagCrumb } from './remote.ts';
 
 const KEY = 'rs623-crumb', PREV = 'rs623-crumb-prev';
 export interface CrumbSample { t: number; phase: string; gpu: number; sq: number; vtx: number; mesh?: number; wpool?: number; wmesh?: number }
@@ -29,7 +30,7 @@ export function crumbPhase(phase: string, extra: Partial<Pick<Crumb, 'quality'>>
   cur.phase = phase; Object.assign(cur, extra); cur.at = Date.now(); cur.t = Math.round(performance.now() - t0);
   if (phase.startsWith('world') && !cur.worldAt) cur.worldAt = cur.t;
   if (!phase.startsWith('world')) cur.worldAt = undefined;
-  push(); write();
+  push(); write(); diagCrumb(phase, cur.samples[cur.samples.length - 1], true);
 }
 function push() { cur.samples.push(sample()); if (cur.samples.length > 24) cur.samples.splice(0, cur.samples.length - 24); }
 
@@ -39,8 +40,9 @@ function tick() {
   timer = undefined;
   if (cur.phase.startsWith('world')) {
     // first rendered world frame: the game renderer is running and has meshes
-    if (cur.phase === 'world-entered' && [...renderers].some(r => { const m = r.memoryDetail(); return m.name === 'game' && m.running && m.batches > 0; })) cur.phase = 'world-rendering';
-    cur.at = Date.now(); cur.t = Math.round(performance.now() - t0); push(); write();
+    const first = cur.phase === 'world-entered' && [...renderers].some(r => { const m = r.memoryDetail(); return m.name === 'game' && m.running && m.batches > 0; });
+    if (first) cur.phase = 'world-rendering';
+    cur.at = Date.now(); cur.t = Math.round(performance.now() - t0); push(); write(); diagCrumb(cur.phase, cur.samples[cur.samples.length - 1], first);
     void memoryHooks.workers?.().then(ws => {
       const w = (ws as { vertexPool?: { bytes: number }; caches?: { locMeshMB?: number }[] }[] | undefined)?.filter(Boolean) ?? [];
       worker = { wpool: Math.round(w.reduce((s, x) => s + (x.vertexPool?.bytes ?? 0), 0) / 1048576), wmesh: w.reduce((s, x) => s + (x.caches ?? []).reduce((a, c) => a + (c.locMeshMB ?? 0), 0), 0) };

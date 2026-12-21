@@ -3,6 +3,8 @@
  * iOS kills the WebContent process ("A problem repeatedly occurred") well before a desktop browser would notice, and the world used to
  * hold ~1.1-1.5 GB there in iPhone emulation (tests/mem-probe.ts). Nothing here changes what is drawn except `maxDpr` (the 3D canvas'
  * device-pixel ratio: 2 instead of 3 on a phone; the browser upscales) - the quality presets stay the user's choice.
+ * The lean profile (?lean=1, default on iOS since the 2026-12-21 device crashes; ?lean=0 opts out) is a diagnostic / survival setting:
+ * near squares only, Safe preset for this session (not persisted), static login background, DPR 1.5, smaller caches.
  */
 import { setVertexPoolLimit } from '../scene/mesh.ts';
 
@@ -16,13 +18,16 @@ export interface MemoryBudget {
   mainMeshes: number;
   /** device-pixel ratio cap of the 3D scene canvases */
   maxDpr: number;
+  /** lean profile (?lean): only near squares stream in, the 3D world uses the Safe preset this session, no animated title scene */
+  lean: boolean; nearOnly: boolean; forceQuality?: 'safe'; noTitle: boolean;
 }
-const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity };
-const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2 };
+const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity, lean: false, nearOnly: false, noTitle: false };
+const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2, lean: false, nearOnly: false, noTitle: false };
+const LEAN: MemoryBudget = { ...LOW, vertexPoolBytes: 32 << 20, vertexPoolIdleMs: 2000, workerModels: 800, workerMeshes: 1500, mainMeshes: 1500, maxDpr: 1.5, lean: true, nearOnly: true, forceQuality: 'safe', noTitle: true };
 
 export let budget: MemoryBudget = DESKTOP;
 /** Selects the budget (main.ts: once per page load; scene workers: from their init message). */
-export function setLowMemory(on: boolean) {
-  budget = on ? LOW : DESKTOP;
+export function setLowMemory(on: boolean, lean = false) {
+  budget = lean ? LEAN : on ? LOW : DESKTOP;
   setVertexPoolLimit(budget.vertexPoolBytes, budget.vertexPoolIdleMs);
 }

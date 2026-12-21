@@ -2,7 +2,7 @@
  * Memory probe for world entry in iPhone emulation (Playwright WebKit, iPhone 17 Pro Max: 440x763 CSS px at DPR 3, portrait or landscape).
  * Samples the phys_footprint (`footprint`, what iOS jetsam limits) of this run's WebContent and GPU processes every ~0.5 s from boot through
  * login and world entry to a settled world, and reads the page's own breakdown (window.__memReport, src/debug/memory.ts) at each phase.
- * usage: bun tests/mem-probe.ts [baseUrl] [--landscape] [--warm] [--json=local/mem-*.json]
+ * usage: bun tests/mem-probe.ts [baseUrl] [--landscape] [--warm] [--json=local/mem-*.json] [--query=&lean=0]
  *   --warm: boots once first (fills IndexedDB / derived stores) and measures the second page load, as a returning player would.
  * Not a device measurement: macOS WebKit has no jetsam and its GPU process accounts textures differently from iOS. Compare runs, not absolutes.
  */
@@ -61,7 +61,7 @@ async function boot(url: string) {
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready', null, { timeout: 120000 });
   await p.waitForFunction(() => !!(window as any).__login?.ui?.runtime?.settled, null, { timeout: 30000 }).catch(() => {});
 }
-const url = BASE + '?debug&directlogin=1';
+const url = BASE + '?debug&directlogin=1' + (process.argv.find(a => a.startsWith('--query='))?.slice(8) ?? ''); // e.g. --query=&lean=0
 if (warm) {
   phase = 'warmup';
   await boot(url);

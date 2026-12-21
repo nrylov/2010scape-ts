@@ -7,6 +7,8 @@
 export interface RendererMemory { caches?: unknown; name: string; running: boolean; canvas: [number, number]; vertexBytes: number; indexBytes: number; atlasBytes: number; msaaBytes: number; backbufferBytes: number; shadowBytes: number; squares: number; batches: number }
 export interface MemoryReport { mb: { gpu: number; canvases2d: number; cacheGroups: number; total: number }; renderers: RendererMemory[]; canvases: number; cacheGroups: number; dpr: number; mobile: boolean }
 
+/** Diagnostic events (WebGL context loss, ...) for src/debug/remote.ts, which sets the sink. */
+export const diagHook: { event?: (kind: string, data: Record<string, unknown>) => void } = {};
 /** Live renderers (SceneRenderer registers itself; disposed ones unregister). */
 export const renderers = new Set<{ memoryDetail(): RendererMemory }>();
 /** The main-thread CacheRepository's decoded-group byte count (set by it, to avoid an import cycle). */

@@ -29,7 +29,7 @@ import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
-import { renderers as liveRenderers, type RendererMemory } from '../debug/memory.ts';
+import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
 
 export type Quality = 'high' | 'safe';
 export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
@@ -140,6 +140,9 @@ export class SceneRenderer {
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
     liveRenderers.add(this);
+    // device diagnostics (src/debug/remote.ts): a lost context is the GPU process dying or evicting this page's resources
+    canvas.addEventListener('webglcontextlost', () => { if (!this.disposed) diagHook.event?.('webglcontextlost', { renderer: this.debugName, canvas: [canvas.width, canvas.height] }); });
+    canvas.addEventListener('webglcontextrestored', () => diagHook.event?.('webglcontextrestored', { renderer: this.debugName }));
   }
 
   // ---- public API ------------------------------------------------------------------------------------------------

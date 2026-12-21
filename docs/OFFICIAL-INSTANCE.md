@@ -22,6 +22,12 @@ survives closing terminals/Claude sessions and crashes, and starts at login. It 
 A LaunchAgent lives in the user's GUI session: it does not run while the Mac is logged out (needs a root LaunchDaemon, deliberately not installed).
 The server code is `local/server-src` (shared scratch checkout); restart after changing it.
 
+## Device diagnostics
+`local/official/logs/diag.log`: one JSON line per beacon from mobile clients (`src/debug/remote.ts`; `sid` = one page load, `k` = load /
+prev-crumb / phase / sample / error / rejection / webglcontextlost / worker-fail / pagehide / visibility). `access.log`: page, bundle, worker,
+config and socket requests with client IP and user agent. Both are capped at 4 MB (previous file kept as `.1`). Read the last session of a
+device: `grep '"ip":"192.168.50.X"' local/official/logs/diag.log | tail -40`.
+
 ## TLS
 - **Proxy:** `tools/official-proxy.ts` (Bun HTTPS + WSS): serves `local/official/www`, proxies `/socket` (WSS -> relay WS) and `/config.json` to the fixed relay,
   `/mobile-assets/` from `local/mobile-assets`. Chosen over Envoy: Envoy is not installed, and a ~70-line same-runtime proxy has no extra install, config or

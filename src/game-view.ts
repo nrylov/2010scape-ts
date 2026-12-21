@@ -101,7 +101,7 @@ export class GameView {
   readonly social: SocialClient;
   private frameDt = 16;
   /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
-  quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality'));
+  quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : budget.forceQuality ?? clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality')); // lean (iOS): safe this session
   /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (5308) is the mode to return to. */
   mode: DisplayMode = clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1; // Login623.syncMode folds ?mode= into the stored pref
   frameLayout?: FrameLayout;

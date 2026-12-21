@@ -1,15 +1,16 @@
 /**
  * Low-memory mobile flow (src/render/budget.ts, src/login/scene.ts release(), src/debug/crumb.ts), WebKit iPhone 17 Pro Max emulation:
  * world entry frees the title scene and caps the 3D canvas at DPR 2; logout reloads the title scene; re-entry works; the crash breadcrumb
- * of a session that died in the world is reported on the next load and switches high detail to Safe.
+ * of a session that died in the world is reported on the next load and switches high detail to Safe. The iOS default lean profile
+ * (?lean, src/render/budget.ts): no title scene, Safe preset this session (not persisted), near squares only.
  * usage: bun tests/mem-flow.ts [baseUrl]
  */
 import { webkit, devices, type Page } from 'playwright-core';
 import { WEBKIT, BASE, check, errors, main } from './helpers/login.ts';
 
 const wait = (p: Page, ms: number) => p.waitForTimeout(ms);
-async function boot(p: Page) {
-  await p.goto(BASE + '?debug&directlogin=1');
+async function boot(p: Page, q = '&lean=0') {
+  await p.goto(BASE + '?debug&directlogin=1' + q);
   await p.waitForFunction(() => document.getElementById('status')!.textContent!.startsWith('ready'), null, { timeout: 120000 });
   await p.waitForFunction(() => !!(window as any).__login?.ui?.runtime?.settled, null, { timeout: 30000 }).catch(() => {});
   await wait(p, 800);
@@ -31,7 +32,7 @@ const names = (p: Page) => p.evaluate(() => ((window as any).__memReport().rende
 
 await main(async () => {
   const b = await webkit.launch({ executablePath: WEBKIT });
-  const ctx = await b.newContext({ ...devices['iPhone 17 Pro Max'] });
+  const ctx = await b.newContext({ ...devices['iPhone 17 Pro Max'], ignoreHTTPSErrors: true });
   const p = await ctx.newPage();
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && !/favicon|manifest/.test(m.text()) && errors.push(m.text()));
   await boot(p);
@@ -68,5 +69,17 @@ await main(async () => {
   await p2.screenshot({ path: 'local/mem-flow-crash-notice.png' });
   // a clean page close is not a crash
   await p2.evaluate(() => localStorage.removeItem('rs623-crumb'));
+  // iOS default: lean profile
+  const p3 = await ctx.newPage(); await p2.close();
+  p3.on('pageerror', e => errors.push(String(e)));
+  await p3.evaluate(() => 0).catch(() => {});
+  await boot(p3, '');
+  await p3.evaluate(() => { const pr = JSON.parse(localStorage.getItem('rs623-prefs') ?? '{"v":{}}'); pr.quality = 'high'; localStorage.setItem('rs623-prefs', JSON.stringify(pr)); });
+  check('lean (iOS default): no title scene renderer started', (await names(p3)).length === 0 || !(await p3.evaluate(() => (window as any).__titleScene.enabled)), JSON.stringify(await names(p3)));
+  await touchLogin(p3, name + "l"); // a fresh account: the closed pages' character is still retained for reconnect
+  const l = await p3.evaluate(() => { const v = (window as any).__view, s = (window as any).__scene; return { quality: v.quality, sceneQ: s.quality, squares: s.loadedSquares().length, stored: JSON.parse(localStorage.getItem('rs623-prefs') ?? '{}').quality, ratio: s.canvas.width / s.canvas.getBoundingClientRect().width }; });
+  check('lean: Safe preset this session, stored preference untouched', l.quality === 'safe' && l.sceneQ === 'safe' && l.stored === 'high', JSON.stringify(l));
+  check('lean: only near squares meshed (< 9) and DPR <= 1.5', l.squares > 0 && l.squares < 9 && l.ratio <= 1.51, JSON.stringify(l));
+  await p3.screenshot({ path: 'local/mem-flow-lean.png' });
   return b;
 }, 400000);

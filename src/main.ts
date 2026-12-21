@@ -23,7 +23,9 @@ import { installKeyGuard } from './mobile/keyboard.ts';
 import { overlaySprites } from './cache/overlaySprites.ts';
 import { budget, setLowMemory } from './render/budget.ts';
 import { installCrumb, crumbPhase, describeCrash, showCrashNotice } from './debug/crumb.ts';
+import { installRemoteDiag, diag } from './debug/remote.ts';
 import { SceneRenderer } from './render/index.ts';
+import { RegionStreamer } from './scene/stream.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -33,12 +35,16 @@ const params = new URLSearchParams(location.search);
 // Mobile mode (docs/MOBILE-PLAN.md): decided once per page load, before the title screen picks its display mode
 const mobile = mobileActive();
 // low-memory budget (src/render/budget.ts): mobile, or ?lowmem=1|0 for one load
-setLowMemory(params.has('lowmem') ? params.get('lowmem') !== '0' : mobile);
+// lean (src/render/budget.ts): ?lean=1|0, default on iOS WebKit (iPhone / iPad, also iPadOS desktop mode with touch)
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+setLowMemory(params.has('lowmem') ? params.get('lowmem') !== '0' : mobile, params.has('lean') ? params.get('lean') !== '0' : ios && mobile);
+RegionStreamer.nearOnly = budget.nearOnly;
 SceneRenderer.meshCacheLimit = budget.mainMeshes;
 // crash breadcrumb (src/debug/crumb.ts): report a previous session that died in the world; on such a crash with high detail, the next
 // world entry uses the existing 'safe' preset (persisted like the options-menu choice, which switches it back)
 {
   const crash = installCrumb();
+  installRemoteDiag(params.has('diag') ? params.get('diag') !== '0' : mobile, { mobile, ios, lowMemory: budget.lowMemory, lean: budget.lean, quality: clientPrefs.quality ?? 'high', crashBefore: !!crash });
   if (crash) {
     let text = describeCrash(crash);
     if (crash.quality === 'high' && clientPrefs.quality !== 'safe') { clientPrefs.setQuality('safe'); text += ' Graphics switched to Safe mode (Options can switch it back).'; }
@@ -146,7 +152,7 @@ async function boot() {
   // Mobile: the title scene is freed in the world and reloaded on the way back (src/login/scene.ts release()).
   titleScene.releaseInWorld = mobile && !params.has('keeptitle');
   titleScene.onReload = () => { login.setSceneReady(false); if (titleScene.canvas) titleScene.canvas.style.visibility = ''; void startTitleScene(); };
-  const sceneLoad = login.animatedBackground ? startTitleScene(true) : (titleScene.disable(), Promise.resolve());
+  const sceneLoad = login.animatedBackground && !budget.noTitle ? startTitleScene(true) : (titleScene.disable(), Promise.resolve());
   // A slow scene must not hold the login screen for long: after this budget the static picture is shown and the scene cross-fades in later.
   const BOOT_SCENE_BUDGET_MS = 20000;
   await Promise.all([loginOpen, Promise.race([sceneLoad, new Promise(r => setTimeout(r, BOOT_SCENE_BUDGET_MS))])]);
@@ -163,4 +169,4 @@ async function boot() {
   crumbPhase('login-screen');
   if ((window as any).__crashNotice && params.has('debug')) status.textContent = 'ready | ' + (window as any).__crashNotice;
 }
-boot().catch(e => { status.style.display = ''; status.textContent = 'error: ' + (e as Error).message; console.error(e); (window as any).__bootError = String(e); });
+boot().catch(e => { diag('boot-error', { msg: String((e as Error)?.message ?? e).slice(0, 400) }); status.style.display = ''; status.textContent = 'error: ' + (e as Error).message; console.error(e); (window as any).__bootError = String(e); });
