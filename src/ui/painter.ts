@@ -186,7 +186,7 @@ export class Painter {
     }
 
     private paintWidget(ctx: CanvasRenderingContext2D, w: WidgetInstance, ox: number, oy: number, by: Map<number, WidgetInstance[]>, clip: [number, number, number, number]) {
-        if (!w.alive || (w.hidden && !this.forceVisible.has(w.id))) return;
+        if (!w.alive || (w.hidden && !this.forceVisible.has(w.id)) || this.s.state.presentation?.hidden(w)) return;
         // Skill guide backdrop 499:0 (filled 0x46341D, transparency 80): the reference client (59340, BrowserGuideBackdrop) does not
         // draw it; the parchment parent 499:30 and everything else of the guide stay.
         if (w.id === GUIDE_BACKDROP && w.childIndex === -1 && w.type === 3 && w.colour === 0x46341d) return;

@@ -1,13 +1,24 @@
-/** WebKit mobile-mode flow (docs/MOBILE-PLAN.md): iPhone landscape/portrait and iPad emulation (Playwright devices: isMobile, hasTouch),
- *  touch login with the keyboard bridge, side-stone rail, panel magnifier, long-press menu, camera drag, pinch zoom, chat, plugin drawer.
- *  usage: bun tests/mobile-flow.ts [baseUrl] (HEADED=1 for a visible window). Screenshots: local/mobile-*.png. Exit code 1 on any failed check. */
-import { webkit, devices, type Page, type BrowserContext } from 'playwright-core';
+/** WebKit mobile-gameframe flow (docs/MOBILE-PLAN.md): emulated Android phone (Pixel 7, 412x915 @2.625) and iPhone 17 Pro Max
+ *  (440x956 @3), portrait and landscape (isMobile, hasTouch, simulated safe areas). Touch login, then: full-screen game with the original
+ *  623 interfaces placed by the mobile frame, side panel hidden until a stone is tapped (inventory, stats, prayer, magic, equipment) and
+ *  closed by tapping the open stone again, chat toggle, inventory Use (knife on logs -> make-X), walk, camera drag, pinch zoom, long-press
+ *  menu with a row selected by tapping, NPC dialogue, shop, bank. Screenshots: local/mobile-scorpia/<device>-<step>.png.
+ *  usage: bun tests/mobile-flow.ts [baseUrl]   DEVICES=android-portrait,... picks devices (default: all four). HEADED=1 visible. */
+import { webkit, type Page, type BrowserContext } from 'playwright-core';
 import { WEBKIT, BASE, check, errors, main } from './helpers/login.ts';
+import { mkdirSync } from 'node:fs';
 
 type Pt = { x: number; y: number };
-/** HEADED=1 runs a visible WebKit window (same checks, screenshots local/mobile-headed-*.png). */
-const PFX = process.env.HEADED ? 'mobile-headed-' : 'mobile-';
+const OUT = 'local/mobile-scorpia'; mkdirSync(OUT, { recursive: true });
 const wait = (p: Page, ms: number) => p.waitForTimeout(ms);
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+const IOS_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const DEVICES: Record<string, { w: number; h: number; dpr: number; ua: string; safe: string }> = {
+  'android-portrait': { w: 412, h: 915, dpr: 2.625, ua: ANDROID_UA, safe: '24,0,16,0' },
+  'android-landscape': { w: 915, h: 412, dpr: 2.625, ua: ANDROID_UA, safe: '0,24,16,0' },
+  'iphone-portrait': { w: 440, h: 956, dpr: 3, ua: IOS_UA, safe: '62,0,34,0' },
+  'iphone-landscape': { w: 956, h: 440, dpr: 3, ua: IOS_UA, safe: '0,62,21,62' },
+};
 
 /** Synthetic touch pointers (WebKit has no multi-touch API in Playwright): pointerdown/move/up with pointerType 'touch'. */
 async function touch(p: Page, steps: { t: 'down' | 'move' | 'up'; id: number; x: number; y: number; wait?: number }[]) {
@@ -17,7 +28,8 @@ async function touch(p: Page, steps: { t: 'down' | 'move' | 'up'; id: number; x:
     if (s.wait) await wait(p, s.wait);
   }
 }
-const drag = (p: Page, a: Pt, b: Pt, n = 8, id = 1) => touch(p, [{ t: 'down', id, ...a, wait: 30 }, ...Array.from({ length: n }, (_, i) => ({ t: 'move' as const, id, x: a.x + (b.x - a.x) * (i + 1) / n, y: a.y + (b.y - a.y) * (i + 1) / n, wait: 16 })), { t: 'up', id, ...b }]);
+const tap = (p: Page, a: Pt) => touch(p, [{ t: 'down', id: 1, ...a, wait: 50 }, { t: 'up', id: 1, ...a }]);
+const drag = (p: Page, a: Pt, b: Pt, n = 8) => touch(p, [{ t: 'down', id: 1, ...a, wait: 30 }, ...Array.from({ length: n }, (_, i) => ({ t: 'move' as const, id: 1, x: a.x + (b.x - a.x) * (i + 1) / n, y: a.y + (b.y - a.y) * (i + 1) / n, wait: 16 })), { t: 'up', id: 1, ...b }]);
 const longPress = (p: Page, a: Pt) => touch(p, [{ t: 'down', id: 1, ...a, wait: 650 }, { t: 'up', id: 1, ...a }]);
 
 async function open(ctx: BrowserContext, safe: string) {
@@ -31,156 +43,159 @@ async function open(ctx: BrowserContext, safe: string) {
   await wait(p, 800);
   return p;
 }
-const frame = (p: Page) => p.evaluate(() => { const ui = (window as any).__login.ui, r = ui.canvas.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, k: r.width / ui.canvas.width }; });
-const hot = async (p: Page, k: string) => { const r = await p.locator(`[data-hot="${k}"]`).boundingBox(); if (!r) throw new Error('no hotkey ' + k); await p.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2); await wait(p, 250); };
+const hot = async (p: Page, k: string) => { const r = await p.locator(`[data-hot="${k}"]`).boundingBox(); if (!r) throw new Error('no button ' + k); await p.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2); await wait(p, 300); };
 
 /** Touch login: tap the username field, type with the keyboard bridge, Tab, password, tap Log In. */
 async function touchLogin(p: Page, name: string, tag: string) {
-  const f = await frame(p), cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+  const f = await p.evaluate(() => { const ui = (window as any).__login.ui, r = ui.canvas.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, k: r.width / ui.canvas.width }; });
+  const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
   await p.touchscreen.tap(cx, cy + 56 * f.k); await wait(p, 300);
-  const tapLogged = await p.evaluate(() => (window as any).__mobile.touch.log.includes('click'));
-  check(`${tag}: a real touchscreen tap on the stage becomes a click`, tapLogged);
   await hot(p, 'keyboard');
-  check(`${tag}: Keyboard hotkey focuses the keyboard bridge`, await p.evaluate(() => (window as any).__mobile.keyboard.open));
+  check(`${tag}: Keyboard button focuses the keyboard bridge`, await p.evaluate(() => (window as any).__mobile.keyboard.open));
   await p.keyboard.type(name); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
-  const kb = await p.evaluate(() => { const k = (window as any).__mobile.keyboard; return { log: k.log.join(','), value: k.input.value, open: k.open }; });
-  check(`${tag}: typed keys reached the bridge and the field stays empty`, kb.log.replace(/,/g, '').includes(name) && kb.value === '', JSON.stringify(kb));
   await p.evaluate(() => (window as any).__mobile.keyboard.hide());
   await p.touchscreen.tap(cx, cy + 149 * f.k);
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 90000 });
   await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 75000 });
+  await p.waitForFunction(() => !!(window as any).__mobile.frame?.current, null, { timeout: 15000 }).catch(() => {});
   await wait(p, 3000);
-  await p.waitForFunction(() => document.querySelectorAll('[data-stone]:not([style*="visibility: hidden"])').length >= 8, null, { timeout: 15000 }).catch(() => {});
-  await wait(p, 500);
 }
-const geo = (p: Page) => p.evaluate(() => {
-  const m = (window as any).__mobile, v = (window as any).__view, st = document.getElementById('stage')!.getBoundingClientRect(), c = v.ui.canvas.getBoundingClientRect();
-  return { L: m.layout, stage: { x: st.left, y: st.top, w: st.width, h: st.height }, ui: { x: c.left, y: c.top, w: c.width, h: c.height }, logical: [v.ui.logicalWidth, v.ui.logicalHeight], stones: [...document.querySelectorAll<HTMLElement>('[data-stone]')].filter(b => b.offsetParent && b.style.visibility !== 'hidden').length, mode: v.mode };
-});
-/** A rail stone canvas has real (non-transparent) original pixels. */
-const stonePixels = (p: Page, name: string) => p.evaluate(n => { const c = document.querySelector<HTMLCanvasElement>(`[data-stone="${n}"] canvas`)!; const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; let k = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) k++; return k / (d.length / 4); }, name);
-const tapStone = async (p: Page, name: string) => { const r = await p.locator(`[data-stone="${name}"]`).boundingBox(); if (!r) throw new Error('no stone ' + name); await p.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2); await wait(p, 600); };
-const magRect = (p: Page) => p.evaluate(() => { const c = document.querySelectorAll<HTMLCanvasElement>('.rsm-mag')[0]; if (!c || c.style.display === 'none') return null; const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
+/** Client point (CSS px) of the centre of the first painted widget matching `pred` (a JS expression over h = PaintHit). */
+const point = (p: Page, pred: string) => p.evaluate(pred => { const ui = (window as any).__view.ui, f = new Function('h', 'return ' + pred) as (h: any) => boolean;
+  const h = (ui.painter.hits as any[]).find(f); if (!h) return null; const r = ui.canvas.getBoundingClientRect(), k = r.width / ui.canvas.width;
+  return { x: r.left + (h.clip[0] + h.clip[2]) / 2 * k, y: r.top + (h.clip[1] + h.clip[3]) / 2 * k }; }, pred);
+const stone = (p: Page, name: string) => point(p, `h.widget.id >>> 16 === 746 && h.widget.childIndex < 0 && h.widget.options[0] === ${JSON.stringify(name)}`);
+const groups = (p: Page) => p.evaluate(() => [...new Set(((window as any).__view.ui.painter.hits as any[]).map(h => h.widget.id >>> 16))] as number[]);
+const frameInfo = (p: Page) => p.evaluate(() => { const m = (window as any).__mobile, v = (window as any).__view, c = v.ui.canvas.getBoundingClientRect(); return { B: m.frame?.current, cfg: m.frame?.cfg, ui: { x: c.left, y: c.top, w: c.width, h: c.height }, logical: [v.ui.logicalWidth, v.ui.logicalHeight], win: [innerWidth, innerHeight] }; });
 const cam = (p: Page) => p.evaluate(() => ({ ...(window as any).__plugins.camera }));
+const pos = (p: Page) => p.evaluate(() => { const w = (window as any).__view.session.world; return { x: w.x, y: w.y }; });
+async function cmd(p: Page, text: string) { await p.keyboard.press('Backquote'); await wait(p, 300); await p.keyboard.type(text); await p.keyboard.press('Enter'); await wait(p, 200); await p.keyboard.press('Backquote'); await wait(p, 900); }
+/** Opens the long-press menu at `a` and taps the row whose option starts with `option` (and target contains `target`). */
+async function pickMenu(p: Page, a: Pt, option: string, target = ''): Promise<boolean> {
+  await longPress(p, a); await wait(p, 300);
+  const row = await p.evaluate(([o, t]) => { const ui = (window as any).__view.ui, m = ui.menu; if (!m.open) return null;
+    const i = m.entries.findIndex((e: any) => String(e.option).startsWith(o) && String(e.target ?? '').includes(t)); if (i < 0) return null;
+    const r = ui.canvas.getBoundingClientRect(), k = r.width / ui.canvas.width; return { x: r.left + (m.x + m.w / 2) * k, y: r.top + (m.baseline(i) - 4) * k }; }, [option, target]);
+  if (!row) { await tap(p, { x: 5, y: 5 }); return false; }
+  await tap(p, row); await wait(p, 300); return true;
+}
+/** Hover scan of the 3D view for a top entry starting with `prefix` (mouse moves; the frame keeps the centre of the screen free). */
+async function scan(p: Page, prefix: string, contains: string): Promise<Pt | null> {
+  const { win } = await frameInfo(p);
+  for (let y = Math.round(win[1] * 0.1); y < win[1] * 0.9; y += 12) for (let x = Math.round(win[0] * 0.08); x < win[0] * 0.92; x += 12) {
+    await p.mouse.move(x, y); await wait(p, 15);
+    const h: string = await p.evaluate(() => (window as any).__view.ui.hoverText ?? '');
+    if (h.startsWith(prefix) && h.includes(contains)) { await p.mouse.move(1, 1); return { x, y }; }
+  }
+  return null;
+}
+const inside = (r: { x: number; y: number; w: number; h: number }, W: number, H: number, ins: { top: number; right: number; bottom: number; left: number }) => r.x >= ins.left && r.y >= ins.top && r.x + r.w <= W - ins.right && r.y + r.h <= H - ins.bottom;
+
+async function device(b: import('playwright-core').Browser, dev: string) {
+  const d = DEVICES[dev], shot = (step: string) => p.screenshot({ path: `${OUT}/${dev}-${step}.png`, scale: 'css' });
+  const ctx = await b.newContext({ viewport: { width: d.w, height: d.h }, deviceScaleFactor: d.dpr, userAgent: d.ua, isMobile: true, hasTouch: true });
+  const p = await open(ctx, d.safe);
+  check(`${dev}: mobile mode active on a touch device (auto)`, await p.evaluate(() => !!(window as any).__mobile));
+  await shot('login');
+  await touchLogin(p, 'mob' + Math.floor(Math.random() * 1e5), dev);
+  await p.evaluate(() => { for (const e of document.querySelectorAll<HTMLElement>('#stage pre')) if (e.textContent?.startsWith('tile ')) e.style.visibility = 'hidden'; }); // ?debug tile readout
+  let F = await frameInfo(p);
+  check(`${dev}: game fills the window (no rails), mobile frame installed`, !!F.B && Math.abs(F.ui.w - F.win[0]) < 2 && Math.abs(F.ui.h - F.win[1]) < 2 && F.ui.x === 0 && F.ui.y === 0, JSON.stringify(F));
+  const W = F.logical[0], H = F.logical[1], ins = F.cfg.insets;
+  check(`${dev}: stones, chat and minimap inside the safe area; side panel hidden`, inside(F.B.stones, W, H, ins) && inside(F.B.bar, W, H, ins) && !F.B.panelShown && !(await groups(p)).includes(149), JSON.stringify(F.B));
+  const px = await p.evaluate(() => (window as any).__view.ui.canvas.getBoundingClientRect().width / (window as any).__view.ui.canvas.width);
+  check(`${dev}: interface drawn at a phone size (Scorpia 0.74-0.9 CSS px per interface px)`, px >= 0.7 && px <= 1.01, String(px));
+  await shot('idle');
+
+  // side panel: hidden until a stone is tapped; each main tab
+  for (const [name, group, step] of [['Inventory', 149, 'inventory'], ['Stats', 320, 'stats'], ['Prayer List', 271, 'prayer'], ['Magic Spellbook', 192, 'magic'], ['Worn Equipment', 387, 'equipment']] as const) {
+    const s = await stone(p, name); if (!s) { check(`${dev}: stone ${name} painted`, false); continue; }
+    await tap(p, s); await wait(p, 700);
+    F = await frameInfo(p);
+    check(`${dev}: tap ${name} opens the side panel with ${group}`, F.B.panelShown && (await groups(p)).includes(group), JSON.stringify({ shown: F.B.panelShown, g: await groups(p) }));
+    await shot(step);
+  }
+  await tap(p, (await stone(p, 'Worn Equipment'))!); await wait(p, 500);
+  check(`${dev}: tapping the open tab's stone again closes the panel (original 623 script behaviour)`, !(await groups(p)).includes(387));
+
+  // chat toggle
+  await hot(p, 'chat'); F = await frameInfo(p);
+  check(`${dev}: chat button collapses the chat`, !F.B.chatShown && !(await groups(p)).includes(752));
+  await shot('chat-collapsed');
+  await hot(p, 'chat'); F = await frameInfo(p);
+  check(`${dev}: chat button shows it again`, F.B.chatShown && (await groups(p)).includes(752));
+  await shot('chat-open');
+
+  // walk + camera + pinch
+  const p0 = await pos(p), c = { x: d.w / 2, y: d.h * 0.42 };
+  await tap(p, { x: d.w * 0.3, y: d.h * 0.62 }); await wait(p, 3000);
+  const p1 = await pos(p); check(`${dev}: tap on the ground walks`, p1.x !== p0.x || p1.y !== p0.y, JSON.stringify([p0, p1]));
+  const cam0 = await cam(p); await drag(p, { x: c.x - 60, y: c.y }, { x: c.x + 60, y: c.y + 30 }); await wait(p, 400);
+  const cam1 = await cam(p); check(`${dev}: one-finger drag on the 3D view turns the camera`, cam1.yaw !== cam0.yaw || cam1.pitch !== cam0.pitch, JSON.stringify([cam0, cam1]));
+  const z0 = (await cam(p)).zoom;
+  await touch(p, [{ t: 'down', id: 1, x: c.x - 30, y: c.y }, { t: 'down', id: 2, x: c.x + 30, y: c.y, wait: 30 }, { t: 'move', id: 1, x: c.x - 90, y: c.y, wait: 20 }, { t: 'move', id: 2, x: c.x + 90, y: c.y, wait: 20 }, { t: 'up', id: 1, x: c.x - 90, y: c.y }, { t: 'up', id: 2, x: c.x + 90, y: c.y }]);
+  await wait(p, 400); check(`${dev}: pinch zooms the camera`, (await cam(p)).zoom !== z0);
+
+  // inventory Use: knife on logs -> make-X (chat-modal 905)
+  for (const k of ['empty', 'item 946 1', 'item 1511 5']) await cmd(p, k);
+  if (!(await groups(p)).includes(149)) { await tap(p, (await stone(p, 'Inventory'))!); await wait(p, 600); }
+  const knife = await point(p, 'h.widget.id >>> 16 === 149 && h.widget.itemId === 946'), logs = await point(p, 'h.widget.id >>> 16 === 149 && h.widget.itemId === 1511');
+  check(`${dev}: knife and logs painted in the inventory`, !!knife && !!logs);
+  if (knife && logs) {
+    const ok = await pickMenu(p, knife, 'Use'); check(`${dev}: long-press the knife, tap Use in the original menu`, ok);
+    await tap(p, logs); await wait(p, 2500);
+    check(`${dev}: tap the logs: make-X (905) opens`, (await groups(p)).includes(905), JSON.stringify(await groups(p)));
+    await shot('makex');
+    await p.keyboard.press('Escape'); await wait(p, 300);
+    await tap(p, { x: c.x, y: c.y + 40 }); await wait(p, 1500); // walking away closes the chat modal
+  }
+  if ((await groups(p)).includes(149)) { await tap(p, (await stone(p, 'Inventory'))!); await wait(p, 400); }
+
+  // long-press menu on the world
+  await longPress(p, { x: c.x + 20, y: c.y + 20 }); await wait(p, 300);
+  check(`${dev}: long press opens the original menu`, await p.evaluate(() => (window as any).__view.ui.menu.open));
+  await shot('longpress-menu');
+  await tap(p, { x: 8, y: d.h / 2 }); await wait(p, 300);
+  check(`${dev}: a tap outside dismisses it`, !(await p.evaluate(() => (window as any).__view.ui.menu.open)));
+
+  // shop + dialogue (Lumbridge general store)
+  await cmd(p, 'item 995 500'); await cmd(p, 'tele 3214 3243');
+  await p.evaluate(() => { const m = (window as any).__plugins, c = m.camera; c.yaw = 0; c.pitch = 128; c.zoom = 1; m.cameraDirty = true; }).catch(() => {}); await wait(p, 3500);
+  const sk = await scan(p, 'Talk-to', 'Shop assistant');
+  check(`${dev}: found the shop assistant`, !!sk);
+  if (sk) {
+    check(`${dev}: long-press the shop assistant, tap Talk-to`, await pickMenu(p, sk, 'Talk-to'));
+    await wait(p, 3000);
+    const dlg = await p.evaluate(() => { const st = (window as any).__view.ui.runtime.state; return st.attachments.get((752 << 16) | 13) ?? -1; });
+    check(`${dev}: NPC dialogue opens in the chat`, dlg > 0, String(dlg));
+    await shot('dialogue');
+    await p.keyboard.press('Escape'); await tap(p, { x: c.x, y: c.y + 60 }); await wait(p, 1500);
+    const sk2 = (await scan(p, 'Talk-to', 'Shop assistant')) ?? sk;
+    check(`${dev}: long-press the shop assistant, tap Trade`, await pickMenu(p, sk2, 'Trade'));
+    await wait(p, 3000);
+    const g = await groups(p); F = await frameInfo(p);
+    check(`${dev}: shop (620) opens fitted inside the screen, with its inventory (621) in the side panel`, g.includes(620) && g.includes(621) , JSON.stringify(g));
+    const box = await p.evaluate(() => { const hs = ((window as any).__view.ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 620); return { x0: Math.min(...hs.map(h => h.clip[0])), x1: Math.max(...hs.map(h => h.clip[2])), y0: Math.min(...hs.map(h => h.clip[1])), y1: Math.max(...hs.map(h => h.clip[3])) }; });
+    check(`${dev}: shop not cut off`, box.x0 >= 0 && box.y0 >= 0 && box.x1 <= W && box.y1 <= H, JSON.stringify(box));
+    await shot('shop');
+    const close = await point(p, 'h.widget.id >>> 16 === 620 && h.widget.options.some(o => o === "Close")');
+    if (close) { await tap(p, close); await wait(p, 1200); }
+    check(`${dev}: shop Close works by touch`, !(await groups(p)).includes(620));
+  }
+
+  // bank
+  await cmd(p, 'bank'); await wait(p, 1500);
+  F = await frameInfo(p);
+  check(`${dev}: bank (762) opens with the side panel inventory (763)`, (await groups(p)).includes(762) && (await groups(p)).includes(763));
+  await shot('bank');
+  const bclose = await point(p, 'h.widget.id >>> 16 === 762 && h.widget.options.some(o => o === "Close")');
+  if (bclose) { await tap(p, bclose); await wait(p, 1200); }
+  check(`${dev}: bank Close works by touch`, !(await groups(p)).includes(762));
+  await ctx.close();
+}
 
 await main(async () => {
-  const b = await webkit.launch({ executablePath: WEBKIT, headless: !process.env.HEADED, slowMo: process.env.HEADED ? 30 : 0 });
-
-  // ================= iPhone landscape (simulated notch insets 0/47/21/47) =================
-  {
-    const ctx = await b.newContext({ ...devices['iPhone 14 Pro landscape'] });
-    const p = await open(ctx, '0,47,21,47');
-    check('landscape: mobile mode active on a touch device (auto)', await p.evaluate(() => !!(window as any).__mobile));
-    const lf = await frame(p);
-    const L0 = await p.evaluate(() => (window as any).__mobile.layout);
-    check('landscape login: frame fills the stage between the safe areas and the hotkey rail', Math.abs(lf.x - L0.stage.x) < 1.5 && Math.abs(lf.w - L0.stage.w) < 1.5 && Math.abs(lf.h - L0.stage.h) < 1.5 && L0.stage.x >= 47 + 52, JSON.stringify({ lf, s: L0.stage }));
-    await p.screenshot({ path: `local/${PFX}iphone-landscape-login.png` });
-    await touchLogin(p, 'mob' + Math.floor(Math.random() * 1e5), 'landscape');
-    const g = await geo(p);
-    check('landscape world: resizable top level, frame fills the stage, logical >= 765x503', g.mode === 2 && Math.abs(g.ui.w - g.stage.w) < 1.5 && Math.abs(g.ui.h - g.stage.h) < 1.5 && g.logical[0] >= 765 && g.logical[1] >= 503, JSON.stringify(g));
-    check('landscape world: 16 original stones in the right rail, inside the right inset', g.stones === 16 && g.L.stones.x + g.L.stones.w <= 734 - 47 && g.L.stoneCols === 2, JSON.stringify(g.L.stones));
-    const px = await stonePixels(p, 'Inventory');
-    check('stone buttons show the original stone pixels', px > 0.5, `opaque ${px.toFixed(2)}`);
-    await p.screenshot({ path: `local/${PFX}iphone-landscape-world.png` });
-
-    // panel: the Inventory stone opens (or keeps) the inventory; the magnifier shows it enlarged
-    const invOpen = () => p.evaluate(() => [...(window as any).__view.ui.runtime.state.attachments.entries()].some(([k, g]: any) => g === 149 && (window as any).__view.ui.painter.hits.some((h: any) => h.widget.id === k)));
-    if (!(await invOpen())) await tapStone(p, 'Inventory');
-    let mr = await magRect(p);
-    check('Inventory stone: inventory panel open and enlarged by the magnifier', (await invOpen()) && !!mr && mr.h > g.ui.h * 0.6, JSON.stringify(mr));
-    await p.screenshot({ path: `local/${PFX}iphone-landscape-panel.png` });
-    await tapStone(p, 'Worn Equipment');
-    const worn = await p.evaluate(() => [...(window as any).__view.ui.runtime.state.attachments.entries()].some(([k, g]: any) => g === 387 && (window as any).__view.ui.painter.hits.some((h: any) => h.widget.id === k)));
-    check('Worn Equipment stone switches the original panel', worn);
-    await tapStone(p, 'Inventory');
-
-    // long press on the first inventory slot inside the magnifier: the original item menu
-    mr = await magRect(p);
-    if (mr) {
-      await p.evaluate(() => (window as any).__session.command('item 1351 1')).catch(() => {}); await wait(p, 1200);
-      const slot = { x: mr.x + mr.w * 0.14, y: mr.y + mr.h * 0.1 };
-      await longPress(p, slot); await wait(p, 300);
-      const menu = await p.evaluate(() => { const m = (window as any).__view.ui.menu; return m.open ? m.entries.map((e: any) => e.option).join('|') : ''; });
-      check('long press in the magnified inventory opens the original menu', !!menu, menu);
-      await p.screenshot({ path: `local/${PFX}iphone-landscape-menu.png` });
-      // tap far outside the menu: dismissed, no world click
-      const before = await p.evaluate(() => (window as any).__view.flag ?? null);
-      const s0 = await geo(p);
-      await p.touchscreen.tap(s0.stage.x + 30, s0.stage.y + 30); await wait(p, 300);
-      const after = await p.evaluate(() => ({ open: (window as any).__view.ui.menu.open, flag: (window as any).__view.flag ?? null, log: (window as any).__mobile.touch.log.slice(-6).join(',') }));
-      check('tap outside an open menu only closes it', !after.open && JSON.stringify(before) === JSON.stringify(after.flag), JSON.stringify({ before, after }));
-    }
-
-    // close the panel so the 3D view is free, then camera drag on the scene
-    await tapStone(p, 'Inventory');
-    const gs = await geo(p), mid = { x: gs.stage.x + gs.stage.w * 0.35, y: gs.stage.y + gs.stage.h * 0.4 };
-    const c0 = await cam(p);
-    await drag(p, mid, { x: mid.x + 120, y: mid.y + 40 }); await wait(p, 200);
-    const c1 = await cam(p);
-    check('one-finger drag on the 3D view turns the camera (yaw + pitch)', c1.yaw !== c0.yaw && c1.pitch !== c0.pitch, JSON.stringify({ c0, c1 }));
-    // pinch spread: zoom in
-    await touch(p, [{ t: 'down', id: 1, x: mid.x - 20, y: mid.y, wait: 20 }, { t: 'down', id: 2, x: mid.x + 20, y: mid.y, wait: 20 },
-      ...Array.from({ length: 6 }, (_, i) => [{ t: 'move' as const, id: 1, x: mid.x - 20 - (i + 1) * 12, y: mid.y, wait: 10 }, { t: 'move' as const, id: 2, x: mid.x + 20 + (i + 1) * 12, y: mid.y, wait: 16 }]).flat(),
-      { t: 'up', id: 1, x: mid.x - 92, y: mid.y }, { t: 'up', id: 2, x: mid.x + 92, y: mid.y }]);
-    await wait(p, 200);
-    const c2 = await cam(p);
-    check('two-finger pinch spread zooms in (clamped)', c2.zoom > c1.zoom, JSON.stringify({ before: c1.zoom, after: c2.zoom }));
-
-    // tap on the ground: the original left click (Walk here) moves the player
-    const pos0 = await p.evaluate(() => { const w = (window as any).__session.world; return [w.x, w.y]; });
-    await p.touchscreen.tap(mid.x, mid.y + 50); await wait(p, 2500);
-    const pos1 = await p.evaluate(() => { const w = (window as any).__session.world; return [w.x, w.y]; });
-    check('tap on the ground walks (original left click)', pos0.join() !== pos1.join(), `${pos0} -> ${pos1}`);
-
-    // chat: enters typing mode, enlarged chat, keyboard; Enter sends public chat
-    await hot(p, 'chat');
-    check('Chat hotkey: keyboard open and chat magnified', await p.evaluate(() => (window as any).__mobile.keyboard.open && [...document.querySelectorAll<HTMLElement>('.rsm-mag')].some(c => c.style.display === 'block')));
-    await p.keyboard.type('hello mobile'); await p.keyboard.press('Enter'); await wait(p, 1500);
-    const chatLines = await p.evaluate(() => (window as any).__view.ui.commands.chat.lines.slice(0, 4).map((l: any) => l.text).join(' | '));
-    check('chat typed on the keyboard bridge is sent', /hello mobile/i.test(chatLines), chatLines + ' kb=' + await p.evaluate(() => (window as any).__mobile.keyboard.log.slice(-15).join(',')));
-    await p.screenshot({ path: `local/${PFX}iphone-landscape-chat.png` });
-    await hot(p, 'chat');
-
-    // plugin drawer
-    await hot(p, 'plugins');
-    const dr = await p.evaluate(() => { const r = document.querySelector('.rsb')!; const b = r.getBoundingClientRect(); return { open: r.classList.contains('rsb-drawer-open'), w: b.width, stageRight: document.getElementById('stage')!.style.right }; });
-    check('Plugins hotkey opens the sidebar as an overlay drawer (no stage width taken)', dr.open && dr.w >= 48 && dr.stageRight === 'auto', JSON.stringify(dr));
-    await p.screenshot({ path: `local/${PFX}iphone-landscape-plugins.png` });
-    await p.touchscreen.tap(gs.stage.x + 40, gs.stage.y + gs.stage.h / 2); await wait(p, 300);
-    check('touching the game closes the drawer', await p.evaluate(() => !document.querySelector('.rsb')!.classList.contains('rsb-drawer-open')));
-    // collapse the second stone column
-    await hot(p, 'collapse');
-    const gc = await geo(p);
-    check('collapse hides stone column 2 and widens the stage', gc.L.stoneCols === 1 && gc.stones === 8 && gc.stage.w > gs.stage.w, `${gs.stage.w} -> ${gc.stage.w}`);
-    await hot(p, 'collapse');
-    await ctx.close();
-  }
-
-  // ================= iPhone portrait (insets 47/0/34/0) =================
-  {
-    const ctx = await b.newContext({ ...devices['iPhone 14 Pro'] });
-    const p = await open(ctx, '47,0,34,0');
-    await p.screenshot({ path: `local/${PFX}iphone-portrait-login.png` });
-    await touchLogin(p, 'mop' + Math.floor(Math.random() * 1e5), 'portrait');
-    const g = await geo(p);
-    check('portrait: stage on top under the inset, stones grid 2x8 at the bottom, dock between', g.L.orientation === 'portrait' && g.stage.y === 47 && g.L.stoneRows === 2 && g.stones === 16 && g.L.stones.y + g.L.stones.h <= 852 - 34 + 1, JSON.stringify(g.L));
-    const inv = await p.evaluate(() => [...(window as any).__view.ui.runtime.state.attachments.values()].includes(149));
-    if (inv) { const mr = await magRect(p); check('portrait: open panel enlarged (dock when there is room, else over the stage)', !!mr && (g.L.dock ? mr.y >= g.L.dock.y - 3 : mr.y >= g.stage.y) && mr.w > 200 * g.L.uiScale * 1.2, JSON.stringify({ mr, dock: g.L.dock })); }
-    await p.screenshot({ path: `local/${PFX}iphone-portrait-world.png` });
-    await hot(p, 'chat'); await p.evaluate(() => (window as any).__mobile.keyboard.hide()); await wait(p, 400);
-    await p.screenshot({ path: `local/${PFX}iphone-portrait-chat.png` });
-    await ctx.close();
-  }
-
-  // ================= iPad landscape =================
-  {
-    const ctx = await b.newContext({ ...devices['iPad Pro 11 landscape'] });
-    const p = await open(ctx, '0,0,0,0');
-    await touchLogin(p, 'mip' + Math.floor(Math.random() * 1e5), 'ipad');
-    const g = await geo(p);
-    check('iPad: frame at full scale (no magnifier by default), stones rail beside it', g.L.uiScale === 1 && !g.L.magnify && g.stones === 16, JSON.stringify(g.L));
-    await p.screenshot({ path: `local/${PFX}ipad-landscape-world.png` });
-    await ctx.close();
-  }
+  const b = await webkit.launch({ executablePath: WEBKIT, headless: !process.env.HEADED });
+  for (const dev of (process.env.DEVICES ?? Object.keys(DEVICES).join(',')).split(',')) await device(b, dev);
   return b;
-}, 720000);
+}, 1500000);

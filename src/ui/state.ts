@@ -29,6 +29,15 @@ export interface WidgetInstance extends WidgetDefinition {
   alive: boolean;
 }
 export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, WidgetDefinition>>; }
+/**
+ * Presentation step (mobile gameframe, src/mobile/frame.ts): runs after the native layout of every widget and may move/resize the
+ * computed box or hide it from painting. Raw (script-set) values are never touched, so every CS2 script keeps working; like Scorpia's
+ * WidgetLayout steps for the OSRS mobile frame. Desktop installs none.
+ */
+export interface LayoutPresentation {
+  adjust(widget: WidgetInstance, parentWidth: number, parentHeight: number): void;
+  hidden(widget: WidgetInstance): boolean;
+}
 function instantiate(definition: WidgetDefinition, childIndex = -1): WidgetInstance {
   const d = structuredClone(definition);
   const listeners = new Map<number, WidgetHook | null>();
@@ -53,6 +62,8 @@ export class InterfaceState {
   top = -1;
   graphicsSprites: readonly number[] = [];
   graphicsRevision = 0;
+  presentation: LayoutPresentation | null = null;
+  setPresentation(p: LayoutPresentation | null) { this.presentation = p; this.relayout(); }
   constructor(private readonly definitions: WidgetGroups) {}
   get generation() { return this.epoch; }
   all() { return [...this.groups.values()].flatMap(group => [...group.values()]); }
@@ -165,7 +176,9 @@ export class InterfaceState {
     let host = parentId !== -1 ? this.groups.get(parentId >>> 16)?.get(parentId & 65535) : undefined;
     if (!host && parentId === -1) for (const [anchor, group] of this.attachments) if (group === widget.id >>> 16) { host = this.groups.get(anchor >>> 16)?.get(anchor & 65535); break; }
     if (host) this.layoutChain(host, depth + 1);
-    widget.layout = layoutWidget(widget, host ? host.scrollWidth || host.layout.width : this.width, host ? host.scrollHeight || host.layout.height : this.height, widget.layout);
+    const pw = host ? host.scrollWidth || host.layout.width : this.width, ph = host ? host.scrollHeight || host.layout.height : this.height;
+    widget.layout = layoutWidget(widget, pw, ph, widget.layout);
+    this.presentation?.adjust(widget, pw, ph);
   }
   /** Applies a deferred relayout now (cheap when nothing is pending). */
   flushLayout() { if (this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
@@ -179,7 +192,9 @@ export class InterfaceState {
       let host = parent;
       if (!host) for (const [anchor, group] of this.attachments) if (group === widget.id >>> 16) { host = this.groups.get(anchor >>> 16)?.get(anchor & 65535); break; }
       if (host) update(host);
-      widget.layout = layoutWidget(widget, host ? host.scrollWidth || host.layout.width : this.width, host ? host.scrollHeight || host.layout.height : this.height, widget.layout);
+      const pw = host ? host.scrollWidth || host.layout.width : this.width, ph = host ? host.scrollHeight || host.layout.height : this.height;
+      widget.layout = layoutWidget(widget, pw, ph, widget.layout);
+      this.presentation?.adjust(widget, pw, ph);
       widget.scrollX = Math.max(0, Math.min(widget.scrollX, widget.scrollWidth - widget.layout.width));
       widget.scrollY = Math.max(0, Math.min(widget.scrollY, widget.scrollHeight - widget.layout.height));
       stack.pop(); widget.layoutPass = pass;

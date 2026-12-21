@@ -1,0 +1,159 @@
+/**
+ * Mobile gameframe (docs/MOBILE-PLAN.md): Scorpia's approach for the OSRS mobile frame (toplevel_osm 601 plus its layout steps,
+ * newserver packages/client-web/widgets/layout/mobile*.ts) applied to the original 623 resizable top level 746. The 3D view fills the
+ * screen and the original 623 interfaces stay mounted where the server and the CS2 scripts put them; only their computed boxes are
+ * moved (a presentation step after the native layout, src/ui/state.ts LayoutPresentation): the chat goes to a screen corner and can be
+ * collapsed, the 16 original side stones become two columns on the right edge, the side panel opens beside them only while a tab is
+ * open, the minimap and orbs stay top-right, main modals (bank, shop, ...) are centred in the free part of the screen, and nothing of
+ * the desktop frame (stone strip backdrop) is drawn. Everything is kept inside the safe area. Raw script values are never touched.
+ *
+ * Component ids are the 623 cache's 746 children (dumped from the live cache, resizable frame):
+ *   8 main modal host (512x334), 9 minimap/compass/orbs, 15 chat bar (751), 16 stone block (17 stone backgrounds 52..67,
+ *   18 clickable stones 36..51 with the open-tab highlight, 19 icons 20..35; 2 rows x 8), 68 stone-strip backdrop, 69 chatbox (752),
+ *   70 private-message split lines (754), 75 split-chat area, 76 side panel (200x271; hosts 82..104).
+ */
+import type { LayoutPresentation, WidgetInstance } from '../ui/state.ts';
+import { layoutWidget } from '../ui/layout.ts';
+
+export const TOP = 746;
+export const C = { MODAL: 8, MINIMAP: 9, CHAT_BAR: 15, STONES: 16, STONE_BGS: 17, STONE_BTNS: 18, STONE_ICONS: 19, STRIP: 68, CHAT: 69, SPLIT: 70, SPLIT_AREA: 75, PANEL: 76 } as const;
+/** First child id of each stone layer (index 0..15 = native order: row 1 Combat..Magic, row 2 Objectives..Notes). */
+const LAYER_FIRST: Record<number, number> = { [C.STONE_BGS]: 52, [C.STONE_BTNS]: 36, [C.STONE_ICONS]: 20 };
+export const STONE_W = 30, STONE_H = 37, ROWS = 8;
+export const PANEL_W = 200, PANEL_H = 271, MODAL_W = 512, MODAL_H = 334, CHAT_W = 519, CHAT_H = 142, BAR_H = 23;
+const GAP = 3;
+
+/**
+ * Rail order: column 1 (nearest the panel) the "high-intensity" panels as in OSRS Mobile, column 2 the laid-back ones. Values are the
+ * native stone indices (0 Combat Styles, 1 Stats, 2 Quest List, 3 Achievements, 4 Inventory, 5 Worn Equipment, 6 Prayer, 7 Magic,
+ * 8 Objectives, 9 Friends, 10 Ignore, 11 Clan Chat, 12 Options, 13 Emotes, 14 Music, 15 Notes).
+ */
+export const RAIL: readonly (readonly number[])[] = [[4, 5, 6, 7, 0, 1, 2, 8], [9, 11, 10, 12, 13, 14, 15, 3]];
+const SLOT = (() => { const m = new Map<number, { col: number; row: number }>(); RAIL.forEach((col, c) => col.forEach((i, r) => m.set(i, { col: c, row: r }))); return m; })();
+
+export interface FrameConfig {
+  orientation: 'landscape' | 'portrait';
+  /** safe-area insets in logical (interface) pixels */
+  insets: { top: number; right: number; bottom: number; left: number };
+  /** logical width kept free at the left edge for the shell buttons (landscape: left of the chat) */
+  leftReserve: number;
+  /** false: the side panel is kept out of sight (before the first stone tap of a session); true: the scripts' own state shows */
+  panelOpen: boolean;
+  chatOpen: boolean;
+}
+
+export interface FrameBoxes { modal: Box; stones: Box; panel: Box; chat: Box; bar: Box; split: Box; panelShown: boolean; chatShown: boolean }
+export interface Box { x: number; y: number; w: number; h: number }
+export interface FrameState { modalOpen: boolean; chatModalOpen: boolean }
+
+/** Pure geometry of the mobile frame for a canvas of `W` x `H` logical pixels (unit tested). */
+export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameState): FrameBoxes {
+  const I = cfg.insets, l = I.left, t = I.top, r = W - I.right, b = H - I.bottom;
+  const sw = 2 * STONE_W, sh = ROWS * STONE_H;
+  // a main modal brings the side panel with it (bank, shop and trade put their own inventory into the panel)
+  const panelShown = cfg.panelOpen || st.modalOpen;
+  let chatShown = cfg.chatOpen || st.chatModalOpen;
+  if (cfg.orientation === 'landscape') {
+    const stones = { x: r - sw - GAP, y: b - sh - GAP, w: sw, h: sh };
+    const panel = { x: stones.x - PANEL_W - GAP, y: b - PANEL_H - GAP, w: PANEL_W, h: PANEL_H };
+    const cx = l + cfg.leftReserve;
+    const bar = { x: cx, y: t, w: CHAT_W, h: BAR_H };
+    const chat = { x: cx, y: t + BAR_H, w: CHAT_W, h: CHAT_H };
+    // the modal is painted under the chat (component order): the chat makes way for it unless a dialogue lives in the chat
+    if (st.modalOpen && !st.chatModalOpen) chatShown = false;
+    const right = (panelShown ? panel.x : stones.x) - GAP, left = l + cfg.leftReserve;
+    const mx = Math.max(l, Math.round(left + (right - left - MODAL_W) / 2)), my = Math.max(t, Math.round(t + (b - t - MODAL_H) / 2));
+    const split = { x: cx, y: (chatShown ? chat.y + CHAT_H : t + BAR_H) + GAP, w: 512, h: 69 };
+    return { modal: { x: Math.min(mx, Math.max(l, r - MODAL_W)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+  }
+  // portrait (Scorpia mobilePortraitFrame.ts): chat at the bottom, stones and panel right above it, modal resting on the panel
+  const cx = Math.max(l, Math.round((W - CHAT_W) / 2));
+  const bar = { x: cx, y: b - BAR_H, w: CHAT_W, h: BAR_H };
+  const chat = { x: cx, y: bar.y - CHAT_H, w: CHAT_W, h: CHAT_H };
+  const above = (chatShown ? chat.y : bar.y) - GAP;
+  const stones = { x: r - sw - GAP, y: above - sh, w: sw, h: sh };
+  const panel = { x: stones.x - PANEL_W - GAP, y: stones.y + sh - PANEL_H, w: PANEL_W, h: PANEL_H };
+  const centred = Math.round(t + (b - t - MODAL_H) / 2), rest = stones.y - GAP - MODAL_H;
+  const my = rest >= t ? Math.min(centred, rest) : Math.max(t, centred);
+  const split = { x: cx, y: (chatShown ? chat.y : bar.y) - 69 - GAP, w: 512, h: 69 };
+  return { modal: { x: Math.max(0, Math.round((W - MODAL_W) / 2)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+}
+
+
+export class MobileFrame implements LayoutPresentation {
+  cfg: FrameConfig = { orientation: 'landscape', insets: { top: 0, right: 0, bottom: 0, left: 0 }, leftReserve: 0, panelOpen: false, chatOpen: true };
+  st: FrameState = { modalOpen: false, chatModalOpen: false };
+  /** canvas size seen by the last top-level adjust */
+  W = 0; H = 0;
+  private boxes?: FrameBoxes;
+  /** native size of the stone block (746:16) before it became the rail */
+  private block = { w: 240, h: 74 };
+  private key = '';
+  constructor(private readonly attachments: ReadonlyMap<number, number>) {}
+
+  private cfgRev = 0;
+  /** Changes the configuration (orientation, insets, panel/chat toggles); the host relayouts afterwards. */
+  configure(patch: Partial<FrameConfig>): boolean {
+    const next = { ...this.cfg, ...patch };
+    if (JSON.stringify(next) === JSON.stringify(this.cfg)) return false;
+    this.cfg = next; this.cfgRev++; return true;
+  }
+  /** Recomputes the boxes when the canvas, the configuration or the open modals changed; returns true when it did. */
+  update(W: number, H: number): boolean {
+    const modalOpen = this.attachments.has((TOP << 16) | C.MODAL);
+    let chatModalOpen = false;
+    for (const [parent, group] of this.attachments) if (parent >>> 16 === 752 && group !== 137) { chatModalOpen = true; break; }
+    const key = `${W},${H},${modalOpen},${chatModalOpen},${this.cfgRev}`;
+    if (key === this.key && this.boxes) return false;
+    this.key = key; this.st = { modalOpen, chatModalOpen }; this.W = W; this.H = H;
+    this.boxes = frameBoxes(W, H, this.cfg, this.st);
+    return true;
+  }
+  get current() { return this.boxes; }
+
+  adjust(w: WidgetInstance, pw: number, ph: number): void {
+    if (w.id >>> 16 !== TOP || w.childIndex >= 0) return;
+    const c = w.id & 0xffff, L = w.layout;
+    if (w.parent === -1) {
+      this.update(pw, ph);
+      const B = this.boxes!;
+      const put = (r: Box) => { L.x = r.x; L.y = r.y; L.width = r.w; L.height = r.h; };
+      switch (c) {
+        case C.MODAL: L.x = B.modal.x; L.y = B.modal.y; return;
+        case C.STONES: this.block = { w: L.width, h: L.height }; put(B.stones); return;
+        case C.PANEL: L.x = B.panel.x; L.y = B.panel.y; return;
+        case C.CHAT: L.x = B.chat.x; L.y = B.chat.y; return;
+        case C.CHAT_BAR: L.x = B.bar.x; L.y = B.bar.y; return;
+        case C.SPLIT: case C.SPLIT_AREA: L.x = B.split.x; L.y = B.split.y; return;
+      }
+      // everything else small (minimap, orbs, XP counter, overlays) stays where the scripts put it, pulled inside the safe area
+      if (L.width >= pw - 1 && L.height >= ph - 1) return;
+      if (L.x >= pw || L.y >= ph || L.x + L.width <= 0 || L.y + L.height <= 0) return; // parked off screen by design (text measures)
+      const I = this.cfg.insets;
+      if (L.x + L.width > pw - I.right) L.x = Math.max(I.left, pw - I.right - L.width);
+      else if (L.x < I.left) L.x = I.left;
+      if (L.y < I.top) L.y = I.top;
+      else if (L.y + L.height > ph - I.bottom) L.y = Math.max(I.top, ph - I.bottom - L.height);
+      return;
+    }
+    // stones: the three parallel layers (background, clickable stone, icon) move to the same rail cell
+    const layer = w.parent & 0xffff, first = LAYER_FIRST[layer];
+    if ((w.parent >>> 16) === TOP && first !== undefined && c >= first && c < first + 16) {
+      const i = c - first, slot = SLOT.get(i)!;
+      // the layer is laid out against the rail now: lay the widget out again against the native block (2 x 8 at 240x74, or one row
+      // of 16 when the scripts chose the wide layout) and keep only its offset inside its 30x37 cell (icons sit about 4,8 into the stone)
+      const nat = layoutWidget(w, this.block.w, this.block.h);
+      const ox = ((nat.x % STONE_W) + STONE_W) % STONE_W, oy = ((nat.y % STONE_H) + STONE_H) % STONE_H;
+      L.x = slot.col * STONE_W + ox; L.y = slot.row * STONE_H + oy;
+    }
+  }
+
+  hidden(w: WidgetInstance): boolean {
+    if (w.id >>> 16 !== TOP || w.childIndex >= 0 || w.parent !== -1 || !this.boxes) return false;
+    const c = w.id & 0xffff;
+    if (c === C.STRIP) return true;
+    if (c === C.PANEL) return !this.boxes.panelShown;
+    if (c === C.CHAT) return !this.boxes.chatShown;
+    return false;
+  }
+}

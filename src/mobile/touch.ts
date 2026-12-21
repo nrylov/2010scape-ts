@@ -1,6 +1,5 @@
 /**
- * Touch input layer (docs/MOBILE-PLAN.md sections 4 and 7): pointer events of touch/pen pointers on the stage (or on a magnifier that
- * maps its points back onto the interface) run through the gesture machine; its actions become the synthetic mouse, wheel and camera
+ * Touch input layer (docs/MOBILE-PLAN.md): pointer events of touch/pen pointers on the stage run through the gesture machine; its actions become the synthetic mouse, wheel and camera
  * input a desktop player would produce, dispatched at the original client coordinates so Rs623Ui, scene picking and plugins see
  * ordinary events. Shell elements (data-mobile-shell) are never targets.
  */
@@ -15,6 +14,8 @@ export interface TouchSurface {
   menuOpen(): boolean;
   /** stage-space CSS size used to scale camera drags */
   viewSize(): { w: number; h: number };
+  /** touch hit-slop: the client point a tap at (x, y) should land on instead, or null */
+  snap?(x: number, y: number): { x: number; y: number } | null;
 }
 export interface TouchOptions {
   stage: HTMLElement;
@@ -109,7 +110,7 @@ export class TouchInput {
         case 'hover': this.mouse('mousemove', a.x, a.y, 0, 0); break;
         case 'click':
           if (s?.outsideOpenMenu(a.x, a.y)) { this.mouse('mousemove', a.x, a.y, 0, 0); break; } // dismiss only, no world click
-          this.tapAt(a.x, a.y, false); break;
+          { const q = s?.snap?.(a.x, a.y); this.tapAt(q?.x ?? a.x, q?.y ?? a.y, false); } break;
         case 'menu':
           this.mouse('mousemove', a.x, a.y, 0, 0); this.mouse('mousedown', a.x, a.y, 2, 2); this.mouse('contextmenu', a.x, a.y, 2, 0); this.mouse('mouseup', a.x, a.y, 2, 0);
           try { navigator.vibrate?.(12); } catch { /* no haptics */ }

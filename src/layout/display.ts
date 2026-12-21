@@ -30,7 +30,21 @@ let layoutFill = false;
 export function setLayoutFill(on: boolean) { layoutFill = on; }
 export const isLayoutFill = () => layoutFill;
 
-export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight: number, dpr = 1, fill = layoutFill): FrameLayout {
+/** Logical (interface) pixels per CSS pixel of the mobile gameframe (src/mobile/frame.ts), after Scorpia's mobile UI scale
+ *  (newserver render/render/quality.ts getMobileGameplayUiScale): a phone held upright gets a layout 534 wide (just wide enough for the
+ *  519 px chatbox), otherwise the layout is 1.25 x 390 / shortest edge (capped at 1:1 on bigger screens), at least 820 wide, and here
+ *  also at least 503 high (the minimap, the 8-row stone rail and the side panel must fit above each other). `size` multiplies it
+ *  (interface size setting: > 1 draws the interface smaller). */
+export function mobileUiDensity(w: number, h: number, size = 1): number {
+  const k = w < h && w < 600 ? 534 / w : Math.max(1, 1.25 * 390 / Math.max(390, Math.min(w, h)), 820 / w, 503 / h);
+  return k * (size > 0 ? size : 1);
+}
+let uiSize = 1;
+/** Interface size of the mobile gameframe (1 = default; see mobileUiDensity). */
+export function setMobileUiSize(size: number) { uiSize = size; }
+
+/** `fill`: true = the mobile gameframe (game view), 'classic' = the mobile login/lobby screens (the 765x503 frame fills the stage). */
+export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight: number, dpr = 1, fill: boolean | 'classic' = layoutFill): FrameLayout {
   const w = Math.max(1, stageWidth), h = Math.max(1, stageHeight), d = dpr > 0 ? dpr : 1;
   if (mode === 1) {
     // The original never magnifies the fixed canvas: it sits 1:1 at the top of the window, horizontally centred
@@ -38,6 +52,12 @@ export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight
     // smaller than the frame shrinks it (the original would clip).
     const scale = Math.min(1, w / FIXED_WIDTH, h / FIXED_HEIGHT);
     return { mode, logicalWidth: FIXED_WIDTH, logicalHeight: FIXED_HEIGHT, scale, left: Math.floor((w - FIXED_WIDTH * scale) / 2 * d) / d, top: 0, crisp: false };
+  }
+  if (fill === true) {
+    const k = mobileUiDensity(w, h, uiSize);
+    const fw = Math.max(1, Math.floor(w * k + 1e-6)), fh = Math.max(1, Math.floor(h * k + 1e-6));
+    const scale = Math.min(w / fw, h / fh);
+    return { mode, logicalWidth: fw, logicalHeight: fh, scale, left: Math.floor((w - fw * scale) / 2), top: Math.floor((h - fh * scale) / 2), crisp: scale === 1 && d > 1 && Number.isInteger(d) };
   }
   if (fill) {
     // s = min(1, w/765, h/503): the logical space is stage / s, so the frame covers the whole stage and keeps the original minimum

@@ -1,8 +1,11 @@
 import { test, expect, describe } from 'bun:test';
 import { GestureMachine } from '../src/mobile/gestures.ts';
 import { resolveMobile } from '../src/mobile/mode.ts';
-import { computeMobileLayout, fitInto, unmagnify, STONE_ORDER } from '../src/layout/mobile.ts';
-import { computeLayout, initialMode, setLayoutFill } from '../src/layout/display.ts';
+import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
+import { computeLayout, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
+import { frameBoxes, RAIL, MobileFrame, type FrameConfig } from '../src/mobile/frame.ts';
+import { resolveHitSlop } from '../src/mobile/hitslop.ts';
+import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
 
 const types = (a: { type: string }[]) => a.map(x => x.type);
@@ -89,51 +92,67 @@ describe('mode', () => {
 });
 
 describe('layout', () => {
-  test('fill: the resizable frame covers a stage smaller than 765x503 at one scale', () => {
-    const f = computeLayout(2, 578, 372, 3, true);
-    expect(f.logicalHeight).toBe(503); expect(f.logicalWidth).toBeGreaterThanOrEqual(765);
-    expect(Math.abs(f.logicalWidth * f.scale - 578)).toBeLessThan(1.5); expect(Math.abs(f.logicalHeight * f.scale - 372)).toBeLessThan(1.5);
-    const big = computeLayout(2, 1200, 800, 1, true); expect([big.logicalWidth, big.logicalHeight, big.scale]).toEqual([1200, 800, 1]);
-    // desktop (no fill) keeps the letterboxed minimum frame; fixed mode is never affected
+  test('mobile gameframe density follows Scorpia: 534 wide upright, ~487-503 high on landscape phones, 1:1 on tablets', () => {
+    expect(mobileUiDensity(440, 956)).toBeCloseTo(534 / 440, 6);
+    expect(Math.round(915 * mobileUiDensity(915, 412))).toBeGreaterThanOrEqual(820);
+    expect(Math.round(412 * mobileUiDensity(915, 412))).toBe(503);
+    expect(mobileUiDensity(1366, 1024)).toBe(1);
+    const f = computeLayout(2, 440, 956, 3, true);
+    expect(f.logicalWidth).toBe(534); expect(Math.abs(f.logicalWidth * f.scale - 440)).toBeLessThan(1); expect(Math.abs(f.logicalHeight * f.scale - 956)).toBeLessThan(1.5);
+    // the mobile login screens keep the classic fill (765x503 minimum frame), desktop and fixed are unaffected
+    expect(computeLayout(2, 578, 372, 1, 'classic').logicalHeight).toBe(503);
     expect(computeLayout(2, 578, 372, 1, false).logicalWidth).toBe(765);
     expect(computeLayout(1, 578, 372, 1, true).logicalWidth).toBe(765);
+    expect(computeLayout(2, 1200, 800, 1, false)).toMatchObject({ logicalWidth: 1200, logicalHeight: 800, scale: 1 });
   });
   test('fill selects the resizable mode unless ?mode= says otherwise', () => {
     setLayoutFill(true);
     try { expect(initialMode(1, '')).toBe(2); expect(initialMode(2, '?mode=fixed')).toBe(1); } finally { setLayoutFill(false); }
     expect(initialMode(1, '')).toBe(1);
   });
-  test('landscape phone: hotkeys left, two stone columns right, stage between the insets', () => {
-    const L = computeMobileLayout(852, 393, { top: 0, right: 59, bottom: 21, left: 59 }, { inGame: true });
-    expect(L.orientation).toBe('landscape');
-    expect(L.hotkeys).toEqual({ x: 59, y: 0, w: 52, h: 372 });
-    expect(L.stones).toEqual({ x: 852 - 59 - 100, y: 0, w: 100, h: 372 });
-    expect(L.stage).toEqual({ x: 111, y: 0, w: 852 - 118 - 52 - 100, h: 372 });
-    expect(L.stoneCols).toBe(2); expect(L.stoneH).toBe(46); expect(L.magnify).toBe(true);
-    const c = computeMobileLayout(852, 393, { top: 0, right: 59, bottom: 21, left: 59 }, { inGame: true, collapsed: true });
-    expect(c.stoneCols).toBe(1); expect(c.stage.w).toBe(L.stage.w + 48);
-    const login = computeMobileLayout(852, 393, { top: 0, right: 0, bottom: 0, left: 0 }, { inGame: false });
-    expect(login.stones.w).toBe(0); expect(login.stage.w).toBe(852 - 52);
+  const cfg = (o: Partial<FrameConfig>): FrameConfig => ({ orientation: 'landscape', insets: { top: 0, right: 30, bottom: 20, left: 30 }, leftReserve: 50, panelOpen: false, chatOpen: true, ...o });
+  test('landscape frame: chat top-left after the buttons, stone rail bottom-right, panel beside it, modal centred in the free part', () => {
+    const B = frameBoxes(1117, 503, cfg({}), { modalOpen: false, chatModalOpen: false });
+    expect(B.bar).toEqual({ x: 80, y: 0, w: 519, h: 23 }); expect(B.chat.y).toBe(23);
+    expect(B.stones.x + B.stones.w).toBeLessThanOrEqual(1117 - 30); expect(B.stones.y + B.stones.h).toBeLessThanOrEqual(503 - 20);
+    expect(B.stones.h).toBe(8 * 37); expect(B.panel.x + B.panel.w).toBeLessThan(B.stones.x);
+    expect(B.panelShown).toBe(false); expect(B.chatShown).toBe(true);
+    const M = frameBoxes(1117, 503, cfg({}), { modalOpen: true, chatModalOpen: false });
+    expect(M.panelShown).toBe(true); expect(M.chatShown).toBe(false); // the modal is painted under the chat: the chat makes way
+    expect(M.modal.x + M.modal.w).toBeLessThanOrEqual(M.panel.x); expect(M.modal.x).toBeGreaterThanOrEqual(30 + 50);
+    expect(frameBoxes(1117, 503, cfg({ chatOpen: false }), { modalOpen: false, chatModalOpen: true }).chatShown).toBe(true); // dialogue
   });
-  test('portrait phone: stage, dock, hotkeys, 2x8 stones; tablets have no dock', () => {
-    const L = computeMobileLayout(393, 852, { top: 59, right: 0, bottom: 34, left: 0 }, { inGame: true });
-    expect(L.orientation).toBe('portrait');
-    expect(L.stage.y).toBe(59); expect(L.stage.w).toBe(393);
-    expect(L.stage.h).toBeGreaterThanOrEqual(Math.ceil(503 * 393 / 765));
-    expect(L.dock).toBeDefined(); expect(L.dock!.y).toBe(59 + L.stage.h);
-    expect(L.stones.y + L.stones.h).toBe(852 - 34);
-    expect(L.stoneCols * L.stoneRows).toBe(16);
-    const tab = computeMobileLayout(768, 1024, { top: 0, right: 0, bottom: 0, left: 0 }, { inGame: true });
-    expect(tab.dock).toBeUndefined(); expect(tab.uiScale).toBe(1); expect(tab.magnify).toBe(false);
+  test('portrait frame: chat at the bottom, rail and panel above it, modal resting on the rail', () => {
+    const B = frameBoxes(534, 1185, cfg({ orientation: 'portrait', insets: { top: 32, right: 0, bottom: 21, left: 0 }, leftReserve: 0 }), { modalOpen: true, chatModalOpen: false });
+    expect(B.bar.y + B.bar.h).toBe(1185 - 21); expect(B.chat.y + B.chat.h).toBe(B.bar.y);
+    expect(B.stones.y + B.stones.h).toBeLessThan(B.chat.y); expect(B.panel.y + B.panel.h).toBe(B.stones.y + B.stones.h);
+    expect(B.modal.y + B.modal.h).toBeLessThan(B.stones.y); expect(B.modal.x).toBe(11); expect(B.modal.y).toBeGreaterThanOrEqual(32);
   });
-  test('magnifier mapping round-trips to the original interface position', () => {
-    const src = { x: 770, y: 255, w: 200, h: 271 }, dst = fitInto(200, 271, { x: 400, y: 0, w: 300, h: 372 }, 1.6, 'right');
-    expect(dst.x + dst.w).toBe(700); expect(dst.scale).toBeCloseTo(372 / 271, 5);
-    const canvas = { left: 100, top: 0, cssScale: 0.739 };
-    const p = unmagnify(dst.x + dst.w / 2, dst.y + dst.h / 2, dst, src, canvas);
-    expect(p.x).toBeCloseTo(100 + (770 + 100) * 0.739, 1); expect(p.y).toBeCloseTo((255 + 135.5) * 0.739, 1);
+  test('stone rail: every original stone once, layers move together keeping their offset inside the cell', () => {
+    expect(new Set(RAIL.flat()).size).toBe(16);
+    const att = new Map<number, number>(), f = new MobileFrame(att);
+    const mk = (id: number, parent: number, x: number, y: number, w = 30, h = 37, xMode = 2, yMode = 2) => ({ id: (746 << 16) | id, parent, childIndex: -1, rawX: x, rawY: y, rawWidth: w, rawHeight: h, xMode, yMode, widthMode: 0, heightMode: 0, layout: { x: 0, y: 0, width: w, height: h, aspectWidth: 1, aspectHeight: 1 } }) as never;
+    const block = mk(16, -1, 0, 0, 240, 74); (block as any).layout = layoutWidget(block, 1117, 503); f.adjust(block, 1117, 503);
+    // Inventory: stone 36+4 (raw 90,37 -> native 120,0), icon 20+4 (raw 94,43 -> native 124,9)
+    const st = mk(40, (746 << 16) | 18, 90, 37), ic = mk(24, (746 << 16) | 19, 94, 43, 22, 22);
+    f.adjust(st, 60, 296); f.adjust(ic, 60, 296);
+    expect([(st as any).layout.x, (st as any).layout.y]).toEqual([0, 0]); // rail column 1, row 1
+    expect([(ic as any).layout.x, (ic as any).layout.y]).toEqual([4, 9]);
+    expect((block as any).layout).toMatchObject({ width: 60, height: 296 });
   });
-  test('stone order covers the 16 original stones once', () => { expect(new Set(STONE_ORDER).size).toBe(16); });
+  test('shell buttons: a 44 px pitch column, top-left in landscape (chat to their right), above the chat in portrait', () => {
+    const L = shellButtons(956, 440, { top: 0, right: 62, bottom: 21, left: 62 }, 4);
+    expect(L.buttons[0]).toEqual({ x: 66, y: 4, w: 40, h: 40 }); expect(L.buttons[1].y - L.buttons[0].y).toBe(44); expect(L.leftReserveCss).toBe(48);
+    const P = shellButtons(440, 956, { top: 62, right: 0, bottom: 34, left: 0 }, 4, 800);
+    expect(P.buttons[0].y + P.buttons[0].h).toBe(796); expect(P.leftReserveCss).toBe(0);
+    expect(logicalInsets({ top: 0, right: 24.2, bottom: 16, left: 0 }, 1.22)).toEqual({ top: 0, right: 30, bottom: 20, left: 0 });
+  });
+  test('touch hit-slop moves a near miss onto a small target, never off a hit', () => {
+    const t = [{ x: 100, y: 100, w: 20, h: 14 }, { x: 0, y: 0, w: 60, h: 60 }];
+    expect(resolveHitSlop(110, 95, t, { minTarget: 32, maxSlop: 10 })).toEqual({ x: 110, y: 107 });
+    expect(resolveHitSlop(10, 10, t, { minTarget: 32, maxSlop: 10 })).toBeNull();
+    expect(resolveHitSlop(110, 80, t, { minTarget: 32, maxSlop: 10 })).toBeNull();
+  });
 });
 
 describe('keyboard', () => {

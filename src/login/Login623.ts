@@ -6,7 +6,7 @@
  * Network transport stays the tsps WebSocket protocol; the lobby step sits between "login accepted" and the
  * world handshake, as in the original. AGPL-3.0-only.
  */
-import { computeLayout, initialMode, type DisplayMode, type FrameLayout } from "../layout/display.ts";
+import { computeLayout, initialMode, isLayoutFill, type DisplayMode, type FrameLayout } from "../layout/display.ts";
 import { clientPrefs, SCREEN_SIZE_KEY } from "../ui/prefs.ts";
 import { Rs623Ui } from "../ui/Rs623Ui";
 import type { ScriptCache } from "../ui/script";
@@ -99,7 +99,7 @@ export class Login623 {
         const dpr = window.devicePixelRatio || 1, key = `${this.mode}:${this.size.w}x${this.size.h}@${dpr}`;
         if (key === this.frameKey) return;
         this.frameKey = key;
-        const f = this.frame = computeLayout(this.mode, this.size.w, this.size.h, dpr);
+        const f = this.frame = computeLayout(this.mode, this.size.w, this.size.h, dpr, isLayoutFill() ? 'classic' : false);
         this.ui.displayMode = this.mode;
         this.ui.setLogicalSize(f.logicalWidth, f.logicalHeight);
         const c = this.ui.canvas.style;

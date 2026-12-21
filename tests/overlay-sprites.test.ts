@@ -102,11 +102,3 @@ describe('importer', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 });
-
-describe('shell helpers', () => {
-  test('selected stones are the ones whose clickable widget shows the highlight sprite', async () => {
-    const { selectedStones } = await import('../src/mobile/shell.ts');
-    expect([...selectedStones([{ name: 'Inventory', sprite: 1836 }, { name: 'Stats', sprite: -1 }, { name: 'Prayer List', sprite: -1 }])]).toEqual(['Inventory']);
-    expect(selectedStones([]).size).toBe(0);
-  });
-});
