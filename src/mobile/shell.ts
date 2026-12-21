@@ -174,7 +174,8 @@ export class MobileShell {
       this.placeButtons(shellButtons(Math.max(W, H + 1), H, ins, this.visibleButtons().length).buttons); // title/lobby: a column top-left
     }
   }
-  private visibleButtons(): string[] { return this.inGameState ? ['chat', 'keyboard', 'plugins', 'more'] : ['keyboard', 'plugins', 'more']; }
+  /** In the world frame: chat, keyboard, plugins, more; on a full-screen top level of its own (world map): keyboard, more; title/lobby: keyboard, plugins, more. */
+  private visibleButtons(): string[] { return this.frame ? ['chat', 'keyboard', 'plugins', 'more'] : this.inGameState ? ['keyboard', 'more'] : ['keyboard', 'plugins', 'more']; }
   private placeButtons(rects: { x: number; y: number; w: number; h: number }[]) {
     const vis = this.visibleButtons();
     for (const [k, b] of this.hot) {

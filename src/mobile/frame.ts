@@ -80,6 +80,26 @@ export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameStat
 }
 
 
+/**
+ * Box of the main modal host (746:8) of native size `w` x `h`: centred in the free part of the screen (landscape: between the shell
+ * buttons and the side panel; portrait: resting on the stone rail when it fits above it, as Scorpia's mobileMainModal), shrunk to that
+ * part when the scripts made it larger (never below the fixed-mode 512x334 when the screen has room for it).
+ */
+export function fitModal(w: number, h: number, W: number, H: number, cfg: FrameConfig, B: FrameBoxes, minimapBottom = cfg.insets.top + 186): Box {
+  const I = cfg.insets, t = I.top, b = H - I.bottom;
+  if (cfg.orientation === 'landscape') {
+    const left = I.left + cfg.leftReserve, right = (B.panelShown ? B.panel.x : B.stones.x) - GAP;
+    const fw = Math.min(w, Math.max(MODAL_W, right - left), W - I.left - I.right), fh = Math.min(h, b - t);
+    const x = Math.max(I.left, Math.min(W - I.right - fw, Math.round(left + (right - left - fw) / 2)));
+    return { x, y: Math.max(t, Math.round(t + (b - t - fh) / 2)), w: fw, h: fh };
+  }
+  // below the minimap when there is room for the fixed-mode height there (the minimap is painted above the modal)
+  const above = B.stones.y - GAP, top = above - minimapBottom - GAP >= Math.min(h, MODAL_H) ? minimapBottom + GAP : t;
+  const fw = Math.min(w, W - I.left - I.right), fh = Math.min(h, Math.max(Math.min(MODAL_H, b - t), above - top));
+  const centred = Math.round(t + (b - t - fh) / 2), rest = above - fh;
+  return { x: Math.max(I.left, Math.round((W - fw) / 2)), y: rest >= top ? Math.max(top, Math.min(centred, rest)) : Math.max(t, centred), w: fw, h: fh };
+}
+
 export class MobileFrame implements LayoutPresentation {
   cfg: FrameConfig = { orientation: 'landscape', insets: { top: 0, right: 0, bottom: 0, left: 0 }, leftReserve: 0, panelOpen: false, chatOpen: true };
   st: FrameState = { modalOpen: false, chatModalOpen: false };
@@ -88,6 +108,8 @@ export class MobileFrame implements LayoutPresentation {
   private boxes?: FrameBoxes;
   /** native size of the stone block (746:16) before it became the rail */
   private block = { w: 240, h: 74 };
+  /** bottom of the minimap block (746:9) in the last layout pass (the modal host is laid out before it) */
+  private minimapBottom: number | undefined;
   private key = '';
   constructor(private readonly attachments: ReadonlyMap<number, number>) {}
 
@@ -119,7 +141,10 @@ export class MobileFrame implements LayoutPresentation {
       const B = this.boxes!;
       const put = (r: Box) => { L.x = r.x; L.y = r.y; L.width = r.w; L.height = r.h; };
       switch (c) {
-        case C.MODAL: L.x = B.modal.x; L.y = B.modal.y; return;
+        case C.MODAL: { // fitted to the free part of the screen (the 623 bank grows with the window height: keep it above the rail)
+          const m = fitModal(L.width, L.height, pw, ph, this.cfg, B, this.minimapBottom);
+          L.x = m.x; L.y = m.y; L.width = m.w; L.height = m.h; return;
+        }
         case C.STONES: this.block = { w: L.width, h: L.height }; put(B.stones); return;
         case C.PANEL: L.x = B.panel.x; L.y = B.panel.y; return;
         case C.CHAT: L.x = B.chat.x; L.y = B.chat.y; return;
@@ -127,6 +152,7 @@ export class MobileFrame implements LayoutPresentation {
         case C.SPLIT: case C.SPLIT_AREA: L.x = B.split.x; L.y = B.split.y; return;
       }
       // everything else small (minimap, orbs, XP counter, overlays) stays where the scripts put it, pulled inside the safe area
+      if (c === C.MINIMAP) queueMicrotask(() => { this.minimapBottom = L.y + L.height; });
       if (L.width >= pw - 1 && L.height >= ph - 1) return;
       if (L.x >= pw || L.y >= ph || L.x + L.width <= 0 || L.y + L.height <= 0) return; // parked off screen by design (text measures)
       const I = this.cfg.insets;

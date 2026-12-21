@@ -164,14 +164,17 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   const sk = await scan(p, 'Talk-to', 'Shop assistant');
   check(`${dev}: found the shop assistant`, !!sk);
   if (sk) {
-    check(`${dev}: long-press the shop assistant, tap Talk-to`, await pickMenu(p, sk, 'Talk-to'));
+    let talked = await pickMenu(p, sk, 'Talk-to', 'Shop assistant');
+    for (let i = 0; i < 2 && !talked; i++) { const s2 = await scan(p, 'Talk-to', 'Shop assistant'); if (s2) talked = await pickMenu(p, s2, 'Talk-to', 'Shop assistant'); }
+    check(`${dev}: long-press the shop assistant, tap Talk-to`, talked);
     await wait(p, 3000);
     const dlg = await p.evaluate(() => { const st = (window as any).__view.ui.runtime.state; return st.attachments.get((752 << 16) | 13) ?? -1; });
     check(`${dev}: NPC dialogue opens in the chat`, dlg > 0, String(dlg));
     await shot('dialogue');
     await p.keyboard.press('Escape'); await tap(p, { x: c.x, y: c.y + 60 }); await wait(p, 1500);
-    const sk2 = (await scan(p, 'Talk-to', 'Shop assistant')) ?? sk;
-    check(`${dev}: long-press the shop assistant, tap Trade`, await pickMenu(p, sk2, 'Trade'));
+    let traded = false; // the assistant wanders: rescan and retry
+    for (let i = 0; i < 3 && !traded; i++) { const sk2 = (await scan(p, 'Talk-to', 'Shop assistant')) ?? sk; traded = await pickMenu(p, sk2, 'Trade', 'Shop assistant'); if (!traded) await wait(p, 800); }
+    check(`${dev}: long-press the shop assistant, tap Trade`, traded);
     await wait(p, 3000);
     const g = await groups(p); F = await frameInfo(p);
     check(`${dev}: shop (620) opens fitted inside the screen, with its inventory (621) in the side panel`, g.includes(620) && g.includes(621) , JSON.stringify(g));
