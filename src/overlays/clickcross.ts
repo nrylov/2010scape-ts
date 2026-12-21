@@ -6,6 +6,7 @@
  * pda.a draws frame ir.n / 100 (+4 when red) at (x - 8, y - 8), so each of the 4 frames lasts 100 ms. The position is fixed on screen
  * (it does not follow the camera) and a new click simply restarts it. Widget-menu actions never set it.
  */
+import { autoHide } from './autohide.ts';
 import type { InterfaceAssets } from '../ui/assets';
 import type { SpriteSheet } from '../ui/sprite';
 
@@ -13,7 +14,7 @@ const CYCLE_MS = 20, LIFE_CYCLES = 20;
 
 export class ClickCross {
   readonly canvas = document.createElement('canvas');
-  private readonly ctx = this.canvas.getContext('2d')!;
+  private readonly ctx = autoHide(this.canvas, this.canvas.getContext('2d')!); // idle layer released (overlays/autohide.ts)
   private sheet?: SpriteSheet;
   private readonly frames: (HTMLCanvasElement | undefined)[] = [];
   private scale = 1;

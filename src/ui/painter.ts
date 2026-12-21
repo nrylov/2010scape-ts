@@ -14,6 +14,7 @@ import type { MinimapSource } from "./minimapHost";
 import { minimapToScreen } from "./minimapClick";
 import { outlineFrame } from "./spriteOutline";
 import type { WorldMap, WorldMapUi } from "../worldmap/WorldMap";
+import { budget } from "../render/budget.ts";
 
 export interface PaintHit { widget: WidgetInstance; x: number; y: number; w: number; h: number; clip: [number, number, number, number] }
 
@@ -104,7 +105,7 @@ class FontStore {
             const abgr = (0xff << 24) | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >>> 16) & 0xff);
             for (let i = 0; i < frame.pixels.length; i++) if (frame.pixels[i] >>> 24) d[i] = abgr >>> 0;
             ctx.putImageData(img, 0, 0);
-            if (this.glyphs.size > 6000) this.glyphs.clear();
+            if (this.glyphs.size > budget.glyphCanvases) this.glyphs.clear(); // one canvas element each (mobile: 1500)
             this.glyphs.set(key, c);
         }
         return c;

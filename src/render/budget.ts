@@ -23,9 +23,11 @@ export interface MemoryBudget {
   lean: boolean; nearOnly: boolean; forceQuality?: 'safe'; noTitle: boolean;
   /** lean level (0 = off; 1 = Safe preset, 2 = the user's preset with the draw distance capped) and the draw-distance cap in tiles */
   leanLevel: number; maxDrawTiles: number;
+  /** per-colour glyph canvases the 2D painters cache (src/ui/painter.ts, overlays) before clearing: one canvas element each */
+  glyphCanvases: number;
 }
-const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity };
-const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity };
+const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 6000 };
+const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 1500 };
 const LEAN: MemoryBudget = { ...LOW, vertexPoolBytes: 32 << 20, vertexPoolIdleMs: 2000, workerModels: 800, workerMeshes: 1500, mainMeshes: 1500, maxDpr: 1.5, lean: true, nearOnly: true, forceQuality: 'safe', noTitle: true, leanLevel: 1 };
 /**
  * Lean level 2 (iOS default since the 2026-12-21 retest, sid us47kzog: level 1 stayed in the world at 4 squares / GPU est. 252 MB): the same

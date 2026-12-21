@@ -195,6 +195,20 @@ line, and a `profile-world` line (preset, reach, canvas sizes) follows the first
 The ~1 GB WebContent spike at world load is present at every level and with `?noworkers`, so it is not the scene size or the worker's
 build buffers alone; not found yet.
 
+Time-based device deaths (2026-12-21, sid xbfv0u5w, level 1: 117 s in the world with flat samples, an opaque "Script error." as the last event,
+next load 0.6 s later without a pagehide): an 8-minute soak (`bun tests/mem-soak.ts [url] --query=&lean=1 --min=8`: walk, camera drag, pinch,
+tab switches every 10 s, page counters + `footprint` + vmmap) shows nothing growing on macOS (WebContent 800 -> 763 MB, GPU 1519 -> 1588 MB, GL
+objects / canvases / DOM / intervals flat). The regular 2010scape-client and Scorpia on the same phone never crash; the structural difference
+the soak found is **IOSurface backing store**: the GPU process held 320 MB of IOSurfaces (~580 surfaces) in the world, 227 MB of them for the
+seven full-viewport 2D overlay canvases (hit splats, head icons, overhead text, click cross, hint arrows, plugin overlay, ...: ~30 MB each at
+DPR 3, drawn or not) - the other clients draw everything into one canvas. iOS attributes such GPU-process memory to the page.
+`src/overlays/autohide.ts` sets an overlay `visibility: hidden` (releases the layer) after 30 whole clears without a draw and shows it on the
+first draw call; the plugin overlay hides while no plugin render hook exists. World IOSurface 320 -> 141 MB, GPU process 1550 -> 1340 MB
+(lean 2, emulated). Glyph canvas caches (painter, overhead text) are capped at 1500 on mobile (6000 desktop; one IOSurface each).
+diag samples now carry `c` counters (`src/debug/counters.ts`): live GL textures / buffers / VAOs / FBOs / programs, GL uploads per s and KB/s,
+canvases created / live / Mpx in the DOM, ImageBitmaps, object URLs, intervals, timeouts / rAF / WebSocket messages / worker posts per s, DOM
+nodes, audio state / chunks / underruns, mean and max frame interval; samples every 5 s after the first 40 s.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

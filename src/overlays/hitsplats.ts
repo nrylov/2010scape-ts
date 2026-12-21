@@ -17,6 +17,7 @@
  * Numeric rules live in rules.ts (unit tested).
  * Canvas is native viewport pixels (CSS scales it with the 3D view), the same convention as the overhead-text overlay.
  */
+import { autoHide } from './autohide.ts';
 import type { InterfaceAssets, NativeFont } from '../ui/assets';
 import type { SpriteSheet } from '../ui/sprite';
 import { fontTokens, measureText } from '../ui/font';
@@ -35,7 +36,7 @@ class Slots {
 
 export class HitSplats {
   readonly canvas = document.createElement('canvas');
-  private readonly ctx = this.canvas.getContext('2d')!;
+  private readonly ctx = autoHide(this.canvas, this.canvas.getContext('2d')!); // idle layer released (overlays/autohide.ts)
   private font?: NativeFont; private b12?: NativeFont; private marks?: SpriteSheet; private bar?: SpriteSheet; private timerBar?: SpriteSheet;
   /** Player Yc flag (update mask 0x8000) of an actor key; wired by the game view. */
   altBar: (key: string) => boolean = () => false;

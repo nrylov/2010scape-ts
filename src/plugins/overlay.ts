@@ -60,7 +60,8 @@ export class OverlayLayer {
   frame(now = performance.now()) {
     const dt = now - this.last; this.last = now;
     const scene = this.scene();
-    if (!scene || !this.plugins.hasRenderHooks()) { if (this.dirty) { this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); this.dirty = false; } return; }
+    if (!scene || !this.plugins.hasRenderHooks()) { if (this.dirty) { this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); this.dirty = false; } this.canvas.style.visibility = 'hidden'; return; } // no hooks: release the layer (overlays/autohide.ts)
+    this.canvas.style.visibility = '';
     const ctx = this.ctx, w = this.canvas.width, h = this.canvas.height;
     ctx.clearRect(0, 0, w, h); this.dirty = true;
     this.plugins.render(makeGraphics(ctx, w, h, scene, w / (this.canvas.clientWidth || w)), dt);

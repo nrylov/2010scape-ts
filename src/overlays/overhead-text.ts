@@ -11,10 +11,12 @@
  *  - effects 0 none, 1 wave, 2 wave2, 3 shake (decaying vertical wave), 4 scroll (clipped 100px window), 5 slide (clipped vertical slide in/out).
  * A black 1px drop shadow is always drawn. The canvas is native viewport pixels; CSS scales it with the 3D view.
  */
+import { autoHide } from './autohide.ts';
 import type { InterfaceAssets, NativeFont } from '../ui/assets';
 import { fontTokens, measureText } from '../ui/font';
 import type { SceneRenderer } from '../render/index.ts';
 import { CHAT_CYCLES, CYCLE_MS, NPC_CHAT_CYCLES, chatColour, chatLineHeight } from './rules.ts';
+import { budget } from '../render/budget.ts';
 
 const FONT = 496;            // b12_full
 const MAX = 96;
@@ -23,7 +25,7 @@ interface Msg { key: string; npc: boolean; text: string; colour: number; effect:
 
 export class OverheadText {
   readonly canvas = document.createElement('canvas');
-  private readonly ctx = this.canvas.getContext('2d')!;
+  private readonly ctx = autoHide(this.canvas, this.canvas.getContext('2d')!); // idle layer released (overlays/autohide.ts)
   private font?: NativeFont;
   private readonly msgs = new Map<string, Msg>();
   private scale = 1;
@@ -78,7 +80,7 @@ export class OverheadText {
       const abgr = (0xff << 24) | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >>> 16) & 0xff);
       for (let i = 0; i < frame.pixels.length; i++) if (frame.pixels[i] >>> 24) d[i] = abgr >>> 0;
       cx.putImageData(img, 0, 0);
-      if (this.glyphs.size > 6000) this.glyphs.clear();
+      if (this.glyphs.size > budget.glyphCanvases) this.glyphs.clear();
       this.glyphs.set(key, c);
     }
     return c;

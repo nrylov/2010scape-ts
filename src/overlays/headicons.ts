@@ -8,6 +8,7 @@
  * Appearance block layout (jc / rda.a): flags, ud, dd (skull), P (prayer), ld, ... so skull = byte 2, prayer = byte 3 (signed).
  * Canvas is native viewport pixels, the same convention as the other overlays.
  */
+import { autoHide } from './autohide.ts';
 import type { InterfaceAssets, NativeFont } from '../ui/assets';
 import type { SpriteSheet } from '../ui/sprite';
 import type { SceneRenderer } from '../render/index.ts';
@@ -41,7 +42,7 @@ export function stackTopY(hy: number, barSlot: number, timer: number, placed: re
 
 export class HeadIcons {
   readonly canvas = document.createElement('canvas');
-  private readonly ctx = this.canvas.getContext('2d')!;
+  private readonly ctx = autoHide(this.canvas, this.canvas.getContext('2d')!); // idle layer released (overlays/autohide.ts)
   private pk?: SpriteSheet; private prayer?: SpriteSheet; private bar?: SpriteSheet; private b12?: NativeFont;
   private readonly frames = new Map<SpriteSheet, (HTMLCanvasElement | undefined)[]>();
   private readonly head = { x: 0, y: 0, top: 0 };

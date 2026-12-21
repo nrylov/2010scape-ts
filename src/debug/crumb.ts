@@ -7,9 +7,10 @@
  */
 import { memoryReport, memoryHooks, renderers } from './memory.ts';
 import { diagCrumb } from './remote.ts';
+import { counterSample } from './counters.ts';
 
 const KEY = 'rs623-crumb', PREV = 'rs623-crumb-prev';
-export interface CrumbSample { t: number; phase: string; gpu: number; sq: number; vtx: number; mesh?: number; wpool?: number; wmesh?: number }
+export interface CrumbSample { t: number; phase: string; gpu: number; sq: number; vtx: number; mesh?: number; wpool?: number; wmesh?: number; /** src/debug/counters.ts */ c?: Record<string, number> }
 export interface Crumb { v: 1; phase: string; at: number; t: number; open: boolean; hidden: boolean; quality?: string; ua: string; samples: CrumbSample[]; worldAt?: number }
 
 const t0 = performance.now();
@@ -23,7 +24,7 @@ export let previousCrash: Crumb | undefined;
 function sample(): CrumbSample {
   const r = memoryReport(), game = r.renderers.find(x => x.name === 'game') ?? r.renderers[0];
   const c = game?.caches as { locMeshMB?: number } | undefined;
-  return { t: Math.round(performance.now() - t0), phase: cur.phase, gpu: Math.round(r.mb.gpu), sq: game?.squares ?? 0, vtx: Math.round((game?.vertexBytes ?? 0) / 1048576), mesh: c?.locMeshMB, ...worker };
+  return { t: Math.round(performance.now() - t0), phase: cur.phase, gpu: Math.round(r.mb.gpu), sq: game?.squares ?? 0, vtx: Math.round((game?.vertexBytes ?? 0) / 1048576), mesh: c?.locMeshMB, ...worker, c: counterSample() };
 }
 /** Records a phase change (and a sample) at once. */
 export function crumbPhase(phase: string, extra: Partial<Pick<Crumb, 'quality'>> = {}) {
@@ -35,7 +36,7 @@ export function crumbPhase(phase: string, extra: Partial<Pick<Crumb, 'quality'>>
 function push() { cur.samples.push(sample()); if (cur.samples.length > 24) cur.samples.splice(0, cur.samples.length - 24); }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
-/** In the world: a sample every second for the first 40 s after entering (when the remaining squares stream in), then every 10 s. */
+/** In the world: a sample every second for the first 40 s after entering (when the remaining squares stream in), then every 5 s. */
 function tick() {
   timer = undefined;
   if (cur.phase.startsWith('world')) {
@@ -49,7 +50,7 @@ function tick() {
     }).catch(() => {});
   }
   const inWorld = cur.worldAt !== undefined ? performance.now() - t0 - cur.worldAt : Infinity;
-  timer = setTimeout(tick, inWorld < 40000 ? 1000 : 10000);
+  timer = setTimeout(tick, inWorld < 40000 ? 1000 : 5000); // 5 s later on: time-based growth before a device crash shows in diag.log
 }
 
 /** Starts the breadcrumb (main.ts, first thing): moves the previous crumb aside and reports it when it ended in the world unexpectedly. */

@@ -7,6 +7,7 @@
  * or chat: nothing from the session or the interface is read here.
  */
 import { memoryReport, diagHook } from './memory.ts';
+import { installCounters } from './counters.ts';
 
 const ENDPOINT = '/__diag';
 const sid = Math.random().toString(36).slice(2, 10);
@@ -28,6 +29,7 @@ const compactMem = () => { try { const r = memoryReport(); return { mb: r.mb, ca
 /** Starts remote diagnostics (main.ts, after installCrumb). `profile`: the budget / mode the page chose. */
 export function installRemoteDiag(on: boolean, profile: Record<string, unknown>) {
   enabled = on; if (!on) return;
+  installCounters(); // before any WebGL context, socket or canvas exists (main.ts calls this first)
   diag('load', { ua: navigator.userAgent, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, screen: [screen.width, screen.height], secure: isSecureContext, cores: navigator.hardwareConcurrency, mem: (navigator as { deviceMemory?: number }).deviceMemory, profile, url: location.pathname + location.search.replace(/[?&](user|pass|name)=[^&]*/g, '') });
   try { const prev = localStorage.getItem('rs623-crumb-prev'); if (prev) diag('prev-crumb', { crumb: JSON.parse(prev) }); } catch { /* unreadable */ }
   // Errors. "Script error." with no position is WebKit's opaque report (a script of another origin, e.g. a browser extension's injected code,

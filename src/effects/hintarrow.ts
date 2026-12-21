@@ -7,6 +7,7 @@
  * bottom at the stack top; players always show, NPCs blink (cycle % 20 < 10).
  * Not reproduced: the optional hint model of the packet.
  */
+import { autoHide } from '../overlays/autohide.ts';
 import type { InterfaceAssets } from '../ui/assets';
 import type { SpriteSheet } from '../ui/sprite';
 import type { SceneRenderer } from '../render/index.ts';
@@ -18,7 +19,7 @@ export const TILE_OFFSET: Record<number, [number, number]> = { 2: [0.5, 0.5], 3:
 
 export class HintArrows {
   readonly canvas = document.createElement('canvas');
-  private readonly ctx = this.canvas.getContext('2d')!;
+  private readonly ctx = autoHide(this.canvas, this.canvas.getContext('2d')!); // idle layer released (overlays/autohide.ts)
   private sheet?: SpriteSheet;
   private readonly frames: (HTMLCanvasElement | undefined)[] = [];
   private scale = 1;
