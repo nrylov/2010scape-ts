@@ -126,6 +126,14 @@ export interface LocMesh {
   corner: Int32Array;
   /** particle emitters of the loc's models: emitter type (archive 27 group 0) and the three vertices (relative to the placement, RS coordinates) of the face that spawns them */
   emitters?: { type: number; tri: number[] }[];
+  /** positions only (pickOnlyMesh): a worker-built mesh kept on the main thread for picking; a main-thread build rebuilds the full mesh */
+  pickOnly?: boolean;
+}
+const EMPTY_F = new Float32Array(0), EMPTY_I = new Int32Array(0);
+/** The part of a loc mesh main-thread picking reads (corner positions, src/pick): about a quarter of the full mesh's bytes. */
+export function pickOnlyMesh(m: LocMesh): LocMesh {
+  return { x: m.x, y: m.y, z: m.z, nx: EMPTY_F, ny: EMPTY_F, nz: EMPTY_F, unlit: EMPTY_I, baked: EMPTY_I, alpha: new Uint8Array(0), material: new Int16Array(0), u: EMPTY_F, v: EMPTY_F,
+    faces: m.faces, radius: m.radius, lightScale: m.lightScale, corner: EMPTY_I, pickOnly: true };
 }
 
 function limited<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -295,6 +303,12 @@ export class SceneData {
     this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.live.delete(key);
     for (let level = 0; level < 4; level++) { this.pickLocs.delete((level << 16) | key); this.locDeps.delete((level << 16) | key); if (this.animLocs.delete((level << 16) | key)) this.animRev++; }
   }
+  /** Drops every decode cache and per-square output (the owning renderer was disposed). */
+  releaseCaches() {
+    for (const k of this.cachedSquareKeys()) this.evictSquare(k >> 8, k & 255);
+    this.terrains.clear(); this.placementsCache.clear(); this.terrainSync.clear(); this.staticPlacements.clear(); this.locTypes.clear(); this.models.clear(); this.modelSync?.clear(); this.locMeshes.clear();
+    this.pickLocs.clear(); this.animLocs.clear(); this.locDeps.clear(); this.live.clear(); this.clearDynamic();
+  }
   /** Installs the composed terrain/placements of an instanced destination square (replaces anything cached for it). */
   setDynamicSquare(sx: number, sy: number, terrain: Terrain, placements: Placement[]) {
     const key = (sx << 8) | sy;
@@ -304,7 +318,9 @@ export class SceneData {
   /** Every square the decode caches hold something for. */
   cachedSquareKeys(): number[] { return [...new Set([...this.terrains.keys(), ...this.placementsCache.keys(), ...this.terrainSync.keys(), ...this.dynTerrain.keys()])]; }
   /** Approximate retained size of the decode caches (diagnostics). */
-  cacheStats() { return { terrains: this.terrains.size + this.dynTerrain.size, placements: this.placementsCache.size + this.dynPlacements.size, locTypes: this.locTypes.size, models: this.models.size, locMeshes: this.locMeshes.size }; }
+  /** bytes of the typed arrays the loc-mesh cache holds (diagnostics; iterates the cache) */
+  locMeshBytes(): number { let n = 0; for (const m of this.locMeshes.values()) if (m) for (const v of Object.values(m)) if (ArrayBuffer.isView(v)) n += v.byteLength; return n; }
+  cacheStats() { return { locMeshMB: Math.round(this.locMeshBytes() / 1048576), terrains: this.terrains.size + this.dynTerrain.size, placements: this.placementsCache.size + this.dynPlacements.size, locTypes: this.locTypes.size, models: this.models.size, locMeshes: this.locMeshes.size }; }
   floors() {
     this.underlays ??= (async () => { const m = new Map<number, Underlay>(); for (const [id, b] of await this.cache.files(2, 1)) m.set(id, decodeUnderlay(b)); return m; })();
     this.overlays ??= (async () => { const m = new Map<number, Overlay>(); for (const [id, b] of await this.cache.files(2, 4)) m.set(id, decodeOverlay(b)); return m; })();
@@ -888,7 +904,7 @@ export class SceneData {
   private locMesh(lt: LocType, type: number, rotation: number): LocMesh | null {
     const key = `${lt.id}:${type}:${rotation}`;
     const hit = this.locMeshes.get(key);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined && !hit?.pickOnly) return hit;
     const mesh = this.buildLocMesh(lt, type, rotation);
     this.locMeshes.set(key, mesh);
     if (mesh) this.locMeshKeys.set(mesh, key);

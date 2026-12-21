@@ -91,6 +91,8 @@ export class TextureAtlas extends TextureSource {
   generationMs = 0;
   readonly faceTint = true;
 
+  /** GPU bytes of the atlas array (all mip levels) and its side textures, diagnostics */
+  gpuBytes(): number { return this.texture ? Math.round(SIZE * SIZE * 4 * LAYERS * 4 / 3) + LAYERS * 2 * 16 + MAP_SLOTS * 4 : 0; }
   constructor(readonly gl: WebGL2RenderingContext, cache: SceneCache, materials?: MaterialTable) {
     super(cache, materials);
     const t = gl.createTexture()!;

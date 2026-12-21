@@ -45,7 +45,8 @@ const sameBytes = (a: ArrayBufferView | undefined, b: ArrayBufferView | undefine
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
 };
-const meshBytes = (m: LocMesh) => [m.x, m.y, m.z, m.nx, m.ny, m.nz, m.unlit, m.baked, m.alpha, m.material, m.u, m.v, m.corner];
+// the worker transports pick-only meshes (corner positions, scene/region.ts pickOnlyMesh): the fields main-thread picking reads
+const meshBytes = (m: LocMesh) => [m.x, m.y, m.z];
 
 test.skipIf(!reachable)('worker build output and textures are byte-identical to the main-thread path', async () => {
   const { cache, close } = await openCache();
@@ -92,6 +93,7 @@ test.skipIf(!reachable)('worker build output and textures are byte-identical to 
       expect(JSON.stringify([pa[i].p, pa[i].px, pa[i].py, pa[i].pz, pa[i].level])).toBe(JSON.stringify([pb[i].p, pb[i].px, pb[i].py, pb[i].pz, pb[i].level]));
       const ma = meshBytes(pa[i].mesh), mb = meshBytes(pb[i].mesh);
       for (let j = 0; j < ma.length; j++) expect(sameBytes(ma[j], mb[j])).toBe(true);
+      expect(pa[i].mesh.faces).toBe(pb[i].mesh.faces); expect(pa[i].mesh.pickOnly).toBe(true);
       // contours evaluate to the same heights on the main thread
       if (pb[i].contour) { const c = pa[i].contour!, d = pb[i].contour!; expect(c.heights.floor(c.px + 37, c.pz - 21)).toBe(d.heights.floor(d.px + 37, d.pz - 21)); }
     }

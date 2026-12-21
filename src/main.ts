@@ -21,6 +21,9 @@ import { setLayoutFill } from './layout/display.ts';
 import { MobileShell } from './mobile/shell.ts';
 import { installKeyGuard } from './mobile/keyboard.ts';
 import { overlaySprites } from './cache/overlaySprites.ts';
+import { budget, setLowMemory } from './render/budget.ts';
+import { installCrumb, crumbPhase, describeCrash, showCrashNotice } from './debug/crumb.ts';
+import { SceneRenderer } from './render/index.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -29,6 +32,20 @@ stage.addEventListener('contextmenu', e => { if (!(e.target instanceof HTMLInput
 const params = new URLSearchParams(location.search);
 // Mobile mode (docs/MOBILE-PLAN.md): decided once per page load, before the title screen picks its display mode
 const mobile = mobileActive();
+// low-memory budget (src/render/budget.ts): mobile, or ?lowmem=1|0 for one load
+setLowMemory(params.has('lowmem') ? params.get('lowmem') !== '0' : mobile);
+SceneRenderer.meshCacheLimit = budget.mainMeshes;
+// crash breadcrumb (src/debug/crumb.ts): report a previous session that died in the world; on such a crash with high detail, the next
+// world entry uses the existing 'safe' preset (persisted like the options-menu choice, which switches it back)
+{
+  const crash = installCrumb();
+  if (crash) {
+    let text = describeCrash(crash);
+    if (crash.quality === 'high' && clientPrefs.quality !== 'safe') { clientPrefs.setQuality('safe'); text += ' Graphics switched to Safe mode (Options can switch it back).'; }
+    console.warn(text); (window as any).__crashNotice = text;
+    queueMicrotask(() => showCrashNotice(stage, text));
+  }
+}
 setLayoutFill(mobile);
 if (mobile) installKeyGuard(); // before any game key listener (src/mobile/keyboard.ts)
 (window as any).__overlay = overlaySprites; void overlaySprites.load(); // optional ignored icon pack (sprite ids >= 4000); absent -> code-drawn fallbacks
@@ -74,7 +91,7 @@ async function boot() {
   // The 3D title scene is optional decoration behind the login box: if it cannot even be created (no WebGL...), a stopped stand-in keeps the flow working.
   let titleScene: LoginScene;
   try { titleScene = new LoginScene(stage, cache, login.camera, new Map(Object.entries(config.titleKeys ?? {}).map(([k, v]) => [Number(k), v as number[]]))); }
-  catch (e) { console.warn('title scene unavailable, static login background kept', e); titleScene = { enabled: false, ready: false, start: async () => { throw e; }, stop() {}, resume() {}, disable() {}, setRect() {} } as unknown as LoginScene; }
+  catch (e) { console.warn('title scene unavailable, static login background kept', e); titleScene = { enabled: false, ready: false, start: async () => { throw e; }, stop() {}, resume() {}, disable() {}, setRect() {}, release() {}, releaseInWorld: false } as unknown as LoginScene; }
   (window as any).__titleScene = titleScene;
   login.onLayout = f => titleScene.setRect(f.left, f.top, f.logicalWidth * f.scale, f.logicalHeight * f.scale);
   if (login.frame) login.onLayout(login.frame);
@@ -126,6 +143,9 @@ async function boot() {
     if (animated) { if (!titleScene.ready || !titleScene.enabled) void startTitleScene(); }
     else { sceneRun++; titleScene.disable(); login.setSceneReady(false); if (titleScene.canvas) titleScene.canvas.style.visibility = 'hidden'; }
   };
+  // Mobile: the title scene is freed in the world and reloaded on the way back (src/login/scene.ts release()).
+  titleScene.releaseInWorld = mobile && !params.has('keeptitle');
+  titleScene.onReload = () => { login.setSceneReady(false); if (titleScene.canvas) titleScene.canvas.style.visibility = ''; void startTitleScene(); };
   const sceneLoad = login.animatedBackground ? startTitleScene(true) : (titleScene.disable(), Promise.resolve());
   // A slow scene must not hold the login screen for long: after this budget the static picture is shown and the scene cross-fades in later.
   const BOOT_SCENE_BUDGET_MS = 20000;
@@ -140,5 +160,7 @@ async function boot() {
   await overlay.hide();
   progress.enter(21);
   status.textContent = 'ready';
+  crumbPhase('login-screen');
+  if ((window as any).__crashNotice && params.has('debug')) status.textContent = 'ready | ' + (window as any).__crashNotice;
 }
 boot().catch(e => { status.style.display = ''; status.textContent = 'error: ' + (e as Error).message; console.error(e); (window as any).__bootError = String(e); });

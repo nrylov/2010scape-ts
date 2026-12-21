@@ -4,6 +4,7 @@ import { Huffman, decodeText } from './game/shared/huffman.ts';
 import { Reader, Writer } from './game/shared/binary.ts';
 import { nameHash } from './cache/reference.ts';
 import { SceneRenderer, type Quality } from './render/index.ts';
+import { budget } from './render/budget.ts';
 import type { SceneCache } from './scene/region.ts';
 import { RegionStreamer } from './scene/stream.ts';
 import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
@@ -376,7 +377,7 @@ export class GameView {
     void this.loadHuffman().catch(e => console.error('chat codec unavailable', e));
     const world = this.session.world;
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
-    (window as any).__scene = scene;
+    (window as any).__scene = scene; scene.debugName = 'game';
     scene.roofRemoval = roofRemovalFromPref(this.ui.commands.client.preference(6103)); // options 'Remove roofs' (6103)
     scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     // the 3D canvas stays hidden until the world interface defines the viewport (layout() shows it at its final rect): no frame of a
@@ -573,7 +574,7 @@ export class GameView {
       const sc = this.sceneCanvas.style;
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`; sc.display = '';
       this.placeLoading();
-      this.scene.resize(v.width * s, v.height * s, window.devicePixelRatio || 1);
+      this.scene.resize(v.width * s, v.height * s, Math.min(window.devicePixelRatio || 1, budget.maxDpr)); // mobile: 2 (src/render/budget.ts)
       this.hitsplats.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.headIcons.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
       this.overhead.layout(ox + v.x * s, oy + v.y * s, v.width * s, v.height * s, v.width, v.height);
@@ -592,5 +593,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.stop(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

@@ -17,6 +17,7 @@ import type { SceneCache } from "../scene/region.ts";
 import { COULD_NOT_CONNECT, LobbyClient, LoginRefused } from "./lobbyClient.ts";
 import { ConnectionLostOverlay } from "./overlay.ts";
 import { systemUpdate } from "./systemUpdate.ts";
+import { crumbPhase } from "../debug/crumb.ts";
 
 export interface FlowOptions {
     stage: HTMLElement;
@@ -56,7 +57,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
 
     /** Title screen (state 3), optionally with the refusal the scripts should explain. */
     const toLogin = async (error?: { code: number; extra?: number }) => {
-        closeLobby(); overlay.hide(); systemUpdate.clear();
+        closeLobby(); overlay.hide(); systemUpdate.clear(); crumbPhase('login-screen');
         titleScene.resume();
         o.status.textContent = "ready";
         await login.showLogin(error);
@@ -72,6 +73,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             login.session.requestWorldList = () => client.requestWorldList();
             client.onClose = () => { if (lobby === client) void toLogin({ code: COULD_NOT_CONNECT }); };
             await login.showLobby(client.details);
+            crumbPhase('lobby');
             client.requestWorldList();
         } catch (e) {
             const err = errorOf(e);
@@ -82,6 +84,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
 
     /** World login (type 16): directly from the title (5600) or from the lobby (5612). */
     const worldLogin = (username: string, password: string, fromLobby: boolean) => {
+        crumbPhase('world-login');
         const view: { current?: GameView } = {};
         const session = openGameSession(o.url, username, password, o.key, 1, { onLost: () => void reconnect(session, view.current!) });
         // The login block must already carry the title frame's mode and size so the server opens the right top level (no flash).
@@ -103,12 +106,13 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             login.session.receiveResponse(ResponseCode.Success);
             login.session.setState(GameStateId.InGame);
             login.setVisible(false);
-            titleScene.stop();
+            if (titleScene.releaseInWorld) titleScene.release(); else titleScene.stop(); // mobile: free the title scene's GPU / CPU memory
             gv.show();
+            crumbPhase('world-entered', { quality: gv.quality });
             o.status.textContent = "in world";
         }, () => {
             // Server rejections carry the original response code; transport failures map to "could not connect" (-5).
-            disposeView(gv);
+            disposeView(gv); crumbPhase(fromLobby ? 'lobby' : 'login-screen');
             login.session.attemptType = 2;
             login.session.receiveResponse(session.responseCode || COULD_NOT_CONNECT, session.responseExtra);
             // From the lobby the failed entry returns to the lobby (client iq.j: state 9 -> 5 -> 7); from the title, to the title.
@@ -118,7 +122,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
 
     const afterLogout = async (session: Session, view: GameView, toLobby: boolean) => {
         if (!active || active.session !== session) return;
-        active = undefined;
+        active = undefined; crumbPhase('logout');
         o.plugins.logout();
         disposeView(view);
         systemUpdate.clear();

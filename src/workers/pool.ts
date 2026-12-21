@@ -11,6 +11,9 @@ import type { LocMesh } from '../scene/region.ts';
 import type { BuildState, FromWorker, ToWorker, WireBuild } from './scene-wire.ts';
 import { time } from '../scene/prof.ts';
 import { setBzip2Offload } from '../cache/container.ts';
+import { memoryHooks } from '../debug/memory.ts';
+import { budget } from '../render/budget.ts';
+import { vertexPoolStats } from '../scene/mesh.ts';
 
 interface Slot { w: Worker; busy: number; tex: number; broken: boolean; alive?: boolean; watchdog?: ReturnType<typeof setTimeout>; started?: number }
 export interface PoolBuild { result: WireBuild; slot: number }
@@ -34,7 +37,7 @@ export class ScenePool {
       w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message}`); };
       // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
       slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
-      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store } satisfies ToWorker);
+      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory } satisfies ToWorker);
       this.slots.push(slot);
     }
   }
@@ -110,6 +113,15 @@ export class ScenePool {
       slot.w.postMessage({ t: 'bunzip', id, payload: copy, length } satisfies ToWorker, [copy.buffer]);
     });
   }
+  private memWaits = new Map<number, (info: Record<string, unknown>) => void>();
+  /** Each running worker's memory counters (vertex pool, decode caches, decoded groups); null for a worker that does not answer in 2 s. */
+  memory(): Promise<(Record<string, unknown> | null)[]> {
+    return Promise.all(this.slots.map((s, i) => s.broken || !s.alive ? Promise.resolve(null) : new Promise<Record<string, unknown> | null>(resolve => {
+      const timer = setTimeout(() => { this.memWaits.delete(i); resolve(null); }, 2000);
+      this.memWaits.set(i, info => { clearTimeout(timer); resolve(info); });
+      s.w.postMessage({ t: 'probe', quiet: true } satisfies ToWorker);
+    })));
+  }
   /** Hands a vertex buffer back to the worker that filled it (its pooled stores, scene/mesh.ts). */
   recycle(slot: number, buf: ArrayBufferLike) { const s = this.slots[slot]; if (s && !s.broken && buf instanceof ArrayBuffer && buf.byteLength) s.w.postMessage({ t: 'recycle', buf } satisfies ToWorker, [buf]); }
 
@@ -123,7 +135,7 @@ export class ScenePool {
       return;
     }
     if (m.t === 'sput') { this.remote.store?.put(m.archive, m.group, m.crc, m.raw); return; }
-    if (m.t === 'probe') { console.warn('scene worker probe', slot, JSON.stringify(m.info)); return; }
+    if (m.t === 'probe') { const w = this.memWaits.get(slot); if (m.info.quiet && w) { this.memWaits.delete(slot); w(m.info); } else console.warn('scene worker probe', slot, JSON.stringify(m.info)); return; }
     if (m.t === 'raw') {
       this.stats.raw++;
       const w = this.slots[slot].w;
@@ -160,6 +172,7 @@ export function scenePool(remote: { source: GroupSource; key: PublicKey; store?:
     const n = forced > 0 ? Math.min(8, forced) : webkit ? 1 : Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
     const socket = typeof location !== 'undefined' && !/[?&]noworkersocket(=|&|$)/.test(location.search) ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket` : undefined; // main.ts' relay
     const pool = shared = new ScenePool(remote, n, () => new Worker(new URL('./scene-worker.ts', import.meta.url), { type: 'module' }), socket);
+    memoryHooks.workers = () => pool.memory(); memoryHooks.vertexPool = vertexPoolStats;
     setBzip2Offload((payload, length) => pool.size ? pool.bunzip2(payload, length) : Promise.reject(new Error('no scene worker')));
   } catch (e) { console.warn('scene workers unavailable, meshing on the main thread', e); shared = null; }
   return shared ?? undefined;

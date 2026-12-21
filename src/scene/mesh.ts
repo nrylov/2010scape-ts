@@ -35,11 +35,26 @@ export const FLAG_WATER_TEX = 1 << 14;
  */
 const pool: ArrayBuffer[] = [];
 let pooledBytes = 0;
-const POOL_MAX_BYTES = 256 << 20, POOL_MIN_BYTES = 1 << 20;
+const POOL_MIN_BYTES = 1 << 20;
+let POOL_MAX_BYTES = 256 << 20, idleMs = 0, idleTimer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Low-memory devices (mobile, src/render/budget.ts): at most `maxBytes` pooled, and with `idle` > 0 the whole pool is dropped once no store
+ * was taken or returned for that long (the streamer finished the region), so the stores do not stay resident in the world.
+ */
+export function setVertexPoolLimit(maxBytes: number, idle = 0) {
+  POOL_MAX_BYTES = maxBytes; idleMs = idle;
+  while (pooledBytes > POOL_MAX_BYTES && pool.length) pooledBytes -= pool.shift()!.byteLength;
+}
+function touchPool() {
+  if (!idleMs) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { pool.length = 0; pooledBytes = 0; }, idleMs);
+}
 /** A store of at least `minBytes`: the smallest pooled one that fits (`largest`: the biggest pooled one), else a new one. */
 export function takeVertexBuffer(minBytes: number, largest = false): ArrayBuffer {
   let best = -1;
   for (let i = 0; i < pool.length; i++) if (pool[i].byteLength >= minBytes && (best < 0 || (largest ? pool[i].byteLength > pool[best].byteLength : pool[i].byteLength < pool[best].byteLength))) best = i;
+  touchPool();
   if (best < 0) return new ArrayBuffer(minBytes);
   const b = pool.splice(best, 1)[0]; pooledBytes -= b.byteLength; return b;
 }
@@ -47,7 +62,7 @@ export function takeVertexBuffer(minBytes: number, largest = false): ArrayBuffer
 export function recycleVertexBuffer(b: ArrayBufferLike | undefined) {
   if (!(b instanceof ArrayBuffer) || b.byteLength < POOL_MIN_BYTES || b.byteLength > POOL_MAX_BYTES || pool.includes(b)) return;
   while (pooledBytes + b.byteLength > POOL_MAX_BYTES && pool.length) pooledBytes -= pool.shift()!.byteLength;
-  pool.push(b); pooledBytes += b.byteLength;
+  pool.push(b); pooledBytes += b.byteLength; touchPool();
 }
 export function vertexPoolStats() { return { buffers: pool.length, bytes: pooledBytes }; }
 

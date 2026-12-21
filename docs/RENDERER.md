@@ -141,6 +141,33 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Remaining (measured): sub-pixel geometry at a distance (grass tuft blades, thin trims; 4x MSAA) is the bulk of what is left; the
   frozen/time scenarios are flicker-free everywhere (no paging, no rebuild toggling). Fountain jets of Varrock (animated loc) still missing.
 
+## Memory budget on mobile (2026-12-21; `bun tests/mem-probe.ts [url] [--landscape] [--warm] [--vmmap]`, `bun tests/mem-flow.ts [url]`)
+Real-device report: iPhone 17 Pro Max Safari showed the character for a moment after world entry, then "A problem repeatedly occurred" (WebContent
+process killed). Measured in Playwright WebKit with the iPhone 17 Pro Max profile (440x763 @3, cold cache, macOS `footprint` of this run's
+WebContent / GPU processes; macOS has no jetsam, so compare runs, not absolutes):
+
+| | WebContent settled | WebContent peak | page GPU estimate (`__memReport`) |
+|---|---|---|---|
+| before (HEAD 08e7dbe) | 1142-1197 MB | 1263-1504 MB | 834 MB (title 375 + game 460) |
+| after | 720-830 MB | 1080-1186 MB | 451 MB (game only) |
+
+What held it: the stopped title scene (its whole GL context, ~265 MB of vertex buffers, atlas, MSAA, shadows, plus its SceneData and its worker
+client) stayed resident behind the world; the worker's square-build vertex pool kept ~200 MB of idle stores; the main thread kept full loc
+meshes (~105 MB) for picking, which only reads corner positions; the 3D canvas ran at DPR 3. Changes:
+- `src/render/budget.ts` low-memory budget (mobile, `?lowmem=1|0`): vertex pool 64 MB per thread and dropped after 4 s idle, worker decode
+  caches 1500 models / 3000 loc meshes, main pick meshes 3000, 3D canvases at DPR <= 2. Desktop keeps the old values; presets are unchanged.
+- `LoginScene.release()` (mobile): world entry disposes the title renderer (`SceneRenderer.dispose()`: batches, context loss, pool client,
+  decode caches) and swaps in a fresh canvas; `resume()` rebuilds it, main.ts reloads it with the static picture until it is ready.
+  `GameView.dispose()` now disposes its renderer too (it only stopped it before).
+- Workers send pick-only loc meshes (positions, `pickOnlyMesh`); a main-thread build rebuilds a full mesh for a pick-only cache entry.
+- `src/debug/memory.ts` (`__memReport()`, `__memReportFull()` with worker counters) and `src/debug/crumb.ts`: localStorage `rs623-crumb` with
+  the phase (boot, login-screen, lobby, world-login, world-entered, world-rendering, logout) and a sample every second for 40 s after world entry
+  (then 10 s): GPU estimate, squares, vertex MB, pick-mesh MB, worker pool / mesh MB. A next load after a session that died in the world
+  (not closed, not in the background) shows a notice on the stage (also ?debug status line, `__crumbPrev`, `rs623-crumb-prev`), and a crash
+  with high detail switches the persisted preference to the existing Safe preset (Options switch it back).
+The macOS GPU process does not shrink when buffers are deleted or the context is lost (ANGLE pools freed memory and reuses it), so its
+footprint (~2.3 GB here, ~400 MB of it the first context) is not a useful before/after number; iOS was not measured. Unverified on a device.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

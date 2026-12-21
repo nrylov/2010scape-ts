@@ -53,13 +53,13 @@ export interface WireBuild {
 }
 
 export type ToWorker =
-  | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string; store: boolean }
+  | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string; store: boolean; lowMemory?: boolean }
   | { t: 'raw'; id: number; raw?: Uint8Array; err?: string }
   | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
   | { t: 'evict'; client: number; sx: number; sy: number }
   | { t: 'dispose'; client: number }
   | { t: 'forget'; client: number; keys: string[] }
-  | { t: 'probe' }
+  | { t: 'probe'; quiet?: boolean }
   | { t: 'sget'; id: number; raw?: Uint8Array }
   | { t: 'recycle'; buf: ArrayBuffer }
   | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }

@@ -29,6 +29,7 @@ import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
+import { renderers as liveRenderers, type RendererMemory } from '../debug/memory.ts';
 
 export type Quality = 'high' | 'safe';
 export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
@@ -138,6 +139,7 @@ export class SceneRenderer {
     this.shadows = new ShadowMaps(gl);
     this.actors = new ActorSystem(gl, cache, this.data, this.textures, options.materials);
     this.compile();
+    liveRenderers.add(this);
   }
 
   // ---- public API ------------------------------------------------------------------------------------------------
@@ -192,6 +194,7 @@ export class SceneRenderer {
   async buildLevel(sx: number, sy: number, level: number, replace = false): Promise<boolean> {
     const key = batchKey(level, sx, sy);
     if (!replace && this.batches.has(key)) return true;
+    if (this.disposed) return false;
     if (this.pool?.size && !this.noWorkers) {
       try { return await this.buildInWorker(sx, sy, level, key); }
       catch (e) { console.warn(`worker build ${sx}_${sy}/${level} failed, meshing on the main thread`, e); }
@@ -301,6 +304,14 @@ export class SceneRenderer {
     return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats(), meshLimbo: this.meshLimbo.size,
       atlasLayers: this.textures.layerOf.size, pickLevels: this.data.pickLocs.size, animLevels: this.data.animLocs.size, workers: this.pool?.size ?? 0 };
   }
+  /** Approximate byte sizes this renderer allocated (src/debug/memory.ts). */
+  memoryDetail(): RendererMemory {
+    const m = this.memory(), w = this.canvas.width, h = this.canvas.height, sh = this.shadows.bytes();
+    return { caches: { ...this.data.cacheStats(), meshLimbo: this.meshLimbo.size, pickLevels: this.data.pickLocs.size }, name: this.debugName, running: this.raf !== 0, canvas: [w, h], vertexBytes: m.vertexBytes, indexBytes: m.indexBytes, atlasBytes: this.textures.gpuBytes(),
+      msaaBytes: this.msaaFbo ? this.fboSize[0] * this.fboSize[1] * Math.max(1, this.fboSamples) * 8 : 0, backbufferBytes: w * h * 8, shadowBytes: sh.gpu + sh.cpu, squares: m.squares, batches: m.batches };
+  }
+  /** label in memory reports ('title', 'game', ...) */
+  debugName = 'scene';
   /** Drops all loaded squares (e.g. before loading a different area). */
   clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); this.shadows.clear(); }
   /** Loads the material table and floor definitions every square build needs. */
@@ -389,6 +400,22 @@ export class SceneRenderer {
   }
   start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0; }
+  disposed = false;
+  /**
+   * Frees everything this renderer holds: its GL context (every buffer / texture / render target, by losing the context), the scene
+   * workers' copy of its scene (pool client) and its decode caches. The canvas cannot get a new WebGL context afterwards (use a new one).
+   */
+  dispose() {
+    if (this.disposed) return; this.disposed = true;
+    this.stop(); liveRenderers.delete(this);
+    this.onFrame = undefined; this.cameraHook = undefined; this.onDrawActors = undefined;
+    try { this.clear(); } catch { /* context already lost */ }
+    if (this.pool) { this.pool.dispose(this.poolClient); this.data.onEvict = undefined; }
+    this.meshLimbo.clear(); this.mapNpcs.clear();
+    try { this.data.releaseCaches(); } catch { /* best effort */ }
+    try { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* unsupported */ }
+    this.canvas.width = this.canvas.height = 1;
+  }
 
   // ---- internals ---------------------------------------------------------------------------------------------------
   private compile() {
@@ -413,6 +440,7 @@ export class SceneRenderer {
   static uploadSliceMs = 2;
   /** GPU upload of a cell-ordered level buffer (time-sliced chunks) and the atomic swap of the level's batch. `recycle` takes the CPU copy afterwards. */
   private async uploadCells(mesh: SquareMesh, data: Uint8Array, cells: MeshCell[], triTags: Uint16Array | undefined, recycle: (b: ArrayBufferLike) => void) {
+    if (this.disposed) { recycle(data.buffer); return; } // a build that finished after dispose()
     const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
     mesh.data = data; mesh.tags = undefined;
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;

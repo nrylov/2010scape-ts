@@ -39,6 +39,8 @@ export class ShadowMaps {
 
   remove(key: number) { const e = this.entries.get(key); if (e) { this.gl.deleteTexture(e.tex); this.entries.delete(key); } }
   clear() { for (const k of [...this.entries.keys()]) this.remove(k); }
+  /** CPU (coverage maps) and GPU (R8 composites) bytes held, diagnostics */
+  bytes(): { cpu: number; gpu: number } { let cpu = 0; for (const e of this.entries.values()) cpu += e.map.byteLength + e.cover.byteLength; return { cpu, gpu: this.entries.size * C * C }; }
 
   private make(size: number, data: Uint8Array | null): WebGLTexture {
     const gl = this.gl, t = gl.createTexture()!;

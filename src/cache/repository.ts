@@ -5,6 +5,7 @@ import { whirlpool } from './whirlpool.ts';
 import { time } from '../scene/prof.ts';
 import { decodeReferenceTable, splitGroup, type ReferenceTable } from './reference.ts';
 import { openGroupStore, type GroupStore } from './store.ts';
+import { cacheBytes } from '../debug/memory.ts';
 
 export interface PublicKey { modulus: string; exponent?: string; }
 export interface GroupSource { request(archive: number, group: number): Promise<Uint8Array>; }
@@ -99,6 +100,13 @@ export class CacheRepository {
     }
     return table;
   }
+  /** decoded bytes per resident group (main thread only: src/debug/memory.ts) */
+  private readonly groupBytes = new Map<string, number>();
+  private readonly accounting = true;
+  private readonly main = typeof window !== 'undefined';
+  /** resident decoded groups and (main thread) their bytes */
+  groupStats() { let bytes = 0; for (const n of this.groupBytes.values()) bytes += n; return { groups: this.groups.size, bytes }; }
+  private dropGroup(k: string) { this.groups.delete(k); const n = this.groupBytes.get(k); if (n !== undefined) { this.groupBytes.delete(k); if (this.main) { cacheBytes.groups--; cacheBytes.bytes -= n; } } }
   files(archive: number, group: number, key?: readonly number[]): Promise<Map<number, Uint8Array>> {
     const cacheKey = `${archive}:${group}:${key?.join(',') ?? ''}`;
     let result = this.groups.get(cacheKey);
@@ -118,8 +126,9 @@ export class CacheRepository {
         }
         const plain = await decodeContainer(bytes); return time('cache.split', () => splitGroup(plain, entry.files));
       })();
-      if (this.groups.size >= 256) this.groups.delete(this.groups.keys().next().value!);
+      if (this.groups.size >= 256) this.dropGroup(this.groups.keys().next().value!);
       this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));
+      if (this.accounting) result.then(m => { if (this.groups.get(cacheKey) !== result) return; let n = 0; for (const f of m.values()) n += f.byteLength; this.groupBytes.set(cacheKey, n); if (this.main) { cacheBytes.groups++; cacheBytes.bytes += n; } }, () => {});
     }
     return result;
   }

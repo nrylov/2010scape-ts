@@ -7,10 +7,11 @@
  */
 import { CacheRepository } from '../cache/repository.ts';
 import type { GroupStore } from '../cache/store.ts';
-import { SceneData, type LocMesh } from '../scene/region.ts';
+import { SceneData, pickOnlyMesh, type LocMesh } from '../scene/region.ts';
 import { MaterialTable } from '../scene/materials.ts';
-import { bucketIntoCells, recycleVertexBuffer } from '../scene/mesh.ts';
+import { bucketIntoCells, recycleVertexBuffer, vertexPoolStats } from '../scene/mesh.ts';
 import { setSliceBudget } from '../scene/sched.ts';
+import { budget, setLowMemory } from '../render/budget.ts';
 import { TextureSource } from '../render/texture-source.ts';
 import { bunzip2 } from '../cache/bzip2.ts';
 import { CacheConnection } from '../net/js5.ts';
@@ -78,7 +79,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   pickRaw.forEach((r, i) => {
     const key = d.locMeshKeys.get(r.mesh)!;
     let mi = keyIndex.get(key);
-    if (mi === undefined) { keyIndex.set(key, mi = pickKeys.length); pickKeys.push(key); if (!c.sent.has(key)) { c.sent.add(key); fresh.push([key, r.mesh]); } }
+    if (mi === undefined) { keyIndex.set(key, mi = pickKeys.length); pickKeys.push(key); if (!c.sent.has(key)) { c.sent.add(key); fresh.push([key, pickOnlyMesh(r.mesh)]); } }
     const o = i * 10;
     pick[o] = r.p.id; pick[o + 1] = r.p.x; pick[o + 2] = r.p.y; pick[o + 3] = r.p.plane; pick[o + 4] = r.p.shape; pick[o + 5] = r.p.rotation; pick[o + 6] = r.px; pick[o + 7] = r.py; pick[o + 8] = r.pz; pick[o + 9] = mi;
     const wc = wireContour(r.contour, r.p.plane, false); if (wc) pickContours.push([i, wc]);
@@ -86,7 +87,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   // new loc meshes for main-thread picking, in ~1 MB messages (each is one structured-clone task on the main thread)
   for (let i = 0; i < fresh.length;) {
     const list: [string, LocMesh][] = []; let bytes = 0;
-    while (i < fresh.length && (bytes < 1 << 20 || !list.length)) { bytes += fresh[i][1].faces * 140; list.push(fresh[i++]); }
+    while (i < fresh.length && (bytes < 1 << 20 || !list.length)) { bytes += fresh[i][1].faces * 36; list.push(fresh[i++]); }
     post({ t: 'meshes', client: m.client, list });
   }
   const out: WireBuild = { sx: m.sx, sy: m.sy, level: m.level, deps: d.locDeps.get(k) ?? [], anim: wanim, pick, pickKeys, pickContours, diagnostics: [...d.diagnostics.slice(diag0), ...bed.diagnostics.slice(bedDiag0)], ms: 0 }; // only what this build reported
@@ -104,7 +105,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
     out.mesh = { ...rest, data }; out.cells = cells; out.triTags = triTags; out.wanted = wanted;
     transfer.push(data.buffer); if (triTags) transfer.push(triTags.buffer); if (mesh.shadow) transfer.push(mesh.shadow.buffer);
   } else recycleVertexBuffer(mesh.data.buffer);
-  d.trimCaches(); // keeps `sent`: the main thread still holds what it was sent (it tells us when it drops meshes, 'forget')
+  d.trimCaches(budget.workerModels, budget.workerMeshes); // keeps `sent`: the main thread still holds what it was sent (it tells us when it drops meshes, 'forget')
   out.ms = performance.now() - t0; out.ioMs = tIo - t0; out.prof = { ...prof };
   post({ t: 'built', id: m.id, result: out }, transfer);
 }
@@ -129,6 +130,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
     case 'init': {
+      setLowMemory(!!m.lowMemory);
       const viaMain = (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); });
       // A JS5 connection of this worker's own (same relay): no main-thread hop per container. Any failure of it (refused, closed, timed
       // out) falls back to the main thread's connection for that request and every later one.
@@ -151,7 +153,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case 'build': queue = queue.then(() => build(m)).catch(err => post({ t: 'built', id: m.id, err: String((err as Error)?.stack ?? err) })); break;
     case 'evict': queue = queue.then(() => { const c = clients.get(m.client); if (!c) return; c.data.evictSquare(m.sx, m.sy); c.data.bedScene().evictSquare(m.sx, m.sy); c.keys.delete((m.sx << 8) | m.sy); }); break;
     case 'sget': { const r = storeWait.get(m.id); storeWait.delete(m.id); r?.(m.raw); break; }
-    case 'probe': post({ t: 'probe', info: { ready: !!repo, rawWaiting: rawWait.size, own: ownState(), repo: repo?.stats, store: repo?.storeStats, clients: clients.size } }); break;
+    case 'probe': post({ t: 'probe', info: { ready: !!repo, rawWaiting: rawWait.size, own: ownState(), repo: repo?.stats, store: repo?.storeStats, clients: clients.size, quiet: m.quiet, vertexPool: vertexPoolStats(), caches: [...clients.values()].map(c => c.data.cacheStats()), groups: repo?.groupStats() } }); break;
     case 'forget': { const c = clients.get(m.client); if (c) for (const k of m.keys) c.sent.delete(k); break; }
     case 'dispose': queue = queue.then(() => { clients.delete(m.client); }); break;
     case 'recycle': recycleVertexBuffer(m.buf); break;

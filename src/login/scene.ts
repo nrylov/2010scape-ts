@@ -8,8 +8,8 @@ const TITLE_SQUARE = [37, 69] as const;
 const TWO_PI_PER_UNIT = (Math.PI * 2) / 16384;
 
 export class LoginScene {
-  readonly canvas = document.createElement('canvas');
-  readonly renderer: SceneRenderer;
+  canvas = document.createElement('canvas');
+  renderer: SceneRenderer;
   ready = false;
   private resizeObserver?: ResizeObserver;
   private readonly keys: Map<number, readonly number[]>;
@@ -20,23 +20,43 @@ export class LoginScene {
     for (let sx = cx - 1; sx <= cx + 1; sx++) for (let sy = cy - 1; sy <= cy + 1; sy++) if (!this.keys.has((sx << 8) | sy)) this.keys.set((sx << 8) | sy, [0, 0, 0, 0]);
   }
 
-  constructor(private readonly stage: HTMLElement, cache: SceneCache, private readonly camera: CutsceneCamera, keys: ReadonlyMap<number, readonly number[]>, quality: Quality = 'high') {
+  constructor(private readonly stage: HTMLElement, private readonly cache: SceneCache, private readonly camera: CutsceneCamera, keys: ReadonlyMap<number, readonly number[]>, private readonly quality: Quality = 'high') {
     Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', zIndex: '0', opacity: '0' });
     stage.insertBefore(this.canvas, stage.firstChild);
     // No server packet carries map keys before login, so the relay config supplies the title squares' keys.
     // The key file has no entry for some title squares (incl. the centre 37_69): those landscapes are unencrypted, i.e. zero key.
     const allKeys = this.keys = new Map(keys);
     this.addZeroKeys(TITLE_SQUARE[0], TITLE_SQUARE[1]);
-    this.renderer = new SceneRenderer(this.canvas, cache, { quality, keys: allKeys });
+    this.renderer = this.create();
     // Camera units: 512 per tile and heights up-negative (client units); renderer: 128 per tile, y up.
     camera.groundHeight = (x, z) => -this.renderer.heightAt(x / 512, z / 512) * 4;
-    this.renderer.roofRemoval = false; // no local player at the title screen: the original's per-frame roof removal (mn.a) has nothing to follow, all roofs stay
-    this.renderer.onFrame = () => this.applyCamera();
+    void allKeys;
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(stage);
     this.resize();
   }
-
+  private create(): SceneRenderer {
+    const r = new SceneRenderer(this.canvas, this.cache, { quality: this.quality, keys: this.keys });
+    r.debugName = 'title';
+    r.roofRemoval = false; // no local player at the title screen: the original's per-frame roof removal (mn.a) has nothing to follow, all roofs stay
+    r.onFrame = () => this.applyCamera();
+    return r;
+  }
+  /** True after release(): the scene is rebuilt (and reloaded) by the next resume(). */
+  released = false;
+  /**
+   * Frees the whole title scene while the player is in the world (mobile: two WebGL scenes resident at once cost several hundred MB, see
+   * src/debug/memory.ts): its GL context, meshes, atlas and decode caches. resume() rebuilds it on a fresh canvas and loads it again.
+   */
+  release() {
+    if (this.released) return;
+    this.released = true; this.ready = false; this.revealed = false; this.switching = false; this.waitingFor = undefined; this.centre = TITLE_SQUARE;
+    this.renderer.dispose();
+    // a canvas whose context was lost cannot get a new one: swap in a fresh canvas element with the same placement
+    const old = this.canvas, c = document.createElement('canvas');
+    c.style.cssText = old.style.cssText; c.style.opacity = '0'; c.style.transition = ''; c.style.display = 'none';
+    old.replaceWith(c); this.canvas = c;
+  }
   private rect?: { left: number; top: number; width: number; height: number };
   /** Confines the scene to the display-mode frame (fixed: 765x503 centred, like the original's canvas; resizable: the whole window). */
   setRect(left: number, top: number, width: number, height: number) {
@@ -122,7 +142,19 @@ export class LoginScene {
   /** False while "Animated background" is off or the scene failed: resume() then keeps it stopped and hidden. */
   enabled = false;
   stop() { this.renderer.stop(); this.canvas.style.display = 'none'; }
-  resume() { if (!this.enabled) return; this.canvas.style.display = ''; this.renderer.start(); }
+  resume() {
+    if (!this.enabled) return;
+    if (this.released) {
+      this.released = false; this.renderer = this.create(); this.resize();
+      this.onReload?.(); // main.ts: static picture until the reloaded scene is ready, then the cross-fade (as when the option is switched on)
+      return;
+    }
+    this.canvas.style.display = ''; this.renderer.start();
+  }
+  /** resume() after release(): the owner reloads the scene (start()) */
+  onReload?: () => void;
+  /** release() instead of stop() when the player enters the world (mobile mode) */
+  releaseInWorld = false;
   /** Drop the scene (option off, load failure or timeout): the static 2D picture stays in front. */
   disable() { this.enabled = false; this.stop(); }
 }
