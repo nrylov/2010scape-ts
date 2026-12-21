@@ -38,6 +38,7 @@ const STONE_FIRST = 36; // 746:36..51, the clickable stones (options[0] is the t
 const CSS = `
 html.rs-mobile,html.rs-mobile body{overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;background:#000}
 html.rs-mobile #stage{touch-action:none}
+html.rsm-world #status{visibility:hidden}
 .rsm-btn{position:fixed;z-index:50;box-sizing:border-box;border:2px solid ${STONE_EDGE};border-radius:8px;background:linear-gradient(${STONE_HI},${STONE_BG});padding:0;display:flex;align-items:center;justify-content:center;touch-action:manipulation;cursor:pointer;opacity:.92}
 .rsm-btn[aria-pressed=true]{border-color:${GOLD}}
 .rsm-btn canvas{pointer-events:none}
@@ -295,6 +296,7 @@ export class MobileShell {
 
   private refresh() {
     if (this.inGame !== this.inGameState) { this.inGameState = this.inGame; if (!this.inGameState) this.panelOpen = false; }
+    document.documentElement.classList.toggle('rsm-world', this.inGameState); // the host status line would sit on the chat bar
     this.layoutFrame();
     this.paintButtons();
   }
@@ -310,7 +312,7 @@ export class MobileShell {
     this.frameUi?.runtime.state.setPresentation(null);
     this.touch.dispose(); this.feedback.dispose(); this.keyboard.dispose(); this.d.sidebar.setDrawer(false);
     for (const e of [this.style, this.more, ...this.hot.values()]) e.remove();
-    document.documentElement.classList.remove('rs-mobile');
+    document.documentElement.classList.remove('rs-mobile', 'rsm-world');
     Object.assign(this.d.stage.style, { left: '', top: '', width: '', height: '', right: '', bottom: '' });
   }
 }
