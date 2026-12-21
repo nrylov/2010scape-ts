@@ -4,7 +4,7 @@
  *  - phys_footprint of this run's WebContent / GPU processes (`footprint`), and vmmap region totals at start / end;
  *  - page counters from an init script: live WebGL objects per kind, GL upload calls, canvases created / in the DOM, ImageBitmaps, object
  *    URLs, timers, rAF callbacks, DOM nodes, audio nodes, WebSocket messages, beacons; plus window.__memReport / the crumb sample.
- * usage: bun tests/mem-soak.ts [baseUrl] [--query=&lean=1] [--min=8] [--idle] [--json=local/soak.json]
+ * usage: bun tests/mem-soak.ts [baseUrl] [--query=&lean=1] [--min=8] [--idle] [--json=local/soak.json]   env: WALK=east|west|north|south, EVERY=ms, VERBOSE=1
  * Not a device measurement (macOS has no jetsam); it shows what grows with time.
  */
 import { webkit, devices, type Page } from 'playwright-core';
@@ -78,6 +78,7 @@ const touch = (steps: { t: string; id: number; x: number; y: number }[]) => p.ev
 const vp = p.viewportSize()!, c = { x: vp.width / 2, y: vp.height * 0.42 };
 let step = 0;
 async function act() {
+  if (process.env.WALK) { step++; const [dx, dy] = process.env.WALK === 'north' ? [0, 4] : process.env.WALK === 'west' ? [-4, 0] : process.env.WALK === 'south' ? [0, -4] : [4, 0]; await p.evaluate(([dx, dy]) => { const s = (window as any).__session, w = s.world; s.walk(w.x + dx, w.y + dy); }, [dx, dy]); return; } // WALK=east|west|north|south: cross squares steadily
   const k = step++ % 6;
   if (k === 0) await p.evaluate(() => { const s = (window as any).__session, w = s.world; s.walk(w.x + (Math.random() < 0.5 ? -3 : 3), w.y + (Math.random() < 0.5 ? -3 : 3)); });
   if (k === 1) await touch([{ t: 'down', id: 1, x: c.x - 60, y: c.y }, ...[1, 2, 3, 4, 5, 6].map(i => ({ t: 'move', id: 1, x: c.x - 60 + i * 20, y: c.y + i * 4 })), { t: 'up', id: 1, x: c.x + 60, y: c.y + 24 }]);
@@ -91,13 +92,14 @@ let lastRaf = 0;
 while (Date.now() < end) {
   const tick = Date.now();
   if (!idle) for (let i = 0; i < 3; i++) { await act().catch(() => {}); await p.waitForTimeout(800); }
-  const page = await p.evaluate(() => ({ soak: (window as any).__soakSnap(), mem: (window as any).__memReport?.().mb, sq: (window as any).__scene?.loadedSquares?.().length })).catch(e => ({ err: String(e) }));
+  const page = await p.evaluate(async () => { const w = window as any, full = await w.__memReportFull?.().catch(() => null), a = w.__audio; return { soak: w.__soakSnap(), mem: w.__memReport?.().mb, sq: w.__scene?.loadedSquares?.().length, workers: full?.workers?.map((x: any) => x && { pool: Math.round((x.vertexPool?.bytes ?? 0) / 1048576), caches: x.caches, groups: x.groups }), audio: a ? { state: a.output?.state, chunks: a.output?.chunks, music: a.music?.current ?? a.currentTrack ?? null } : null, pos: w.__session ? [w.__session.world.x, w.__session.world.y] : null, stream: w.__view?.stream?.stats?.lastEvent }; }).catch(e => ({ err: String(e) }));
   const s = { t: Math.round((Date.now() - t0) / 1000), web: Math.round(fp(web)), gpu: Math.round(fp(gpu)), ...page } as Record<string, any>;
   const raf = s.soak?.['raf.calls'] ?? 0; s.rafPerSec = Math.round((raf - lastRaf) / 10); lastRaf = raf;
   samples.push(s);
   const g = s.soak ?? {};
+  if (process.env.VERBOSE) console.log(`   detail pos ${JSON.stringify(s.pos)} workers ${JSON.stringify(s.workers)} audio ${JSON.stringify(s.audio)} stream ${s.stream}`);
   console.log(`t=${s.t}s web ${s.web} gpu ${s.gpu} MB | est ${s.mem?.gpu} | sq ${s.sq} | gl tex ${g['gl.Texture']} buf ${g['gl.Buffer']} vao ${g['gl.VertexArray']} fbo ${g['gl.Framebuffer']} | bufferData ${g['call.bufferData']} (${Math.round((g['bytes.bufferData'] ?? 0) / 1048576)} MB) texSub2D ${g['call.texSubImage2D']} texImg2D ${g['call.texImage2D']} | canvas ${g.canvases}/${g['canvas.created']} px ${(g.canvasPx / 1e6).toFixed(1)}M | dom ${g.dom} | ib ${g['imageBitmap.created'] ?? 0}/${g['imageBitmap.closed'] ?? 0} | url ${g['objectURL.live'] ?? 0} | int ${g.intervals} | raf/s ${s.rafPerSec} | audio src ${g['audio.createBufferSource'] ?? 0} | ws ${g['ws.messages'] ?? 0} | beacons ${g.beacons ?? 0}`);
-  await p.waitForTimeout(Math.max(0, 10000 - (Date.now() - tick)));
+  await p.waitForTimeout(Math.max(0, Number(process.env.EVERY ?? 10000) - (Date.now() - tick)));
 }
 const vm1 = { web: vm(web), gpu: vm(gpu) };
 console.log('vmmap start WebContent:\n  ' + vm0.web.join('\n  ') + '\nvmmap end WebContent:\n  ' + vm1.web.join('\n  '));
