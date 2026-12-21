@@ -638,10 +638,10 @@ export class Painter {
                 else if (tag.startsWith("shad=")) { const v = parseInt(tag.slice(5), 16); if (!Number.isNaN(v)) state.shadow = v & 0xffffff; }
                 else if (tag === "/shad") state.shadow = -1;
                 else if (tag.startsWith("u=")) { const v = parseInt(tag.slice(2), 16); if (!Number.isNaN(v)) state.under = v & 0xffffff; }
-                else if (tag === "u") state.under = state.c;
+                else if (tag === "u") state.under = 0; // la.java: a bare <u> is black, not the text colour
                 else if (tag === "/u") state.under = -1;
                 else if (tag.startsWith("str=")) { const v = parseInt(tag.slice(4), 16); if (!Number.isNaN(v)) state.strike = v & 0xffffff; }
-                else if (tag === "str") state.strike = state.c;
+                else if (tag === "str") state.strike = 0x800000; // la.java: a bare <str> is maroon, not the text colour
                 else if (tag === "/str") state.strike = -1;
                 else if (tag.startsWith("img=")) {
                     // la.java: icon top = baseline - icon height; the pen advances by the sprite width
@@ -661,10 +661,11 @@ export class Painter {
                 const g = this.fonts.glyph(font, ch, state.c);
                 if (g) ctx.drawImage(g, pen + frame.offsetX, lineTop + frame.offsetY);
             }
-            // Underline / strikethrough run through the advance, shadow first (as the original draws them).
+            // la.java: 1px lines across the advance, no shadow. From the line top (baseline - g): strikethrough
+            // at trunc(0.7 * g), underline at g + 1. g is the metrics' `baseline`, not the `ascent` byte.
             const adv = m.advances[ch];
-            if (state.under !== undefined && state.under >= 0) { if (state.shadow >= 0) { ctx.fillStyle = rgb(state.shadow); ctx.fillRect(pen + 1, baseline + 2, adv, 1); } ctx.fillStyle = rgb(state.under); ctx.fillRect(pen, baseline + 1, adv, 1); }
-            if (state.strike !== undefined && state.strike >= 0) { const sy = baseline - Math.trunc(m.ascent * 0.7); if (state.shadow >= 0) { ctx.fillStyle = rgb(state.shadow); ctx.fillRect(pen + 1, sy + 1, adv, 1); } ctx.fillStyle = rgb(state.strike); ctx.fillRect(pen, sy, adv, 1); }
+            if (state.under !== undefined && state.under >= 0) { ctx.fillStyle = rgb(state.under); ctx.fillRect(pen, baseline + 1, adv, 1); }
+            if (state.strike !== undefined && state.strike >= 0) { ctx.fillStyle = rgb(state.strike); ctx.fillRect(pen, lineTop + Math.trunc(m.baseline * 0.7), adv, 1); }
             pen += adv;
             prev = ch;
         }
