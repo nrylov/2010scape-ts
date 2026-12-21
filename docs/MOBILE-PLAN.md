@@ -1,16 +1,33 @@
 # Mobile mode plan (W17)
 
-Goal: a touch/phone mode of the 623 web client that plays like OSRS Mobile while every game pixel, menu and interface stays the
-original 623 one from the cache. Shell code (rails, buttons, gestures) is ours and modular; nothing in the cache is replaced.
+Goal: a touch/phone mode of the 623 web client that plays like OSRS Mobile / Scorpia's mobile client while every game pixel, menu and
+interface stays the original 623 one from the cache (CS2-driven). Shell code (a few buttons, gestures, keyboard bridge) is ours and
+modular; nothing in the cache is replaced and no interface is re-implemented in HTML.
 
 ## 1. Research
 
-### Scorpia
-"Scorpia" is the RuneLite-shaped OSRS-style client the plugin API is modelled on (docs/PLUGINS.md). Searches (Dec 2026) for a Scorpia
-client mobile mode/layout returned nothing public: only the OSRS boss of that name and unrelated private-server listings. RuneLite
-itself has no official mobile mode; the unofficial `runelite-android` APK runs the desktop client unchanged. So for touch behaviour we
-follow the official OSRS Mobile client, and for the plugin UI the RuneLite/Scorpia sidebar becomes a drawer (as OSRS Mobile's "Popout
-panel", which it describes as "much like the RuneLite Panel"). If a public Scorpia mobile build turns up, compare it with this spec.
+### Scorpia (the design we follow, 2026-12-21)
+Scorpia's web client (`~/Repositories/newserver/packages/client-web`, read only) has a real mobile implementation. The earlier pass of
+this plan missed it (it searched the web, not the repository). How it works:
+- **The OSRS cache's own mobile top level** `toplevel_osm` (interface 601) replaces the desktop frame on phones; the server's mount table
+  is redirected onto its 601 counterparts (`game/widgets/gameframePanes.ts`). The 3D view fills the screen; the chatbox (601:49) sits
+  top-left with a column of round buttons left of it (logout door, chat toggle, keyboard: 601:40/41/131), the minimap with its orbs
+  top-right, the tab rail (601:50) as **two columns of stones on the right edge**, the side panel (601:111) opening left of the rail only
+  while a tab is open. Interfaces are drawn smaller than desktop, not larger: layout px per CSS px = `max(1.25 * 390 / shortest edge,
+  820 / width)` in landscape (0.8 on an 852x393 phone), and a 534-wide layout upright (0.74 on 393 px), `render/render/quality.ts`.
+- **Layout steps, not edits** (`widgets/layout/*.ts`): small functions run after the native layout and move computed boxes only (raw
+  script values untouched): `mobilePortraitFrame.ts` (portrait: chat and its buttons to the bottom, rail and panel right above it),
+  `mobileSafeArea.ts` (safe-area container), `mobileMainModal.ts` (main modals centred in the safe area, scaled down isotropically only if
+  needed; in portrait resting on the side panel so the bank's inventory stays visible), `mobileSkillmulti.ts` (make-X fitted),
+  `mobileTallModalPane.ts`, `mobileFullScreenModal.ts` (HUD hidden under the world map), `mobileDialogueOptions.ts` (taller option rows).
+- **Touch** (`game/input/*`): pure gesture FSM (tap, 450 ms hold = right-click menu, 12 px drag threshold, drag = camera orbit, item
+  drag only on drag sources, sideways-first swipe picks an item in scrolling lists), touch **hit-slop** (`touchHitSlop.ts`: a tap just
+  outside a small actionable widget is moved onto it, targets grow toward 32 CSS px, at most 10 px per side) plus a per-interface fixup
+  table (`phoneWidgetFixups.ts`: dialogue continue bars, make-X quantity buttons, bank/shop close and tab buttons up to 44 px).
+- **Keyboard** (`game/chat/MobileChatKeyboard.ts`): near-invisible input focused under the tap; taps on the chat keep it, anything else
+  hides it. Landscape lock prompt on Safari (`useSafariLandscapeLock.ts`).
+- Evidence used: the code above, unit tests, and Scorpia's own headed phone screenshots (`newserver/local/qa/*phone*`, `docs/home-
+  decoration/img/*-phone-*`), e.g. landscape 852x393 with chat top-left, minimap top-right and the two-column rail bottom-right.
 
 ### OSRS Mobile (sources: OSRS Wiki "Old School RuneScape Mobile", "Update:OSRS Mobile - 6th Anniversary Celebration" (6 Nov 2024),
 Jagex mobile UI dev blogs)
@@ -40,79 +57,78 @@ path, pinch zoom, swipe-scrolling native lists via their wheel handlers, a keybo
 the original panel pixels with touch mapped back to the original widgets. We reuse those lessons; the TS client lets us do it without a
 GPU blit (2D canvas copy).
 
-## 2. What the 623 interface gives us (measured from the live cache, resizable top level 746 at 970x600)
-- Side stones: 746:36..51, 30x37 each, two rows of 8 at the bottom right; `options[0]` is the tab name: Combat Styles, Stats, Quest
-  List, Achievement Diaries, Inventory, Worn Equipment, Prayer List, Magic Spellbook, Objectives, Friends List, Ignore List, Clan Chat,
-  Options, Emotes, Music Player, Notes. Icons are 746:20..35 (sprites 1817..1832, 22x22).
-- Panel hosts 746:86..101 (inventory 149 in 746:90 at 775,260 190x261) inside container 746:77 (200x271, just above the stones).
-- Chat 752 in 746:69 (519x142), chat bar 751 in 746:15 (519x23) at the bottom left; orbs 748/749/750/747 left of the minimap.
-- The original menu, drag, wheel (CS2 1417) and key handling already live in `Rs623Ui`; the touch layer only has to produce the same
-  mouse/key/wheel events a desktop user would. The mobile code finds stones and hosts at runtime by tab name / attachment geometry,
-  never by hard-coded ids, so a different top level still works.
-
-## 3. Layout spec (CSS px; `src/layout/mobile.ts`, pure, unit tested)
-Safe-area insets come from `env(safe-area-inset-*)` (probe element), overridable with `?mobilesafe=t,r,b,l` for tests.
-
-**Game frame scaling in mobile ("fill")**: the resizable interface space is `stage / s` with `s = min(1, stageW/765, stageH/503)`,
-so the 746 frame always fills the stage (no letterbox) and the logical size stays >= 765x503 (the original minimum). Desktop
-resizable is unchanged. `computeLayout(..., fill)` in `src/layout/display.ts` implements it; the mobile shell switches it on.
-
-**Landscape** (width >= height):
-| Region | Size | Content |
+## 2. What the 623 interface gives us (measured from the live cache, resizable top level 746)
+623 has no mobile top level, so we compose one from 746 with the same kind of layout step. 746 children used (dump at 938x503):
+| id | what | native place |
 | --- | --- | --- |
-| Left rail | 52 wide, inside the left inset | hotkeys (48x48): Keyboard, Chat, Panel (magnifier), Drag-items toggle, Plugins drawer, More |
-| Right rail | 2 x 48 wide (1 x 48 collapsed) + 4, inside the right inset | the 16 original stones, 8 per column, height `clamp((H-4)/8, 36, 56)` |
-| Stage | the rest | the original 746 frame, filled at scale s |
-| Panel overlay | `min(1.6, 0.94*stageH/271)` x the panel, anchored to the stage's right edge, vertically centred | enlarged original panel |
-| Chat overlay | same scale rule, bottom-left of the stage | enlarged original chat (752 + 751) |
-Column 1 (action): Combat Styles, Inventory, Worn Equipment, Prayer List, Magic Spellbook, Quest List, Stats, Objectives.
-Column 2 (collapsible): Achievement Diaries, Friends List, Ignore List, Clan Chat, Options, Emotes, Music Player, Notes.
-Example iPhone 14 Pro landscape 852x393 (insets 0/59/21/59): stage 578x372, s = 0.739, logical 782x503.
+| 1 (in 0) | 3D viewport (content type 1337) | whole canvas |
+| 8 | main modal host 512x334 (bank 762, shop 620, ...; the 623 bank grows with the window height) | centred by script |
+| 9 | minimap, compass, orbs (748-750, 747), world-map button, Exit | top right |
+| 15 / 69 | chat bar 751 (519x23) / chatbox 752 (519x142; dialogues and make-X attach at 752:13) | bottom left |
+| 16 | stone block 240x74: layers 17 (backgrounds 52..67), 18 (clickable stones 36..51, `options[0]` = tab name, sprite 1836 = open), 19 (icons 20..35); 2 x 8, or one row of 16 on wide windows | bottom right |
+| 68 | stone-strip backdrop (48x48 frame pieces) | behind the stones |
+| 70 / 75 | private-message split lines (754) / split-chat area | above the chat |
+| 76 | side panel 200x271: 82 backdrop, 83 overlay host (bank/shop inventory 763/621), 85 tab hosts 86..101 | above the stones |
+The scripts already open a tab on a stone click and close the panel when the open tab's stone is clicked again (82 and the host hidden).
 
-**Portrait**:
-| Region | Size | Content |
-| --- | --- | --- |
-| Stage | full width, top | the 746 frame at s = width/765 (phones) |
-| Dock | between stage and hotkeys, phones only (s < 0.9) | enlarged original panel (or chat), scale <= 1.6 |
-| Hotkey row | 48 high | same hotkeys as the landscape left rail |
-| Stone grid | 2 rows x 8, width/8 wide, 48 high | the 16 original stones (all) |
-Example iPhone 14 Pro portrait 393x852 (insets 59/0/34/0): stage 393x258, dock 393x349 (panel at 1.29x), hotkeys + stones 152.
-Tablets (s >= 0.9, e.g. iPad 1024x768 / 768x1024): no dock; the frame is already touch-sized; the magnifier is off by default.
+## 3. Mobile gameframe (`src/mobile/frame.ts`, pure geometry `frameBoxes`/`fitModal`, unit tested)
+The stage is the whole window; the 3D view fills it (notch areas included). `InterfaceState.setPresentation(frame)` installs the layout
+step: after every native layout `adjust()` moves the computed box of the 746 children above, `hidden()` keeps a box from being painted.
+Raw values are never changed, so CS2 keeps working; desktop installs nothing. Safe-area insets (CSS, `env(safe-area-inset-*)`, or
+`?mobilesafe=t,r,b,l`) become interface pixels; every other small top-level child (orbs, XP counter, overlays) is pulled inside them.
 
-Before login (title/lobby) there are no stones: only the hotkey rail (Keyboard, Plugins, More).
+**Density** (`mobileUiDensity`, `src/layout/display.ts`): Scorpia's rule plus a 503 px minimum height in landscape (our rail is 8 rows):
+interface px per CSS px = 534 / width upright (< 600 px wide), else `max(1, 1.25 * 390 / shortest edge, 820 / width, 503 / height)`;
+More > Interface size multiplies it (Large 0.85, Normal 1, Small 1.15). Pixel 7 landscape 915x412: 1117x503 (0.82 CSS px per interface
+px); iPhone 17 Pro Max portrait 440x956: 534x1160 (0.82). The login/lobby screens keep the classic fill (765x503 minimum frame).
+
+**Landscape**: shell buttons (40 px, 44 px pitch) top-left; chat bar then chatbox right of them at the top; stone rail (60x296, two
+columns of 30x37 stones) at the bottom-right corner, column 1 next to the panel = Inventory, Worn Equipment, Prayer, Magic, Combat Styles,
+Stats, Quest List, Objectives, column 2 = Friends, Clan Chat, Ignore, Options, Emotes, Music, Notes, Achievements; side panel left of the
+rail, bottom-aligned; minimap/orbs top-right; split chat below the chat; main modal centred between the buttons and the panel (shrunk to
+the screen height if the scripts made it taller). While a main modal is open the chatbox makes way (it is painted above the modal) unless
+a dialogue lives in it.
+**Portrait** (Scorpia `mobilePortraitFrame`): chat at the bottom (bar under the chatbox, as in 623), rail and panel right above it, shell
+buttons bottom-left above the chat, minimap top-right, main modal resting on the rail below the minimap (bank shrunk to fit there).
+**Side panel**: kept out of sight until the player's first stone tap of the session (the world starts with Inventory selected; that first
+tap on the selected stone only reveals it); from then on the 623 scripts' own open/closed state shows. Bank/shop/trade bring their panel
+inventory with them.
+**Chat**: the chat button collapses/expands the chatbox (the filter bar stays); a chat-modal (dialogue, make-X) always shows it. The
+keyboard button enters the chat typing mode (the Enter the chat gate expects), shows the chat and raises the OS keyboard.
+**World map** (755) is a top level of its own: the frame steps aside (only the keyboard and More buttons stay).
 
 ## 4. Gesture map (`src/mobile/gestures.ts`, pure state machine, unit tested; `src/mobile/touch.ts` dispatches)
 | Gesture | Over | Result (synthetic desktop events at the original coordinates) |
 | --- | --- | --- |
-| tap (< 10 px, < 450 ms) | anything | mousemove + left mousedown/mouseup at the start point; hover cleared afterwards |
+| tap (< 10 px, < 450 ms) | anything | mousemove + left mousedown/mouseup at the start point (moved onto a small widget within reach, hit-slop); hover cleared afterwards |
 | tap while a menu is open | outside the menu | mousemove only (closes it, no world click) |
 | touch & hold 450 ms | anything | mousemove + right mousedown/contextmenu/mouseup: the original menu |
 | hold, slide, release (> 10 px) | open menu | hover follows the finger; release selects the row (left click) |
 | hold, release in place | open menu | menu stays; the next tap selects |
-| one-finger drag | 3D view | camera yaw/pitch (screen width = half turn; owner's earlier choice: finger right = Left arrow, finger down = Up arrow) |
+| one-finger drag | 3D view | camera yaw/pitch (screen width = half turn; finger right = Left arrow, finger down = Up arrow; More inverts) |
 | one-finger drag | interface | left-button drag (item moves, scrollbars, sliders) |
-| one-finger drag | scrollable list (CS2 1417) | wheel events (natural scrolling); the Drag hotkey forces item dragging instead |
+| one-finger drag | scrollable list (CS2 1417) | wheel events (natural scrolling); More > Drag items in lists forces item dragging instead |
 | two-finger pinch | 3D view | camera zoom (spread = closer), clamped to the camera limits |
 | two-finger drag | interface | wheel scroll |
 | second finger / cancel / blur | during a drag | the drag is released where it started (no accidental drop) |
-Camera input goes through `PluginManager.nudgeCamera` (applied before plugins in the existing camera step), so plugin camera limits
-and the original clamps still apply.
+**Hit-slop** (`src/mobile/hitslop.ts`, after Scorpia `touchHitSlop.ts`): actionable widgets (ops, pause bit, click listener) smaller than
+32 CSS px grow toward it by at most 10 CSS px per side; a tap already on an actionable widget is never moved.
 
 ## 5. Keyboard
-A Keyboard hotkey focuses an off-screen `<input>` (16 px font so iOS does not zoom, autocorrect/autocapitalize off). `beforeinput`
+The Keyboard button focuses an off-screen `<input>` (16 px font so iOS does not zoom, autocorrect/autocapitalize off). `beforeinput`
 / `keydown` are translated into window keydown/keypress/keyup events with AWT-compatible `keyCode`/`code` (Enter, Backspace, Tab,
-characters); the input is cleared after every character and never stored. Chat = enter chat typing mode (the Enter the chat gate
-expects) + open the keyboard. The layout is not re-fitted while the keyboard is open (visual viewport changes are ignored).
+characters); the input is cleared after every character and never stored. In the world the Keyboard button enters the chat typing mode (the Enter the
+chat gate expects), expands the chat and opens the keyboard. The layout is not re-fitted while the keyboard is open (visual viewport changes are ignored).
 
 ## 6. Plugin sidebar
 In mobile mode `PluginSidebar.setDrawer(true)`: it reserves no width (the shell owns the stage insets) and the toolbar + panel open
 as a full-height overlay drawer from the right edge (Plugins hotkey; tapping outside closes it). Desktop behaviour is unchanged.
 
 ## 7. Input coordinate mapping
-Shell elements are outside `#stage` (marked `data-mobile-shell`). Touches on the stage dispatch synthetic MouseEvents at the same
-client point on the topmost game element (`elementsFromPoint` minus shell elements), so the existing `Rs623Ui.toLogical` mapping,
-scene picking and plugin `onMouse` work unchanged. Touches on a magnifier map back: `logical = src + (p - dst) * src/dst`, then
-`client = uiCanvasRect.origin + logical * cssScale`, and the events go to `#stage`. Stone buttons tap the centre of the original stone.
+Shell elements are outside `#stage` (marked `data-mobile-shell`). Touches on the stage dispatch synthetic MouseEvents at the same client
+point on the topmost game element (`elementsFromPoint` minus shell elements), so `Rs623Ui.toLogical`, scene picking and plugin `onMouse`
+work unchanged. The frame moves interfaces in interface space, so painting, hit testing and input all use the same boxes: there is no
+second mapping (the old magnifier copies are gone).
 
 ## 8. Mode selection
 `?mobile=1|0` wins for the page load; otherwise the stored choice (`rs623-mobile`: auto/on/off, settable from More); auto = coarse
@@ -134,13 +150,13 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
   4100-4124 `skill-<name>` (623 skill order); everything else from 4300 up (stable across re-imports).
 - **Lookup**: `src/cache/overlaySprites.ts`. `InterfaceAssets.sprite(id)` answers ids >= 4000 from the pack (one-frame `SpriteSheet`), so the
   UI painter, `ctx.ui.sprite(id)` and plugin overlays use the same path as cache sprites; `overlaySprites.canvas(name)` serves DOM code.
-- **Wired**: mobile hotkeys (`hotkey-<glyph>`, fallbacks `plugin-config` for Plugins and `plugin-search` for the magnifier), side stones
-  (`stone-bg`/`stone-bg-selected` backgrounds with the original stone icon centred; selected = the open panel's stone), plugin sidebar
+- **Wired**: shell buttons (`hotkey-<glyph>`, fallback `plugin-config` for Plugins), plugin sidebar
   (configuration and hide buttons, `SidebarPanelSpec.packIcon` for panel buttons; the XP tracker uses `plugin-xp-overall`).
   Also wired: `tap-marker` (brief pulse at a tap) and `long-press-ring` (ring closing in while a finger is held; `src/mobile/feedback.ts`, hooked
   into `TouchInput`; absent pack = nothing drawn), and the More menu's icon row (`hotkey-fullscreen/settings/logout`; Settings taps the original Options
   stone, Logout the original Exit button = the Exit to Lobby/Login panel). `hotkey-world-switch` is imported but unused: 623 has no in-game world
-  switcher (the lobby world list is reached through Exit to Lobby). Not wired: `app-icon-*` (PWA manifest uses our own committed icons).
+  switcher (the lobby world list is reached through Exit to Lobby). Not wired: `app-icon-*` (PWA manifest uses our own committed icons); `stone-bg*` (the stones are the original
+  623 widgets now, drawn by the interface painter, not shell copies).
 - **Extracting the OSRS art (operator-local)**: `bun tools/extract-osrs-sprites.ts --mobile` reads the OSRS flat-file cache (default
   `~/Repositories/newserver/caches/osrs-243_2026-11-26`, read only) and writes named PNGs to ignored `local/mobile-assets-src/osrs/`; then
   `bun tools/import-mobile-assets.ts local/mobile-assets-src/osrs` imports them. `--list`, `--ids 1612-1621` (raw `<group>-<frame>.png`) and
@@ -159,25 +175,32 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
   OSRS cache sprites, `gameframe317` and all Jagex-derived art are Jagex property. Nothing from the pack is committed; each operator imports their
   own copy locally. Keep the RuneLite `LICENSE.md` next to any redistributed copy of those files. Our own PWA icons are project art.
 
-## 10. Status (Phase 2, 2026-12-20)
-Implemented: `src/mobile/{mode,gestures,touch,keyboard,icons,shell}.ts`, `src/layout/mobile.ts`, fill rule in `src/layout/display.ts`,
-`PluginManager.nudgeCamera/typing/widgetApi`, `PluginSidebar.setDrawer`, viewport/PWA meta + `public/manifest.webmanifest`.
-Implementation notes found while testing:
-- Native key events whose target is the bridge input reach the window listeners of the login screen and the world view before the
-  input's own handlers, so `installKeyGuard()` (window capture, installed in main.ts before any game listener) stops them and re-sends
-  keys with an identity once; IME/Android 229 input goes through `beforeinput`. Without it Enter arrived twice.
-- A magnifier's point mapping is frozen at the first finger's down: the copy hides while a menu is open, and an unmapped release
-  left the gesture machine stuck.
-- A touch outside an open menu is its own gesture context ('dismiss'): the first hover closes the menu, the rest is ignored.
-- The landscape panel overlay sits under the minimap when that still enlarges it by >= 25 %, else it covers the right part of the
-  stage (minimap included) while a panel is open; tap the active stone (or turn Enlarge off) to close it.
-Verification: `bun test tests/mobile.test.ts` (gestures, mode, layout geometry, magnifier mapping, key identities);
-`bun tests/mobile-flow.ts` (WebKit, Playwright devices iPhone 14 Pro landscape/portrait + iPad Pro 11 landscape, isMobile/hasTouch,
-29 checks; `HEADED=1` for a visible window), screenshots `local/mobile-*.png` / `local/mobile-headed-*.png`. Not verified on a
-physical iPhone/Android device (safe-area values, real soft keyboards, browser chrome, performance).
+## 10. Status (2026-12-21: Scorpia-style gameframe)
+Implemented: `src/mobile/{frame,hitslop,shell,touch,gestures,keyboard,mode,icons,feedback}.ts`, `src/layout/mobile.ts` (shell buttons,
+logical insets), `mobileUiDensity` in `src/layout/display.ts`, `InterfaceState.setPresentation` (`src/ui/state.ts`) and the painter's
+`presentation.hidden` check. The earlier phase (rails of copied stones, magnified panel/chat copies, docked portrait panel) was removed.
+Verification: `bun test tests/mobile.test.ts` (density, landscape/portrait boxes, stone layers, shell buttons, hit-slop, gestures, keys);
+`bun tests/mobile-flow.ts` (WebKit; emulated Pixel 7 412x915 @2.625 and iPhone 17 Pro Max 440x956 @3, portrait and landscape, simulated
+safe areas): touch login, idle, each main tab (inventory, stats, prayer, magic, equipment) opened and closed by its stone, chat collapse,
+walk, camera drag, pinch, inventory Use (knife on logs -> make-X 905), long-press menu with a tapped row, NPC dialogue, shop (620/621)
+and bank (762/763) opened and closed by touch: 120/120 checks on the four devices (2026-12-21; one iPhone portrait run first missed the
+wandering shop assistant, the flow now rescans). Screenshots `local/mobile-scorpia/<device>-<step>.png` (steps: login, idle, inventory,
+stats, prayer, magic, equipment, chat-collapsed, chat-open, makex, longpress-menu, dialogue, shop, bank). Not verified on a physical phone.
+
+**Still different from Scorpia** (gaps):
+- No mobile top level in the 623 cache: the frame is composed from 746 by one layout step; the stones keep their 30x37 desktop size
+  (about 25x30 CSS px at the default density; hit-slop helps, Large interface size enlarges everything). Scorpia's OSM stones and round
+  orb buttons are OSRS mobile art and slightly larger.
+- Modals are moved and, if the scripts made them taller than the free space, shortened; they are never scaled down (Scorpia scales a
+  modal isotropically when it does not fit). All 623 main modals fit 512x334 by design, so this has not been needed yet.
+- No per-interface touch fixups (Scorpia `phoneWidgetFixups`: e.g. 44 px dialogue continue bars, make-X quantity buttons) and no taller
+  dialogue option rows (`mobileDialogueOptions`); only the shared hit-slop.
+- Chat keyboard: no "tap elsewhere hides the keyboard" rule, no native name-prompt handling (Scorpia `MobileNamePrompt`).
+- No sideways-first item pickup in scrolling lists (the Drag items setting switches the whole list mode instead), no Safari landscape
+  lock prompt, no mobile login/world-select layout (the login screens keep the classic 765x503 fill).
+- Unknown 746:71 (a 20 px wide strip with sprite 2319 above the chat) is left where the scripts put it.
 
 ## 11. Phasing
-Phase 2 (this change): mode/toggle, gestures, touch dispatch, camera nudge, mobile layout + fill scaling, rails with original stones,
-panel/chat magnifier, keyboard bridge, sidebar drawer, viewport/PWA meta, unit tests, WebKit emulation screenshots.
-Deferred: single-tap mode and tap-to-drop hotkeys, configurable hotkeys/loadouts, minimap collapse/zoom, haptics, landscape lock
-prompt, orientation-change resume checks on real devices, real iOS/Android verification. Phase 3 added the overlay sprite loader (section 9).
+Done: mode/toggle, gestures, touch dispatch, camera nudge, keyboard bridge, sidebar drawer, viewport/PWA meta, overlay sprite pack,
+Scorpia-style gameframe (this change). Next candidates: per-interface touch fixups, modal down-scaling, mobile login layout,
+haptics, configurable hotkeys, minimap zoom, physical iOS/Android verification.
