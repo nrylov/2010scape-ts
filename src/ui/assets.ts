@@ -15,7 +15,7 @@ export class InterfaceAssets {
   sprite(id: number): Promise<SpriteSheet> {
     let value = this.sprites.get(id); if (value) return value;
     value = id >= OVERLAY_MIN_ID ? overlaySprites.ready.then(ok => ok && overlaySprites.has(id) ? overlaySprites.sheet(id) : this.cacheSprite(id)) : this.cacheSprite(id);
-    if (this.sprites.size >= 256) this.sprites.delete(this.sprites.keys().next().value!);
+    if (this.sprites.size >= 512) this.sprites.delete(this.sprites.keys().next().value!);
     this.sprites.set(id,value); value.catch(() => { if (this.sprites.get(id) === value) this.sprites.delete(id); }); return value;
   }
   private cacheSprite(id: number): Promise<SpriteSheet> {

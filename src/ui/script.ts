@@ -63,7 +63,7 @@ export interface ScriptCache { files(archive: number, group: number): Promise<Ma
 /** Archive 12, group = script ID. No modern-OSRS opcode substitutions. */
 export class ScriptRepository {
   private readonly scripts = new Map<number, Promise<ClientScript>>();
-  constructor(private readonly cache: ScriptCache, private readonly capacity = 256) {
+  constructor(private readonly cache: ScriptCache, private readonly capacity = 1024) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Invalid script cache capacity');
   }
   load(id: number): Promise<ClientScript> {
