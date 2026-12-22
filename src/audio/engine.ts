@@ -67,6 +67,8 @@ export class AudioEngine {
     setEffectsVolume(v: number) { this.volumes.effects = this.effects.effectsVolume = clamp(v, 127); }
     setMusicVolume(v: number) { v = clamp(v, 255); this.volumes.music = v; this.music.setPrefVolume(v); }
     setAreaVolume(v: number) { this.volumes.area = this.effects.areaVolume = clamp(v, 127); }
+    /** Stereo (true) or mono output (ig.c.p). */
+    setStereo(on: boolean) { this.output.stereo = on; }
     setVoiceVolume(v: number) { this.volumes.voice = this.effects.voiceVolume = clamp(v, 127); }
     setLoginVolume(v: number) { this.volumes.login = clamp(v, 127); if (this.titleActive) void this.startTitle(); }
 

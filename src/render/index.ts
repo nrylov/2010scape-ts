@@ -256,7 +256,7 @@ export class SceneRenderer {
   }
   hasSquare(sx: number, sy: number, level = 0) { return this.batches.has(batchKey(level, sx, sy)); }
   /** Radial draw reach of the current quality/view settings in tiles (the far plane + 512 units; cells beyond it are never drawn). */
-  get reachTiles(): number { const q = QUALITY[this.quality], vs = this.viewSettings; return (Math.min(SCENE_TILES, budget.maxDrawTiles, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128 + 512) / 128; }
+  get reachTiles(): number { const q = this.q, vs = this.viewSettings; return (Math.min(SCENE_TILES, budget.maxDrawTiles, vs.drawDistanceTiles ?? q.drawDistanceTiles) * 128 + 512) / 128; }
   /** Squares (any level) currently on the GPU, as `sx << 8 | sy`. */
   loadedSquares(): number[] { return [...new Set([...this.batches.keys()].map(k => k & 0xffff))]; }
   /** Frees every level mesh of a square, its shadow map and its decode caches. */
@@ -389,20 +389,31 @@ export class SceneRenderer {
    */
   mapIcons(sx: number, sy: number) { return squareMapIcons(this.data, sx, sy, this.plane); }
   renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane, base); }
-  setQuality(q: Quality) { this.quality = q; if (this.lastSize) this.resize(...this.lastSize); }
+  setQuality(q: Quality) { this.quality = q; this.qCache = undefined; if (this.lastSize) this.resize(...this.lastSize); }
+  /**
+   * The user's Custom Graphics Options (fog, water detail, lighting detail, scenery shadows, anti-aliasing: src/render/options.ts) layered on the
+   * quality preset. Only the HD (`high`) preset honours them; Safe mode keeps its fixed look. The lean profile's draw-distance cap is untouched.
+   */
+  setOptions(o: Partial<QualitySettings>) { this.options = o; this.qCache = undefined; }
+  options: Partial<QualitySettings> = {};
+  private qCache?: QualitySettings;
+  /** The settings in effect: the preset plus the user's options (cached; rebuilt when either changes). */
+  get q(): QualitySettings { return this.qCache ??= this.quality === 'high' ? { ...QUALITY.high, ...this.options } : QUALITY[this.quality]; }
+  /** Rendering rate limit in frames per second (CPU usage option); 0 = every display frame. Game logic keeps its own clock (it gets the elapsed time). */
+  frameCap = 0;
   get environment(): RegionEnvironment { return this.env; }
 
   private lastSize?: [number, number, number];
   resize(width: number, height: number, dpr = 1) {
     this.lastSize = [width, height, dpr];
-    const k = QUALITY[this.quality].renderScale;
+    const k = this.q.renderScale;
     let w = Math.max(1, Math.floor(width * dpr * k)), h = Math.max(1, Math.floor(height * dpr * k));
     // Fill-rate guard: a full-window Retina backbuffer (e.g. 5120x2880 = 14.7 MP with MSAA x4 on the title screen) costs far more than it adds;
     // beyond MAX_BACKBUFFER_PIXELS the canvas is rendered smaller and upscaled by the browser. Fixed-mode game viewports (<= ~4.3 MP) are untouched.
     const over = Math.sqrt(MAX_BACKBUFFER_PIXELS / (w * h)); if (over < 1) { w = Math.max(1, Math.floor(w * over)); h = Math.max(1, Math.floor(h * over)); }
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
   }
-  start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
+  start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); if (this.frameCap > 0 && this.lastFrame && t - this.lastFrame < 1000 / this.frameCap - 2) return; const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0; }
   disposed = false;
   /**
@@ -462,7 +473,7 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
-    if (QUALITY[this.quality].particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
+    if (this.q.particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     recycle(data.buffer); // bufferSubData copied it
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
@@ -550,7 +561,7 @@ export class SceneRenderer {
   }
 
   render(timeMs = performance.now()) {
-    const gl = this.gl, q = QUALITY[this.quality], t0 = performance.now();
+    const gl = this.gl, q = this.q, t0 = performance.now();
     const w = this.canvas.width, h = this.canvas.height;
     this.ensureTarget(w, h, q.msaa);
     gl.bindFramebuffer(gl.FRAMEBUFFER, q.msaa ? this.msaaFbo! : null);
@@ -731,7 +742,7 @@ export class SceneRenderer {
    * 512x512 texture). Only the player's plane is drawn, so roofs of upper levels are absent. Synchronous; call between frames.
    */
   renderTopDown(sx: number, sy: number, pxPerTile = 4, plane = this.plane): HTMLCanvasElement | undefined {
-    const gl = this.gl, q = QUALITY[this.quality], size = 64 * pxPerTile;
+    const gl = this.gl, q = QUALITY[this.quality], size = 64 * pxPerTile; // minimap tiles ignore the user's options
     const list = [...this.batches.values()].filter(b => b.level === plane && b.mesh.sx === sx && b.mesh.sy === sy);
     if (!list.length) return undefined;
     this.td ??= (() => { const fbo = gl.createFramebuffer()!, tex = gl.createRenderbuffer()!, depth = gl.createRenderbuffer()!; return { fbo, tex, depth, size: 0 }; })();

@@ -86,13 +86,13 @@ export type LoginHostEvent =
 export const PREF_DEFAULTS: Record<number, number> = {
     5308: 1,   // screen size mode (1 = fixed, 2 = resizable); CS2 getter 5308, not a 61xx preference
     6101: 3,   // brightness level 1..4 (default 3)
-    6102: 1, 6103: 0, 6105: 1, 6106: 1, 6107: 0, 6108: 1, 6109: 1, 6110: 1, 6111: 3, 6112: 1, 6114: 1, 6115: 0,
-    6116: 0,   // D: anti-aliasing
+    6102: 1, 6103: 1, 6105: 1, 6106: 1, 6107: 0, 6108: 1, 6109: 1, 6110: 1, 6111: 2, 6112: 1, 6114: 1, 6115: 1,
+    6116: 2,   // D: anti-aliasing 0 off / 1 2x / 2 4x (this client's High preset is 4x multisampled)
     6117: 1,   // p: toggle
     6118: 127, // G: sound effects volume
     6119: 127, // J: music volume (fp.java default 127)
     6120: 127, // l: area sound volume
-    6121: 1, 6123: 1, 6124: 0, 6125: 0, 6126: 1, 6127: 1, 6128: 1, 6129: 0, 6130: 1, 6131: 2, 6132: 2, 6133: 0, 6134: 1,
+    6121: 1, 6123: 2, 6124: 2, 6125: 0, 6126: 1, 6127: 1, 6128: 1, 6129: 1, 6130: 1, 6131: 2, 6132: 2, 6133: 0, 6134: 1,
     6135: 2, 6136: 1, 6137: 1, 6138: 1, 6139: 2, 6140: 0, 6141: 2,
     6142: 127, // bb: voice volume
     6143: 127, // N: login-screen music volume (fp.java default 127)

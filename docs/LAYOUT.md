@@ -10,8 +10,8 @@
 - CS2: 5307 switches the mode (1/2), 5306 reports it, 5308/5309 read/write the screen-size preference (6101), 5300/5301 enter/leave fullscreen,
   5302/5303/5305 list one fullscreen "resolution" (this screen). The real Graphics Options interface drives them.
 - Graphics: 6031 (renderer 0/1) and the presets 7001-7004 map onto the two renderer presets, `GameView.setQuality` -> `SceneRenderer.setQuality`
-  without reload: Min/Low -> safe (low detail), Mid/High -> high detail. The other per-option prefs (brightness, textures, shadows...) are stored and
-  read back by the interface but have no renderer switch yet.
+  without reload: Min/Low -> safe (low detail), Mid/High -> high detail. The Custom page rows (fog, water, lighting, scenery shadows, anti-aliasing, CPU usage, particles, custom cursors, brightness, roofs) now reach
+  the renderer; see docs/SETTINGS.md for the full table and the rows that are stored only.
 - Persistence: `src/ui/prefs.ts`, one localStorage document `rs623-prefs` per origin (like the original's single preferences file): getter-keyed
   prefs (61xx) plus `quality`. Restored into the login session (volumes etc.) in `main.ts` and into the in-game `ClientCommands` in `GameView`.
 - Defaults: fixed + high detail unless stored; `?mode=fixed|resizable` and `?quality=safe|high` override. The original's first-run Auto Setup prompt is not built.

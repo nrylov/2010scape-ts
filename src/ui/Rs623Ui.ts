@@ -111,6 +111,8 @@ export class Rs623Ui {
     }
     /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
     membersWorld: () => boolean = () => false;
+    /** Options > Number of mouse buttons = one (varp 170, client code 5 -> lg.N, client.java:1608 / vd.java:167): a left click on anything with more than one choice opens the menu. */
+    oneButtonMouse: () => boolean = () => false;
     displayMode = 1;
     /** Logical size of the interface space: 765x503 for the game frame, the whole stage for the login screens. */
     logicalWidth = FIXED_WIDTH;
@@ -197,6 +199,7 @@ export class Rs623Ui {
             hits: () => this.painter.hits, invalidate: () => { this.dirty = true; },
             frameSize: () => ({ width: this.canvas.width, height: this.canvas.height }),
             openMenu: (m, x, y) => this.openMenuFor(m, x, y),
+            oneButtonMouse: () => this.oneButtonMouse(),
             contentEntries: (m, h, x, y) => this.contentEntries(m, h, x, y),
             afterWalk: (m, x, y) => this.worldMapEntries(m, x, y),
         };
@@ -337,6 +340,10 @@ export class Rs623Ui {
         this.updateViewport();
     }
 
+    /** Cursor id of the top menu entry under the pointer (-1 = none), reported to the host for the Custom cursors option. */
+    hoverCursor = -1;
+    onHoverCursor?: (id: number) => void;
+    private setHoverCursor(id: number) { if (id === this.hoverCursor) return; this.hoverCursor = id; this.onHoverCursor?.(id); }
     /** Absolute rectangle of the 3D viewport component (content type 1337), once laid out. */
     private updateViewport() {
         const hit = this.painter.hits.find((h) => h.widget.contentType === 1337);
@@ -420,11 +427,12 @@ export class Rs623Ui {
     /** Recomputes the mouse-over text (top menu entry + "N more options") for the pointer position. */
     private refreshHover() {
         const { x, y } = this.input.pointer;
-        if (!this.input.pointer.inside) { this.hoverText = undefined; return; }
+        if (!this.input.pointer.inside) { this.hoverText = undefined; this.setHoverCursor(-1); return; }
         const m = this.input.buildMenu(this.hoverMenu, x, y);
         if (!this.pointerOverUi(x, y)) this.addSceneEntries(m);
         const t = this.input.target; // R31: idle target-mode text when nothing but Cancel is under the pointer (eh.a:18)
         this.hoverText = t && m.count < 2 ? `${t.verb} ${t.name} ->` : mouseOverText(m);
+        this.setHoverCursor(m.count > 1 ? m.top?.cursor ?? -1 : t ? t.cursor : -1);
     }
     /** Right-click in the 3D view: the widget entries under the pointer plus the scene entries, opened as the original menu. */
     openSceneMenu(ev: MouseEvent) {
@@ -547,7 +555,7 @@ export class Rs623Ui {
             swallow(ev);
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
-            if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click
+            if (top && (top.action % 2000 === MenuOp.IfOpLow || (this.oneButtonMouse() && m.count > 2))) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click; one-button mouse: any menu with more than Cancel + one entry opens
             else if (top) this.input.perform(top); else this.input.cancelTarget();
             this.refreshHover(); this.dirty = true;
         };

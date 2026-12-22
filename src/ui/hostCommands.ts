@@ -143,6 +143,8 @@ export class HostCommands {
             case 6019: audio623.setMusicVolume(pi()); return true;
             case 6020: audio623.setAreaVolume(pi()); return true;
             case 6037: audio623.setVoiceVolume(pi()); return true;
+            case 6017: audio623.setStereo(pi() === 1); return true;
+            case 6117: I(audio623.getStereo() ? 1 : 0); return true;
             case 6118: I(audio623.getEffectsVolume()); return true;
             case 6119: I(audio623.getMusicVolume()); return true;
             case 6120: I(audio623.getAreaVolume()); return true;
