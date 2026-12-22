@@ -12,6 +12,7 @@
  */
 import type { ScriptStacks } from "./vm";
 import { audio623 } from "./audio";
+import { PRESET_FIELDS } from "./graphicsPresets";
 
 /** Seam implemented by the subsystems that own the real state. All methods optional. */
 export interface ClientHost {
@@ -130,8 +131,7 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [7001, req("", "ig.c.f(): apply graphics preset")], [7002, req("", "ig.c.h()")], [7003, req("", "ig.c.c()")], [7004, req("", "ig.c.c(true)")],
     [7006, req("", "mark preset dirty flag for renderer ig.c.Hb")],
     // Getters with no paired setter we could verify: host-provided, else counted default (ot.java 6121-6144, 6405/6406)
-    [6121, qry("", [0], "qw.h.z()")], [6123, qry("", [0], "gga.a(true)")], [6126, qry("", [0], "qw.h.f()")], [6127, qry("", [0], "ig.c.A")],
-    [6133, qry("", [0], "po.t.l && !po.t.i")], [6139, qry("", [0], "ig.c.d(G, 120)")], [6140, qry("", [0], "ji.a(G) && wda.q < 96")],
+    [6140, qry("", [0], "ji.a(G) && wda.q < 96")],
     [6144, qry("", [0], "sw.H")], [6405, qry("", [0], "ida.a()")], [6406, qry("", [0], "q.a()")],
 ]);
 
@@ -155,8 +155,12 @@ const PREFS: Pref[] = [
     { set: 6016, get: 6116, clamp: rangeOr(0, 2, 0), class: "int" },
     { set: 6017, get: 6117, clamp: bool, class: "bool" },
     { set: 6024, get: 6124, clamp: rangeOr(0, 2, 0), class: "int" },
-    { set: 6029, get: 6129, clamp: v => v, class: "int" },
+    { set: 6027, get: 6127, clamp: rangeOr(0, 1, 0), class: "bool" }, // ot.java 6027 -> ll.b(custom cursors), 6127 -> ig.c.A
+    { set: 6028, get: 6128, clamp: v => (v !== 0 ? 1 : 0), class: "bool" },
+    { set: 6029, get: 6129, clamp: rangeOr(0, 2, 1), class: "int" }, // ig.c.o idle animations: few / many / all (0..2, the constructor's value 1)
+    { set: 6036, get: 6139, clamp: rangeOr(0, 2, 0), class: "int" },
     { set: 6030, get: 6130, clamp: v => (v !== 0 ? 1 : 0), class: "bool" },
+
     { set: 6032, get: 6132, clamp: rangeOr(0, 5, 2), class: "int" },
     { set: 6033, get: 6135, clamp: rangeOr(0, 4, 2), class: "int" },
     { set: 6034, get: 6136, clamp: bool, class: "bool" },
@@ -164,11 +168,15 @@ const PREFS: Pref[] = [
 ];
 /** Setters whose stored field has no getter we could pair with certainty: accepted and reported, value kept. */
 const PREF_SINKS = new Map<number, (v: number) => number>([
-    [6021, bool], [6027, rangeOr(0, 1, 0)], [6028, v => (v !== 0 ? 1 : 0)], [6031, rangeOr(0, 5, 2)], [6035, bool],
-    [6036, rangeOr(0, 2, 0)], [6039, rangeOr(0, 255, 0)],
+    [6021, bool], [6031, rangeOr(0, 5, 2)], [6035, bool], [6039, rangeOr(0, 255, 0)],
 ]);
 /** Getters whose value is a platform property in the original; the browser answers (jagmisc/memory checks, 6137). */
-const CONSTANT_GETTERS = new Map<number, number>([[6137, 1]]); // ot.java 6137: physical memory > 256 MiB -> 1
+const CONSTANT_GETTERS = new Map<number, number>([
+    [6137, 1], // ot.java 6137: physical memory > 256 MiB -> 1
+    // Toolkit capability queries the Custom Graphics Options page uses to grey rows out ("N/A"); the WebGL2 renderer has all of them:
+    [6121, 1], // qw.h.z(): framebuffer / multisample support -> the Anti-aliasing row is selectable
+    [6126, 1], // qw.h.f(): shadow-map support -> the Scenery shadows row is selectable
+]);
 
 export const AUDIO_ARGS = new Map<number, number>([[3200, 3], [3201, 1], [3202, 2], [3203, 4], [3204, 3], [3205, 3], [3206, 4], [3207, 4], [3208, 5], [3209, 5]]);
 
@@ -178,7 +186,7 @@ export const SOCIAL_OPS: ReadonlySet<number> = new Set([3603, 3604, 3605, 3606, 
 
 export function clientCoverage(op: number): "real" | "seam" | undefined {
     if (SOCIAL_OPS.has(op)) return "real";
-    if (op === 3336 || op === 1211 || op === 2211 || op === 6023 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
+    if (op === 3336 || op === 1211 || op === 2211 || op === 6023 || op === 6123 || op === 6133 || op === 6007 || op === 6107 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
     if (PREFS.some(p => p.set === op || p.get === op) || PREF_SINKS.has(op) || CONSTANT_GETTERS.has(op)) return "real";
     if (AUDIO_ARGS.has(op) || CLIENT_SPECS.has(op)) return "seam";
     return undefined;
@@ -186,6 +194,8 @@ export function clientCoverage(op: number): "real" | "seam" | undefined {
 
 export class ClientCommands {
     host: ClientHost = {};
+    /** 6133: the host can show the cache's sprite cursors (the Custom cursors row of the graphics options is selectable). */
+    customCursors = false;
     /** The world map (src/worldmap) answers 5200-5237 ahead of the host seam. */
     worldMap?: { query(op: number, args: readonly (number | string)[]): readonly (number | string)[] | undefined; request(op: number, args: readonly (number | string)[]): boolean };
     /** Opcode -> times its backing state was not provided (stack effect honoured, nothing else happened). */
@@ -206,10 +216,19 @@ export class ClientCommands {
         if (!this.warned.has(op)) { this.warned.add(op); console.debug(`[rs623 ui] cs2 opcode ${op} has no backing state (${why}); stack effect only`); }
     }
 
+    /** CPU usage the presets assign (fp.b(-27136): Normal on one core, Maximum otherwise); the host overrides this with the real core count. */
+    presetCpuUsage = 4;
+    /** fp.f/h/c: assigns the preset's fields (level 1 Min .. 4 High) as if each setter had run, so every change is persisted and applied by the host. */
+    private applyPreset(level: number) {
+        const set = (key: number, v: number) => { if (this.prefs.get(key) === v) return; this.prefs.set(key, v); this.onPreference?.(key, v); };
+        for (const [key, values] of PRESET_FIELDS) set(key, values[level - 1]);
+        set(6135, this.presetCpuUsage);
+    }
     private graphics() { return this.host.graphicsMode?.() ?? 1; }
 
     async execute(opcode: number, secondary: boolean, s: ScriptStacks, widgetOps?: { active(secondary: boolean): any; require(id: number): Promise<any>; changed(w: any): void }): Promise<boolean> {
         const pi = () => s.popInt(), ps = () => s.popString() ?? "";
+        if (opcode === 6007) opcode = 6029; else if (opcode === 6107) opcode = 6129; // ot.java: 6007 / 6107 write and read the same field (ig.c.o) as 6029 / 6129
         // ---- 3336: pack coordinates (ot.java 3336): a + (b << 14) + (c << 28) + d, Java int arithmetic ----
         if (opcode === 3336) {
             const d = pi(), c = pi(), b = pi(), a = pi();
@@ -232,9 +251,12 @@ export class ClientCommands {
         }
         const sink = PREF_SINKS.get(opcode);
         if (sink) { const v = sink(pi()); this.prefs.set(opcode, v); this.onPreference?.(opcode, v); this.host.preference?.(opcode, v); return true; }
-        if (opcode === 6023) { // ot.java 6023: pushes 0 only when wda.q < 96 (capability limit), else 1; the browser renderer has no such limit
-            const v = Math.min(2, Math.max(0, pi())); this.host.preference?.(opcode, v); s.pushInt(1); return true;
+        if (opcode === 6023) { // ot.java 6023: particle detail 0..2 (ww.a); pushes 0 only when wda.q < 96 (capability limit), else 1; the browser renderer has no such limit
+            const v = Math.min(2, Math.max(0, pi())); this.prefs.set(6123, v); this.onPreference?.(6123, v); this.host.preference?.(opcode, v); s.pushInt(1); return true;
         }
+        if (opcode === 6123) { s.pushInt(this.prefs.get(6123) ?? 2); return true; } // gga.a(true): the stored particle detail (constructor default 2 on capable hardware)
+        if (opcode === 6133) { s.pushInt(this.customCursors ? 1 : 0); return true; } // po.t.l && !po.t.i: native cursor support
+
         if (opcode === 6131) { s.pushInt(this.graphics()); return true; }
         const constant = CONSTANT_GETTERS.get(opcode);
         if (constant !== undefined) { s.pushInt(constant); return true; }
@@ -248,7 +270,7 @@ export class ClientCommands {
             w.modelType = 5; w.model = -1; widgetOps.changed(w); return true;
         }
         // fp.f/h/c/c(true) (7001-7004) apply the highest..lowest graphics preset and leave E = 4..1 (read back by 7007)
-        if (opcode >= 7001 && opcode <= 7004) this.presetSlot = 5 - (opcode - 7000);
+        if (opcode >= 7001 && opcode <= 7004) { this.presetSlot = 5 - (opcode - 7000); this.applyPreset(this.presetSlot); }
         // ---- table-driven state ops ----
         const spec = CLIENT_SPECS.get(opcode);
         if (!spec) return false;
