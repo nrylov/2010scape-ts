@@ -26,6 +26,8 @@ import { installCrumb, crumbPhase, describeCrash, showCrashNotice } from './debu
 import { installRemoteDiag, diag } from './debug/remote.ts';
 import { SceneRenderer } from './render/index.ts';
 import { RegionStreamer } from './scene/stream.ts';
+import { applyClearParam, diagSummary } from './cache/manage.ts';
+import './cache/panel.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
@@ -58,7 +60,12 @@ setLayoutFill(mobile);
 if (mobile) installKeyGuard(); // before any game key listener (src/mobile/keyboard.ts)
 (window as any).__overlay = overlaySprites; void overlaySprites.load(); // optional ignored icon pack (sprite ids >= 4000); absent -> code-drawn fallbacks
 
+// The client's own files (hashed bundles, workers) stay on the device (public/sw.js); production builds only, ?nosw opts out
+if ('serviceWorker' in navigator && isSecureContext && import.meta.env.PROD && !params.has('nosw')) window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(reg => reg.active?.postMessage({ t: 'precache', urls: performance.getEntriesByType('resource').map(r => r.name).concat(Array.from(document.scripts, s => s.src)) })).catch(() => {}); });
+
 async function boot() {
+  CacheRepository.groupByteLimit = budget.lowMemory ? 24 << 20 : 128 << 20;
+  if (await applyClearParam()) console.info('cache cleared (?clearcache=1)');
   // The original boot sequence (cr.a stages, see src/loading): the loading overlay covers the stage until the login screen and its
   // animated title scene are completely loaded, so nothing pops in after the reveal.
   if (!params.has('debug')) status.style.display = 'none'; // the loading screen shows the progress; ?debug keeps the status line
@@ -169,6 +176,7 @@ async function boot() {
   progress.enter(21);
   status.textContent = 'ready';
   crumbPhase('login-screen');
+  void diagSummary().then(d => diag('cache', { ...d, net: { ...repo.stats } }));
   if ((window as any).__crashNotice && params.has('debug')) status.textContent = 'ready | ' + (window as any).__crashNotice;
 }
 boot().catch(e => { diag('boot-error', { msg: String((e as Error)?.message ?? e).slice(0, 400) }); status.style.display = ''; status.textContent = 'error: ' + (e as Error).message; console.error(e); (window as any).__bootError = String(e); });

@@ -1,82 +1,157 @@
 /**
- * Persistent JS5 group store (IndexedDB). Holds the raw containers exactly as the server sent them, keyed by archive:group with the CRC of
- * the reference-table entry they were verified against. CacheRepository re-verifies every stored container (CRC32 + whirlpool from the
- * server's signed tables) before use, exactly like network data, and refetches on any mismatch, so the store can only ever save round
- * trips, never change content. Reads and writes are batched into one transaction per event-loop turn (thousands of model groups per
- * map square). Unavailable (private mode, quota, non-browser runtimes) = every call resolves undefined / is dropped.
+ * The persistent JS5 group store the repository uses: containers exactly as the server sent them, keyed by (archive, group).
+ * Backends, best first (the choice is reported by `info()` and in the diagnostics beacons):
+ *   fsa  a folder the user picked on Chromium desktop (src/cache/fsa.ts), same file layout as opfs
+ *   opfs the Origin Private File System: `.2010scape/main_file_cache.dat2` + `.idx0..255` in the genuine Jagex store format
+ *        (src/cache/jagex-store.ts), read/written by a dedicated worker (src/cache/storage-worker.ts)
+ *   idb  IndexedDB (browsers without OPFS access, e.g. some private modes)
+ *   none storage unavailable, locked by another tab, over quota or switched off: the game runs on the network alone
+ * CacheRepository re-verifies every stored container (CRC32 + whirlpool of the signed reference tables) like network data, so a stale or
+ * damaged entry costs one refetch and the store can never change what the game shows. Reads are on demand; nothing is held in RAM here.
  */
-export interface GroupStore {
-  get(archive: number, group: number, crc: number): Promise<Uint8Array | undefined>;
-  put(archive: number, group: number, crc: number, raw: Uint8Array): void;
-  readonly stats: { hits: number; misses: number; writes: number; errors: number };
+import { openIdbStore, deleteIdbCaches, type GroupStore, type IdbStore } from './idb-store.ts';
+import type { Backend, StorageIn, StorageOut, StorageStatus } from './storage-wire.ts';
+import { loadFolder, folderPermission, fsaSupported } from './fsa.ts';
+export type { GroupStore } from './idb-store.ts';
+
+export type BackendName = Backend | 'idb' | 'none';
+export interface StoreInfo {
+  backend: BackendName; reason?: string;
+  /** bytes of the data file (opfs/fsa), 0 for idb */
+  bytes: number; wasted: number; entries: { reads: number; writes: number; rejected: number; errors: number };
+  quota: boolean; persisted?: boolean; usage?: number; quotaBytes?: number;
+  folder?: string; folderNeedsPermission?: boolean; fsaSupported: boolean; locked: boolean;
 }
 
-const DB = '2010scape-js5', STORE = 'groups', VERSION = 1;
-interface Row { crc: number; raw: ArrayBuffer }
+export interface PersistentStore extends GroupStore {
+  readonly backend: BackendName;
+  readonly ready: Promise<BackendName>;
+  info(): Promise<StoreInfo>;
+  /** empties every backend (files, IndexedDB, derived textures); the page should reload afterwards */
+  clear(): Promise<{ blocked: string[] }>;
+  /** closes the files for a directory-level operation (export/import) and reopens them */
+  pause(): Promise<void>; resume(): Promise<void>;
+  importChunk(name: string, offset: number, data: Uint8Array, last: boolean): Promise<void>;
+  /** switches to a (newly picked or re-granted) folder, copying the OPFS cache into an empty one */
+  useFolder(handle: unknown, copy: boolean): Promise<BackendName>;
+  /** the OPFS directory (for export on the main thread) */
+  storage?: unknown;
+}
 
+const supportsOpfs = () => typeof Worker !== 'undefined' && typeof navigator !== 'undefined' && typeof (navigator as any).storage?.getDirectory === 'function';
+let shared: PersistentStore | null | undefined;
+
+/** The page's store (one per page; null/undefined when persistence is switched off or impossible). */
 export function openGroupStore(): GroupStore | undefined {
-  const idb: IDBFactory | undefined = (globalThis as any).indexedDB;
-  if (!idb) return undefined;
+  if (shared !== undefined) return shared ?? undefined;
   const loc = (globalThis as any).location as Location | undefined;
-  if (loc && /[?&]nocache(=|&|$)/.test(loc.search)) return undefined; // cold-cache measurements
-  let db: Promise<IDBDatabase | undefined> | undefined;
-  const open = () => db ??= new Promise<IDBDatabase | undefined>(resolve => {
-    // an open that never settles (seen in WebKit workers on a fresh profile while another context upgrades the database) must not stall
-    // every cache read: after 3 s the store is treated as unavailable
-    const timer = setTimeout(() => { stats.errors++; resolve(undefined); }, 3000);
-    const done = resolve; resolve = (v => { clearTimeout(timer); done(v); }) as typeof resolve;
-    try {
-      const req = idb.open(DB, VERSION);
-      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(undefined);
-      req.onblocked = () => resolve(undefined);
-    } catch { resolve(undefined); }
-  });
+  if (loc && /[?&]nocache(=|&|$)/.test(loc.search)) { shared = null; return undefined; } // cold-cache measurements
+  if (!supportsOpfs() && !(globalThis as any).indexedDB) { shared = null; return undefined; }
+  shared = createStore();
+  return shared;
+}
+/** The store when the page has one (diagnostics, panel). */
+export const currentStore = (): PersistentStore | undefined => shared ?? undefined;
+
+function createStore(): PersistentStore {
   const stats = { hits: 0, misses: 0, writes: 0, errors: 0 };
-  let reads: { key: string; crc: number; resolve: (v: Uint8Array | undefined) => void }[] = [];
-  let writes = new Map<string, Row>();
-  let readScheduled = false, writeTimer: ReturnType<typeof setTimeout> | undefined;
-  const flushReads = async () => {
-    readScheduled = false;
-    const batch = reads; reads = [];
-    const d = await open();
-    if (!d) { for (const r of batch) r.resolve(undefined); return; }
+  let worker: Worker | undefined, idb: IdbStore | undefined, backend: BackendName = 'none', reason: string | undefined, locked = false, persisted: boolean | undefined, folderName: string | undefined, folderNeeds = false;
+  let nextId = 0, timeouts = 0; const waits = new Map<number, (m: StorageOut) => void>();
+  let wstatus: StorageStatus | undefined;
+
+  const send = (m: StorageIn, transfer: Transferable[] = []) => worker!.postMessage(m, transfer);
+  const call = <T extends StorageOut>(make: (id: number) => StorageIn, ms = 8000, transfer: Transferable[] = []) => new Promise<T | undefined>(resolve => {
+    if (!worker) return resolve(undefined);
+    const id = ++nextId, timer = setTimeout(() => { waits.delete(id); resolve(undefined); }, ms);
+    waits.set(id, m => { clearTimeout(timer); resolve(m as T); }); send(make(id), transfer);
+  });
+  const startWorker = (init: StorageIn) => new Promise<StorageOut>(resolve => {
+    worker?.terminate(); waits.clear();
+    const w = worker = new Worker(new URL('./storage-worker.ts', import.meta.url), { type: 'module' });
+    const timer = setTimeout(() => { resolve({ t: 'failed', reason: 'storage worker did not start', locked: false }); }, 12000);
+    w.onmessage = e => {
+      const m = e.data as StorageOut;
+      if (m.t === 'ready' || m.t === 'failed') { clearTimeout(timer); resolve(m); return; }
+      const id = (m as { id?: number }).id; if (id !== undefined) { const r = waits.get(id); waits.delete(id); r?.(m); }
+    };
+    w.onerror = ev => { clearTimeout(timer); resolve({ t: 'failed', reason: String(ev.message ?? 'worker error').slice(0, 160), locked: false }); };
+    w.postMessage(init);
+  });
+  const fallbackIdb = async (why: string) => {
+    worker?.terminate(); worker = undefined;
+    idb = openIdbStore();
+    if (idb && await idb.ready) { backend = 'idb'; reason = why; } else { idb = undefined; backend = 'none'; reason = why + '; no IndexedDB'; }
+    return backend;
+  };
+  const adopt = async (init: StorageIn, label: Backend): Promise<boolean> => {
+    const r = await startWorker(init);
+    if (r.t === 'ready') { backend = label; wstatus = r.status; reason = undefined; locked = false; return true; }
+    if (r.t === 'failed') { reason = r.reason; locked = r.locked; }
+    worker?.terminate(); worker = undefined; return false;
+  };
+  const ready = (async (): Promise<BackendName> => {
     try {
-      const tx = d.transaction(STORE, 'readonly'), os = tx.objectStore(STORE);
-      for (const r of batch) {
-        const pending = writes.get(r.key);
-        if (pending) { r.resolve(pending.crc === r.crc ? new Uint8Array(pending.raw) : undefined); continue; }
-        const g = os.get(r.key);
-        g.onsuccess = () => { const row = g.result as Row | undefined; if (row && row.crc === r.crc) { stats.hits++; r.resolve(new Uint8Array(row.raw)); } else { stats.misses++; r.resolve(undefined); } };
-        g.onerror = () => { stats.errors++; r.resolve(undefined); };
+      try { if (typeof navigator !== 'undefined' && (navigator as any).storage?.persist) persisted = await (navigator as any).storage.persist(); } catch { /* unsupported */ }
+      if (fsaSupported()) {
+        try {
+          const h = await loadFolder();
+          if (h) { folderName = h.name; if (await folderPermission(h) === 'granted') { if (await adopt({ t: 'init', backend: 'fsa', dir: h }, 'fsa')) return backend; } else folderNeeds = true; }
+        } catch { /* fall through to OPFS */ }
       }
-      tx.onabort = () => { for (const r of batch) r.resolve(undefined); };
-    } catch { stats.errors++; for (const r of batch) r.resolve(undefined); }
-  };
-  const flushWrites = async () => {
-    writeTimer = undefined;
-    const batch = writes; writes = new Map();
-    const d = await open(); if (!d || !batch.size) return;
-    try {
-      const tx = d.transaction(STORE, 'readwrite'), os = tx.objectStore(STORE);
-      for (const [k, row] of batch) os.put(row, k);
-      tx.oncomplete = () => { stats.writes += batch.size; };
-      tx.onerror = () => { stats.errors++; };
-    } catch { stats.errors++; }
-  };
-  void open();
-  return {
-    stats,
-    get(archive, group, crc) {
-      return new Promise(resolve => {
-        reads.push({ key: `${archive}:${group}`, crc, resolve });
-        if (!readScheduled) { readScheduled = true; queueMicrotask(() => void flushReads()); }
-      });
+      if (supportsOpfs()) {
+        if (await adopt({ t: 'init', backend: 'opfs' }, 'opfs')) return backend;
+        if (locked) { backend = 'none'; return backend; } // another tab owns the files: this one runs on the network alone (never two copies of the cache)
+      }
+      return await fallbackIdb(reason ?? 'no OPFS');
+    } catch (e) { return await fallbackIdb(String((e as Error)?.message ?? e)); }
+  })();
+
+  const store: PersistentStore = {
+    stats, ready,
+    get backend() { return backend; },
+    async get(archive, group, crc, version) {
+      const b = await Promise.race([ready, new Promise<BackendName>(r => setTimeout(() => r('none'), 6000))]);
+      if (b === 'idb') return idb!.get(archive, group, crc, version);
+      if (b === 'none' || !worker) return undefined;
+      const m = await call<Extract<StorageOut, { t: 'got' }>>(id => ({ t: 'get', id, archive, group, version }), 5000);
+      if (!m) { if (++timeouts >= 3) { backend = 'none'; reason = 'storage worker stopped answering'; worker?.terminate(); worker = undefined; } stats.errors++; return undefined; }
+      timeouts = 0;
+      if (m.raw) { stats.hits++; return m.raw; }
+      stats.misses++; return undefined;
     },
-    put(archive, group, crc, raw) {
-      writes.set(`${archive}:${group}`, { crc, raw: raw.slice().buffer as ArrayBuffer });
-      writeTimer ??= setTimeout(() => void flushWrites(), 200);
+    put(archive, group, crc, raw, version) {
+      if (backend === 'idb') { idb!.put(archive, group, crc, raw, version); stats.writes++; return; }
+      if (backend === 'none' || !worker) return;
+      const copy = raw.slice(); stats.writes++;
+      send({ t: 'put', archive, group, version, raw: copy }, [copy.buffer as ArrayBuffer]);
+    },
+    async info() {
+      await ready;
+      let est: { usage?: number; quota?: number } = {};
+      try { est = (await (navigator as any).storage?.estimate?.()) ?? {}; } catch { /* unsupported */ }
+      if (backend === 'opfs' || backend === 'fsa') { const m = await call<Extract<StorageOut, { t: 'status' }>>(id => ({ t: 'status', id }), 4000); if (m) wstatus = m.status; }
+      return { backend, reason, bytes: wstatus && (backend === 'opfs' || backend === 'fsa') ? wstatus.bytes : 0, wasted: wstatus?.wasted ?? 0,
+        entries: { reads: wstatus?.reads ?? stats.hits, writes: wstatus?.writes ?? stats.writes, rejected: wstatus?.rejected ?? 0, errors: (wstatus?.errors ?? 0) + stats.errors },
+        quota: !!wstatus?.quota || !!idb?.quota(), persisted, usage: est.usage, quotaBytes: est.quota, folder: folderName, folderNeedsPermission: folderNeeds, fsaSupported: fsaSupported(), locked };
+    },
+    async clear() {
+      await ready; let blocked: string[] = [];
+      if (worker) await call(id => ({ t: 'clear', id }), 60000);
+      idb?.close(); blocked = (await deleteIdbCaches()).blocked;
+      if (backend === 'idb') { idb = openIdbStore(); await idb?.ready; } // the page keeps running: reopen the emptied database
+      try { for (const k of await (globalThis as any).caches?.keys?.() ?? []) if (/^rs623-/.test(k)) await (globalThis as any).caches.delete(k); } catch { /* none */ }
+      return { blocked };
+    },
+    async pause() { await ready; if (worker) await call(id => ({ t: 'pause', id }), 30000); },
+    async resume() { if (worker) await call(id => ({ t: 'resume', id }), 30000); },
+    async importChunk(name, offset, data, last) { const m = await call<Extract<StorageOut, { t: 'done' }>>(id => ({ t: 'import', id, name, offset, data, last }), 60000, [data.buffer as ArrayBuffer]); if (!m || m.error) throw new Error(m?.error ?? 'import timed out'); },
+    async useFolder(handle, copy) {
+      const h = handle as { name: string };
+      if (await adopt({ t: 'init', backend: 'fsa', dir: handle, copyFromOpfs: copy }, 'fsa')) { folderName = h.name; folderNeeds = false; return backend; }
+      // the folder cannot be used: back to OPFS
+      if (!(await adopt({ t: 'init', backend: 'opfs' }, 'opfs'))) await fallbackIdb(reason ?? 'folder unusable');
+      return backend;
     },
   };
+  return store;
 }

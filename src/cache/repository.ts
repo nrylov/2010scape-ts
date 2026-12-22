@@ -44,7 +44,7 @@ export class CacheRepository {
    * The raw container of (archive, group) whose reference entry has `crc`: from the persistent store when it holds a copy that passes
    * `verify`, else from the server (stored after it passes `verify`). `verify` throws on a mismatch.
    */
-  private async fetchVerified(archive: number, group: number, crc: number, verify: (raw: Uint8Array) => void): Promise<Uint8Array> {
+  private async fetchVerified(archive: number, group: number, crc: number, version: number, verify: (raw: Uint8Array) => void, verifyStored: (raw: Uint8Array) => void = verify): Promise<Uint8Array> {
     // A cold store (most recent lookups missed: first visit, new area) costs one IndexedDB round trip (20-30 ms under load) before every
     // network request; then the request is sent at once, in parallel with the lookup, and the lookup only saves the store write.
     const cold = this.store && !this.storeStalled && this.storeMisses > 24;
@@ -53,20 +53,20 @@ export class CacheRepository {
     // a lookup that does not settle (IndexedDB transactions stalled across threads: seen in WebKit with several scene workers) counts as
     // a miss after 2 s instead of holding the request forever
     // ... and the first such stall turns the store off for this repository (it stalls every later lookup too): network only from then on
-    const kept = this.store && !this.storeStalled ? await this.storeGet(archive, group, crc) : undefined;
-    if (kept) { this.storeMisses = Math.max(0, this.storeMisses - 4); try { verify(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } }
+    const kept = this.store && !this.storeStalled ? await this.storeGet(archive, group, crc, version) : undefined;
+    if (kept) { this.storeMisses = Math.max(0, this.storeMisses - 4); try { verifyStored(kept); this.stats.stored++; return kept; } catch { this.stats.storeRejected++; } } // stored copies: CRC32 (checked when stored: whirlpool was)
     else if (this.store) this.storeMisses = Math.min(32, this.storeMisses + 1);
     this.stats.network++;
     const raw = await (early ?? this.source.request(archive, group));
     verify(raw);
-    if (!this.storeStalled) this.store?.put(archive, group, crc, raw);
+    if (!this.storeStalled) this.store?.put(archive, group, crc, raw, version);
     return raw;
   }
   private storeStalled = false;
-  private storeGet(archive: number, group: number, crc: number): Promise<Uint8Array | undefined> {
+  private storeGet(archive: number, group: number, crc: number, version: number): Promise<Uint8Array | undefined> {
     return new Promise<Uint8Array | undefined>(resolve => {
       const timer = setTimeout(() => { this.stats.storeTimeouts++; if (!this.storeStalled) console.warn('JS5 store lookups stalled: persistent cache off for this session (network only)'); this.storeStalled = true; resolve(undefined); }, 2000);
-      this.store!.get(archive, group, crc).then(v => { clearTimeout(timer); resolve(v); }, () => { clearTimeout(timer); resolve(undefined); });
+      this.store!.get(archive, group, crc, version).then(v => { clearTimeout(timer); resolve(v); }, () => { clearTimeout(timer); resolve(undefined); });
     });
   }
   /** recent persistent-store misses (decays on hits): above the threshold network requests do not wait for the store lookup */
@@ -82,7 +82,7 @@ export class CacheRepository {
     return { key: this.signingKey, source: { request: (a, g) => { this.stats.remote++; return a === 255 && g === 255 && this.masterRaw ? Promise.resolve(this.masterRaw.slice()) : this.source.request(a, g); } },
       // the persistent store, used from this (main) thread only: IndexedDB opened inside WebKit workers stalled (lookups and opens that never
       // settle, worker threads that never answer again), so workers read and write it through here
-      store: this.store ? { stats: this.store.stats, get: (a, g, crc) => this.storeStalled ? Promise.resolve(undefined) : this.storeGet(a, g, crc), put: (a, g, crc, raw) => { if (!this.storeStalled) this.store?.put(a, g, crc, raw); } } : undefined };
+      store: this.store ? { stats: this.store.stats, get: (a, g, crc, v) => this.storeStalled ? Promise.resolve(undefined) : this.storeGet(a, g, crc, v ?? 0), put: (a, g, crc, raw, v) => { if (!this.storeStalled) this.store?.put(a, g, crc, raw, v); } } : undefined };
   }
   table(archive: number): Promise<ReferenceTable> {
     let table = this.tables.get(archive);
@@ -90,7 +90,8 @@ export class CacheRepository {
       table = (async () => {
         const entry = this.master?.[archive];
         if (!entry || !entry.crc && entry.hash.every(byte => byte === 0)) throw new Error(`Archive ${archive} is absent`);
-        const raw = await this.fetchVerified(255, archive, entry.crc, raw => { if (crc32(raw) !== entry.crc || !same(time('cache.whirlpool(table)', () => whirlpool(raw)), entry.hash)) throw new Error(`Archive ${archive} checksum failed`); });
+        const raw = await this.fetchVerified(255, archive, entry.crc, entry.version, raw => { if (crc32(raw) !== entry.crc || !same(time('cache.whirlpool(table)', () => whirlpool(raw)), entry.hash)) throw new Error(`Archive ${archive} checksum failed`); },
+          raw => { if (crc32(raw) !== entry.crc) throw new Error(`Archive ${archive} checksum failed`); });
         const plain = await decodeContainer(raw), decoded = time('cache.refTable', () => decodeReferenceTable(plain));
         if (decoded.version !== entry.version) throw new Error(`Archive ${archive} version mismatch`);
         return decoded;
@@ -106,15 +107,20 @@ export class CacheRepository {
   private readonly main = typeof window !== 'undefined';
   /** resident decoded groups and (main thread) their bytes */
   groupStats() { let bytes = 0; for (const n of this.groupBytes.values()) bytes += n; return { groups: this.groups.size, bytes }; }
-  private dropGroup(k: string) { this.groups.delete(k); const n = this.groupBytes.get(k); if (n !== undefined) { this.groupBytes.delete(k); if (this.main) { cacheBytes.groups--; cacheBytes.bytes -= n; } } }
+  private residentBytes = 0;
+  /** decoded bytes the group cache keeps resident per repository (main.ts / the scene workers set it from the memory budget) */
+  static groupByteLimit = 128 << 20;
+  private dropGroup(k: string) { this.groups.delete(k); const n = this.groupBytes.get(k); if (n !== undefined) { this.groupBytes.delete(k); this.residentBytes -= n; if (this.main) { cacheBytes.groups--; cacheBytes.bytes -= n; } } }
   files(archive: number, group: number, key?: readonly number[]): Promise<Map<number, Uint8Array>> {
     const cacheKey = `${archive}:${group}:${key?.join(',') ?? ''}`;
     let result = this.groups.get(cacheKey);
+    if (result) { this.groups.delete(cacheKey); this.groups.set(cacheKey, result); } // least recently used last
     if (!result) {
       result = (async () => {
         const table = await this.table(archive), entry = table.groups.get(group);
         if (!entry) throw new Error(`Cache group ${cacheKey} is absent`);
-        const raw = await this.fetchVerified(archive, group, entry.crc, raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`); });
+        const raw = await this.fetchVerified(archive, group, entry.crc, entry.version, raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`); },
+          raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc) throw new Error(`Cache group ${cacheKey} checksum failed`); });
         let bytes = raw;
         if (key && (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295))) throw new Error('Invalid map XTEA key');
         if (key?.some(k => k !== 0)) {
@@ -128,7 +134,10 @@ export class CacheRepository {
       })();
       if (this.groups.size >= 256) this.dropGroup(this.groups.keys().next().value!);
       this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));
-      if (this.accounting) result.then(m => { if (this.groups.get(cacheKey) !== result) return; let n = 0; for (const f of m.values()) n += f.byteLength; this.groupBytes.set(cacheKey, n); if (this.main) { cacheBytes.groups++; cacheBytes.bytes += n; } }, () => {});
+      if (this.accounting) result.then(m => { if (this.groups.get(cacheKey) !== result) return; let n = 0; for (const f of m.values()) n += f.byteLength; this.groupBytes.set(cacheKey, n); this.residentBytes += n; if (this.main) { cacheBytes.groups++; cacheBytes.bytes += n; }
+        // bounded in bytes too (decoded copies are re-read from the store on demand): oldest groups go first, never the one just loaded
+        for (const k of this.groups.keys()) { if (this.residentBytes <= CacheRepository.groupByteLimit || this.groups.size <= 1 || k === cacheKey) break; this.dropGroup(k); }
+      }, () => {});
     }
     return result;
   }

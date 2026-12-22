@@ -66,8 +66,8 @@ export type ToWorker =
   | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
 export type FromWorker =
   | { t: 'hello' }
-  | { t: 'sget'; id: number; archive: number; group: number; crc: number }
-  | { t: 'sput'; archive: number; group: number; crc: number; raw: Uint8Array }
+  | { t: 'sget'; id: number; archive: number; group: number; crc: number; version?: number }
+  | { t: 'sput'; archive: number; group: number; crc: number; version?: number; raw: Uint8Array }
   | { t: 'probe'; info: Record<string, unknown> }
   | { t: 'raw'; id: number; archive: number; group: number }
   | { t: 'meshes'; client: number; list: [string, LocMesh][] }

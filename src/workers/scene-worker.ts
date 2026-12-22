@@ -131,6 +131,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   switch (m.t) {
     case 'init': {
       setLowMemory(!!m.lowMemory, m.lean ?? 0);
+      CacheRepository.groupByteLimit = m.lowMemory ? 16 << 20 : 64 << 20;
       const viaMain = (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); });
       // A JS5 connection of this worker's own (same relay): no main-thread hop per container. Any failure of it (refused, closed, timed
       // out) falls back to the main thread's connection for that request and every later one.
@@ -142,8 +143,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       // the persistent store lives on the main thread (see CacheRepository.remote): lookups / writes are messages
       const store: GroupStore | null = m.store && !m.nocache ? {
         stats: { hits: 0, misses: 0, writes: 0, errors: 0 },
-        get: (archive, group, crc) => new Promise<Uint8Array | undefined>(resolve => { const id = ++rawId; storeWait.set(id, resolve); post({ t: 'sget', id, archive, group, crc }); }),
-        put: (archive, group, crc, raw) => { const copy = raw.slice(); post({ t: 'sput', archive, group, crc, raw: copy }, [copy.buffer]); },
+        get: (archive, group, crc, version) => new Promise<Uint8Array | undefined>(resolve => { const id = ++rawId; storeWait.set(id, resolve); post({ t: 'sget', id, archive, group, crc, version }); }),
+        put: (archive, group, crc, raw, version) => { const copy = raw.slice(); post({ t: 'sput', archive, group, crc, version, raw: copy }, [copy.buffer]); },
       } : null;
       repo = new CacheRepository(source, m.key, store);
       ready = repo.initialise(); ready.catch(() => {});

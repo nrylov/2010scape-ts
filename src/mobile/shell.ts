@@ -6,6 +6,7 @@
  * layer (tap, long-press menu, camera drag, pinch zoom, list scrolling, touch hit-slop) and the keyboard bridge, and turns the plugin
  * sidebar into a drawer. There are no rails, magnifiers or copies of interface pixels any more.
  */
+import { toggleCachePanel } from '../cache/panel.ts';
 import type { Login623 } from '../login/Login623.ts';
 import type { SessionFlow } from '../lobby/flow.ts';
 import type { PluginManager } from '../plugins/manager.ts';
@@ -263,6 +264,7 @@ export class MobileShell {
     const next: Record<MobileChoice, MobileChoice> = { auto: 'on', on: 'off', off: 'auto' };
     const cur = storedChoice();
     item(`Mobile mode: ${cur} (applies on reload)`, () => storeChoice(next[cur]));
+    item('Cache storage…', () => { m.classList.remove('open'); toggleCachePanel(true); });
     item('Reset layout', () => { this.stageKey = ''; this.apply(true); });
     item('Close', () => m.classList.remove('open'));
   }

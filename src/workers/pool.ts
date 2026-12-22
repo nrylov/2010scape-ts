@@ -132,10 +132,10 @@ export class ScenePool {
     if (m.t === 'hello') return;
     if (m.t === 'sget') {
       const w = sl.w, st = this.remote.store;
-      void (st ? st.get(m.archive, m.group, m.crc) : Promise.resolve(undefined)).then(raw => { const copy = raw?.slice(); w.postMessage({ t: 'sget', id: m.id, raw: copy } satisfies ToWorker, copy ? [copy.buffer] : []); }, () => w.postMessage({ t: 'sget', id: m.id } satisfies ToWorker));
+      void (st ? st.get(m.archive, m.group, m.crc, m.version) : Promise.resolve(undefined)).then(raw => { const copy = raw?.slice(); w.postMessage({ t: 'sget', id: m.id, raw: copy } satisfies ToWorker, copy ? [copy.buffer] : []); }, () => w.postMessage({ t: 'sget', id: m.id } satisfies ToWorker));
       return;
     }
-    if (m.t === 'sput') { this.remote.store?.put(m.archive, m.group, m.crc, m.raw); return; }
+    if (m.t === 'sput') { this.remote.store?.put(m.archive, m.group, m.crc, m.raw, m.version); return; }
     if (m.t === 'probe') { const w = this.memWaits.get(slot); if (m.info.quiet && w) { this.memWaits.delete(slot); w(m.info); } else console.warn('scene worker probe', slot, JSON.stringify(m.info)); return; }
     if (m.t === 'raw') {
       this.stats.raw++;
