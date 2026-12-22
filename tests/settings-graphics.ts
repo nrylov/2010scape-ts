@@ -40,12 +40,13 @@ await main(async () => {
       if (value !== initial[row.getter]) check(`${row.label} = ${text}: stored for the next visit`, (await stored(p))?.v?.[row.getter] === value);
     }
   }
-  // Custom cursors On: the cursor of the hovered menu entry becomes a css cursor from the cache sprite; Off clears it
+  // Custom cursors: the cache's cursor pictures become css cursors (hotspot included); Off clears the stage cursor
   await chooseRow(p, 'Custom cursors', 'On');
-  const css = await p.evaluate(async () => { const v = (window as any).__view; v.ui.hoverCursor = 3; v.ui.onHoverCursor(3); await new Promise(r => setTimeout(r, 400)); return v.stage.style.cursor as string; });
-  check('Custom cursors On: a hovered entry cursor is drawn from the cache sprite', /^url\(data:image\/png/.test(css) && / auto$/.test(css), css.slice(0, 60));
+  const css = await p.evaluate(() => (window as any).__view.cursors.cssFor(3) as Promise<string>);
+  check('Custom cursors: cursor 3 is built from the cache sprite with its hotspot', /^url\(data:image\/png[^)]*\) \d+ \d+, auto$/.test(css), css.slice(0, 50));
   await chooseRow(p, 'Custom cursors', 'Off');
-  check('Custom cursors Off: the system cursor is back', await p.evaluate(() => { const v = (window as any).__view; v.ui.onHoverCursor(3); return v.stage.style.cursor === ''; }));
+  check('Custom cursors Off: the system cursor is back', await p.evaluate(() => { const v = (window as any).__view; v.stage.style.cursor = 'crosshair'; v.applyCursor(3); return v.stage.style.cursor === ''; }));
+  await chooseRow(p, 'Custom cursors', 'On');
   // reload keeps the last choice of every row (new account: the old session is still online)
   const last = ROWS.map(r => [r.label, r.getter, r.options[r.options.length - 1]] as const);
   await p.close();
