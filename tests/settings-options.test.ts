@@ -29,18 +29,19 @@ describe('graphics option rows -> renderer settings (src/render/options.ts)', ()
 });
 
 describe('preference commands added for the settings audit (ot.java 6023-6036 / 6121-6139)', () => {
-  test('custom cursors 6027/6127, particles 6023/6123, idle animations 6029/6129 (and 6007/6107) and 6036/6139 round-trip', async () => {
+  test('6027/6127 (ig.c.A), custom cursors 6028/6128, particles 6023/6123, idle animations 6029/6129 (and 6007/6107) and 6036/6139 round-trip', async () => {
     const c = new ClientCommands(), seen: [number, number][] = [];
     c.onPreference = (k, v) => seen.push([k, v]);
     await run(c, 6027, 1); expect((await run(c, 6127)).out).toEqual([1]);
     await run(c, 6027, 7); expect((await run(c, 6127)).out).toEqual([0]); // clamp: not 0/1 -> 0
+    await run(c, 6028, 0); expect((await run(c, 6128)).out).toEqual([0]); await run(c, 6028, 5); expect((await run(c, 6128)).out).toEqual([1]);
     expect((await run(c, 6123)).out).toEqual([2]);                       // constructor default: high particles
     expect((await run(c, 6023, 1)).out).toEqual([1]); expect((await run(c, 6123)).out).toEqual([1]);
     await run(c, 6029, 2); expect((await run(c, 6129)).out).toEqual([2]); expect((await run(c, 6107)).out).toEqual([2]);
     await run(c, 6007, 0); expect((await run(c, 6129)).out).toEqual([0]);
     await run(c, 6029, 9); expect((await run(c, 6129)).out).toEqual([1]); // ig.c.o falls back to the constructor's 1
     await run(c, 6036, 1); expect((await run(c, 6139)).out).toEqual([1]);
-    expect(seen.map(s => s[0])).toContain(6127); expect(seen.map(s => s[0])).toContain(6123);
+    expect(seen.map(s => s[0])).toContain(6127); expect(seen.map(s => s[0])).toContain(6128); expect(seen.map(s => s[0])).toContain(6123);
   });
   test('capability queries: anti-aliasing and shadows are available; cursors only when the host shows them', async () => {
     const c = new ClientCommands();
@@ -56,5 +57,24 @@ describe('preference commands added for the settings audit (ot.java 6023-6036 / 
       expect((await run(c, 6135)).out).toEqual([4]);
     }
     expect(seen.get(6115)).toBe(1); expect(seen.get(6114)).toBe(1); expect(seen.get(6116)).toBe(2);
+  });
+});
+
+import { decodeCursor, CursorStore } from '../src/ui/cursors.ts';
+describe('custom cursors (config archive 2 group 33)', () => {
+  test('decodeCursor reads sprite id (opcode 1) and hotspot (opcode 2); cache samples', () => {
+    expect(decodeCursor(Uint8Array.of(1, 0, 168, 2, 0, 0, 0))).toEqual({ sprite: 168, hotX: 0, hotY: 0 });
+    expect(decodeCursor(Uint8Array.of(1, 3, 136, 2, 5, 7, 0))).toEqual({ sprite: 904, hotX: 5, hotY: 7 });
+    expect(decodeCursor(Uint8Array.of(0))).toBeUndefined();
+  });
+  test('CursorStore builds a css cursor with the hotspot, caches it, and tolerates missing ids / pictures', async () => {
+    let loads = 0;
+    const store = new CursorStore({ files: async () => { loads++; return new Map([[4, Uint8Array.of(1, 0, 9, 2, 3, 4, 0)]]); }, sprite: async id => ({ width: 1, height: 1, frames: [{ offsetX: 0, offsetY: 0, width: 1, height: 1, pixels: Uint32Array.of(0xff000000 + id) }] }) }, () => 'data:fake');
+    expect(await store.cssFor(4)).toBe('url(data:fake) 3 4, auto');
+    expect(await store.cssFor(4)).toBe('url(data:fake) 3 4, auto');
+    expect(await store.cssFor(99)).toBe('');
+    expect(loads).toBe(1);
+    const broken = new CursorStore({ files: async () => { throw new Error('down'); }, sprite: async () => { throw new Error('x'); } });
+    expect(await broken.cssFor(1)).toBe('');
   });
 });

@@ -10,11 +10,12 @@ import { RegionStreamer } from './scene/stream.ts';
 import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
-import { computeLayout, initialMode, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
+import { computeLayout, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
 import { graphicsOverrides, frameCapFor } from './render/options.ts';
+import { CursorStore } from './ui/cursors.ts';
 import type { ScriptStacks } from './ui/vm.ts';
 import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
@@ -47,7 +48,7 @@ import { socialOps, socialHost, socialExtension } from './social/commands.ts';
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
 /** Preference getters that feed the renderer (src/render/options.ts). */
-const GRAPHICS_OPTION_KEYS: ReadonlySet<number> = new Set([6111, 6112, 6114, 6115, 6116, 6124, 6135]);
+const GRAPHICS_OPTION_KEYS: ReadonlySet<number> = new Set([6111, 6112, 6114, 6115, 6116, 6123, 6124, 6135]);
 export class GameView {
   readonly ui: Rs623Ui;
   private readonly hud = document.createElement('pre');
@@ -132,6 +133,7 @@ export class GameView {
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;
     this.ui.oneButtonMouse = () => this.oneButtonMouse();
+    this.initCursors();
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     this.ui.commands.localCombatProvider = () => this.session.world.combat;
@@ -517,7 +519,7 @@ export class GameView {
     scene.freeCamera = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch };
   }
   // ---- W14: display modes, settings persistence, graphics presets ----
-  private screenPref(): DisplayMode { return this.ui.commands.client.preference(SCREEN_SIZE_KEY) === 2 ? 2 : 1; }
+  private screenPref(): DisplayMode { return isLayoutFill() || this.ui.commands.client.preference(SCREEN_SIZE_KEY) === 2 ? 2 : 1; }
   /** Restores the persisted preferences into the client-command store and wires the options interfaces to real settings. */
   private initSettings() {
     this.session.displayMode = this.mode;
@@ -527,7 +529,9 @@ export class GameView {
     client.seedPreference(SCREEN_SIZE_KEY, stored[SCREEN_SIZE_KEY] === 2 ? 2 : 1);
     if (stored[6135] === undefined) { const cores = navigator.hardwareConcurrency > 1 ? 4 : 2; client.seedPreference(6135, cores); } // fp constructor: CPU usage Maximum on a multi-core machine, Normal on one core
     client.presetCpuUsage = navigator.hardwareConcurrency > 1 ? 4 : 2;
-    client.onPreference = (key, value) => { clientPrefs.set(key, value); if (key === 6101 && this.scene) this.scene.brightness = value; if (key === 6103 && this.scene) this.scene.roofRemoval = roofRemovalFromPref(value); if (GRAPHICS_OPTION_KEYS.has(key)) this.applyGraphicsOptions(); };
+    client.onPreference = (key, value) => { clientPrefs.set(key, value); if (key === 6101 && this.scene) this.scene.brightness = value; if (key === 6103 && this.scene) this.scene.roofRemoval = roofRemovalFromPref(value); if (GRAPHICS_OPTION_KEYS.has(key)) this.applyGraphicsOptions(); if (key === 6128) this.applyCursor(); };
+    // the Custom cursors row shows varc 987 (script 1129 / 2582 keep it in step with ig.c.C); the login screens run in another runtime, so seed it from the preference
+    this.ui.runtime.varcs.set(987, client.preference(6128) === 0 ? 0 : 1);
     client.host.graphicsMode = () => this.quality === 'safe' ? 0 : 1;
     // 6031 selects the renderer (0 = safe/low detail, 1 = GL/high detail; other toolkits do not exist here, so 6131 stays and the script reports it);
     // 7001-7004 are the presets highest..lowest (fp.f/h/c): the top two map to high detail, the bottom two to low detail.
@@ -535,14 +539,31 @@ export class GameView {
     client.host.request = (op) => { if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
     this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
   }
+  // ---- Custom cursors (preference 6128, ig.c.C): the cache's cursor pictures over the stage, chosen by the top menu entry under the pointer ----
+  private cursors?: CursorStore;
+  private initCursors() {
+    if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) return; // phones and tablets: no pointer to draw
+    this.cursors = new CursorStore({ files: (a, g) => this.cache.files(a, g), sprite: id => this.ui.runtime.assets.sprite(id) });
+    this.ui.commands.client.customCursors = true;
+    this.ui.onHoverCursor = id => this.applyCursor(id);
+  }
+  private applyCursor(id = this.ui.hoverCursor) {
+    const on = this.ui.commands.client.preference(6128) !== 0;
+    if (!on || id < 0 || !this.cursors) { this.stage.style.cursor = ''; return; }
+    void this.cursors.cssFor(id).then(css => { if (this.ui.hoverCursor === id && this.ui.commands.client.preference(6128) !== 0) this.stage.style.cursor = css; });
+  }
   /** Pushes the Custom Graphics Options (fog, water, lighting, shadows, anti-aliasing, CPU usage) into the scene renderer. */
   private applyGraphicsOptions() {
     const scene = this.scene; if (!scene) return;
     const get = (g: number) => this.ui.commands.client.preference(g);
     scene.setOptions(graphicsOverrides(get, QUALITY_PRESETS.high)); scene.frameCap = frameCapFor(get(6135));
+    const detail = get(6123); scene.particles.detail = detail === 0 || detail === 1 ? detail : 2;
   }
   /** Switches the renderer preset at runtime (no reload) and remembers the choice. */
-  setQuality(q: Quality) { if (q === this.quality) return; this.quality = q; this.scene?.setQuality(q); clientPrefs.setQuality(q); }
+  setQuality(q: Quality) {
+    if (q === this.quality) return;
+    if (budget.forceQuality && q !== budget.forceQuality) return; // the lean profile (iOS survival setting) keeps its preset whatever the options page asks for
+    this.quality = q; this.scene?.setQuality(q); clientPrefs.setQuality(q); }
   /** CS2 display-mode commands (ot.java 5300-5309), the part of ds.a/la.a that is browser-visible. */
   private displayCommand(op: number, s: ScriptStacks): boolean {
     switch (op) {
@@ -553,7 +574,7 @@ export class GameView {
       case 5305: s.pushInt(0); return true;
       case 5307: { const m = s.popInt(); if (m === 1 || m === 2) this.setDisplayMode(m); return true; }
       case 5308: s.pushInt(this.screenPref()); return true;
-      case 5309: { const m = s.popInt(); if (m === 1 || m === 2) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m); } return true; }
+      case 5309: { const m = s.popInt(); if ((m === 1 && !isLayoutFill()) || m === 2) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m); } return true; }
       default: return false;
     }
   }
@@ -565,6 +586,7 @@ export class GameView {
   }
   /** Changes the display mode: the interface space is resized first (CS2 reads 5306 while the new frame opens), then the server re-opens 548/746. */
   setDisplayMode(mode: DisplayMode) {
+    if (isLayoutFill() && mode === 1) mode = 2; // the phone layout has no 765x503 fixed frame: "Fixed" keeps the (resizable) mobile frame
     if (mode === this.mode) return;
     this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, mode); clientPrefs.set(SCREEN_SIZE_KEY, mode); } this.layout(); this.reportSize(true);
   }

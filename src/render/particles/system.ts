@@ -52,6 +52,8 @@ export class ParticleSystem {
   private buf = new ArrayBuffer(MAX_PARTICLES * 4 * 28);
   private lastTick = -1; private total = 0;
   stats = { emitters: 0, particles: 0, drawn: 0 };
+  /** Particle detail 0 low .. 2 high (Options > Particles, ig.c / iq.K): an emitter whose definition asks for more detail (kea opcode 19, wh.a `y.y <= iq.K`) does not run. */
+  detail = 2;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: SceneCache, private readonly atlas: TextureAtlas) {
     const sh = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('particle shader: ' + gl.getShaderInfoLog(s)); return s; };
@@ -230,6 +232,7 @@ export class ParticleSystem {
     if (steps <= 0) return;
     const ex = eye[0], ez = -eye[2];
     for (const em of this.emitters) {
+      if (em.def.minDetail > this.detail) { if (em.particles.length) { this.total -= em.particles.length; em.particles = []; } continue; }
       if (em.hidden || Math.hypot(em.cx - ex, em.cz - ez) > ACTIVE_RANGE) continue;
       for (let s = 0; s < steps; s++) this.stepEmitter(em);
     }

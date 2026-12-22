@@ -19,7 +19,7 @@ export const PRESET_FIELDS: ReadonlyMap<number, readonly [number, number, number
   [6116, [0, 0, 1, 2]], // Anti-aliasing: off / 2x / 4x (see the note above)
   [6124, [0, 0, 1, 2]],
   [6123, [0, 0, 1, 2]], // Particles: low / medium / high
-  [6127, [0, 0, 0, 0]], // Custom cursors
+  [6127, [0, 0, 0, 0]],
   [6129, [0, 0, 1, 1]], // Idle animations: few / many / all
   [6130, [0, 1, 1, 1]],
   [6136, [0, 0, 1, 1]], // textures

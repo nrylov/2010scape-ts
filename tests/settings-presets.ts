@@ -1,6 +1,6 @@
 /** WebKit flow: Min / Low / Mid / High presets (each assigns the original's preference bundle, src/ui/graphicsPresets.ts), brightness steps and the
  *  Screen Sizing buttons of the Graphics Options dialog; reload keeps the choices.  usage: BASE=http://127.0.0.1:<port>/ bun tests/settings-presets.ts */
-import { launch, desktopWorld, openOptions, openCustomGraphics, click, hits, pref, sceneQ, stored, check, shot, rowValue } from './helpers/settings.ts';
+import { launch, desktopWorld, openOptions, openCustomGraphics, click, hits, pref, sceneQ, stored, check, shot, rowValue, acceptSetting } from './helpers/settings.ts';
 import { main } from './helpers/login.ts';
 import { PRESET_FIELDS } from '../src/ui/graphicsPresets.ts';
 
@@ -10,6 +10,14 @@ await main(async () => {
   const p = await desktopWorld(ctx, '&mode=fixed');
   await openOptions(p); await click(p, 261, 16, 1500);
   const slot = (name: string) => hits(p, 978).then(hs => hs.find(h => h.type === 4 && h.text === name)!);
+  // Re-Run Auto Setup: the original "Accept this setting?" countdown; Cancel restores the previous options, Confirm keeps the new ones
+  const snap = async () => JSON.stringify(await Promise.all([6103, 6111, 6112, 6114, 6115, 6116, 6129].map(g => pref(p, g))));
+  const auto = async () => { const r = await slot('Re-Run Auto Setup'); await p.mouse.click(r.x + r.w / 2, r.y + r.h / 2); await p.waitForTimeout(2000); };
+  const start = await snap(); await auto();
+  check('Re-Run Auto Setup asks to accept the setting', await acceptSetting(p, false), 'Cancel');
+  check('Cancel restores the previous options', (await snap()) === start, `${start} vs ${await snap()}`);
+  await auto(); check('Auto Setup can be confirmed', await acceptSetting(p, true));
+  await p.waitForTimeout(500);
   for (let level = 1; level <= 4; level++) {
     const [name, quality] = PRESETS[level - 1];
     const b0 = await slot(name); await p.mouse.click(b0.x + b0.w / 2, b0.y + b0.h / 2); await p.waitForTimeout(1500);

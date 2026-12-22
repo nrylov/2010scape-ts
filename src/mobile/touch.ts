@@ -41,6 +41,8 @@ export class TouchInput {
   private timer = 0;
   private leaveTimer = 0;
   private scrollAcc = 0;
+  /** The pointer was moved onto the scrolled list for this gesture: the UI scrolls the widget under its last mouse position, which a finger never sets by itself. */
+  private scrollHovered = false;
   /** raw client position of the latest touch event (feedback is drawn under the finger, not at the remapped point) */
   private finger = { x: 0, y: 0 };
   private readonly offs: (() => void)[] = [];
@@ -80,7 +82,7 @@ export class TouchInput {
         const r = e.target instanceof Element ? this.remapOf(e.target) : undefined;
         this.remap = r ? r() : null;
         if (r && !this.remap) return; // a magnifier that has just been hidden: ignore the touch
-        clearTimeout(this.leaveTimer); this.scrollAcc = 0;
+        clearTimeout(this.leaveTimer); this.scrollAcc = 0; this.scrollHovered = false;
       }
     } else if (!this.machine.active) return;
     e.preventDefault();
@@ -127,11 +129,14 @@ export class TouchInput {
         }
         case 'zoom': this.o.camera(0, 0, a.factor); break;
         case 'scroll': {
+          if (!this.scrollHovered) { this.scrollHovered = true; this.mouse('mousemove', a.x, a.y, 0, 0); }
           this.scrollAcc += a.dy;
           while (Math.abs(this.scrollAcc) >= WHEEL_STEP) { const up = this.scrollAcc > 0; this.scrollAcc += up ? -WHEEL_STEP : WHEEL_STEP; this.wheel(a.x, a.y, up ? -100 : 100); }
           break;
         }
-        case 'end': break;
+        case 'end':
+          if (this.scrollHovered) { this.scrollHovered = false; clearTimeout(this.leaveTimer); this.leaveTimer = window.setTimeout(() => { if (!this.machine.active && !this.o.surface()?.menuOpen()) this.o.stage.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false, clientX: -1, clientY: -1 })); }, 120); } // park the hover again
+          break;
       }
     }
   }

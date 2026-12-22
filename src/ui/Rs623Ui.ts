@@ -338,6 +338,10 @@ export class Rs623Ui {
         this.updateViewport();
     }
 
+    /** Cursor id of the top menu entry under the pointer (-1 = none), reported to the host for the Custom cursors option. */
+    hoverCursor = -1;
+    onHoverCursor?: (id: number) => void;
+    private setHoverCursor(id: number) { if (id === this.hoverCursor) return; this.hoverCursor = id; this.onHoverCursor?.(id); }
     /** Absolute rectangle of the 3D viewport component (content type 1337), once laid out. */
     private updateViewport() {
         const hit = this.painter.hits.find((h) => h.widget.contentType === 1337);
@@ -417,11 +421,12 @@ export class Rs623Ui {
     /** Recomputes the mouse-over text (top menu entry + "N more options") for the pointer position. */
     private refreshHover() {
         const { x, y } = this.input.pointer;
-        if (!this.input.pointer.inside) { this.hoverText = undefined; return; }
+        if (!this.input.pointer.inside) { this.hoverText = undefined; this.setHoverCursor(-1); return; }
         const m = this.input.buildMenu(this.hoverMenu, x, y);
         if (!this.pointerOverUi(x, y)) this.addSceneEntries(m);
         const t = this.input.target; // R31: idle target-mode text when nothing but Cancel is under the pointer (eh.a:18)
         this.hoverText = t && m.count < 2 ? `${t.verb} ${t.name} ->` : mouseOverText(m);
+        this.setHoverCursor(m.count > 1 ? m.top?.cursor ?? -1 : t ? t.cursor : -1);
     }
     /** Right-click in the 3D view: the widget entries under the pointer plus the scene entries, opened as the original menu. */
     openSceneMenu(ev: MouseEvent) {

@@ -19,7 +19,8 @@ const ROWS: { label: string; getter: number; options: [string, number, ((q: Q) =
   { label: 'Idle animations', getter: 6129, options: [['Few', 0], ['Many', 1], ['All', 2]] },
   { label: 'Flickering effects', getter: 6108, options: [['Off', 0], ['On', 1]] },
   { label: 'Character shadows', getter: 6110, options: [['Off', 0], ['On', 1]] },
-  { label: 'Particles', getter: 6123, options: [['Low', 0], ['Medium', 1], ['High', 2]] },
+  { label: 'Particles', getter: 6123, options: [['Low', 0, q => q.particleDetail === 0], ['Medium', 1, q => q.particleDetail === 1], ['High', 2, q => q.particleDetail === 2]] },
+  { label: 'Custom cursors', getter: 6128, options: [['Off', 0], ['On', 1]] },
 ];
 
 await main(async () => {
@@ -39,6 +40,12 @@ await main(async () => {
       if (value !== initial[row.getter]) check(`${row.label} = ${text}: stored for the next visit`, (await stored(p))?.v?.[row.getter] === value);
     }
   }
+  // Custom cursors On: the cursor of the hovered menu entry becomes a css cursor from the cache sprite; Off clears it
+  await chooseRow(p, 'Custom cursors', 'On');
+  const css = await p.evaluate(async () => { const v = (window as any).__view; v.ui.hoverCursor = 3; v.ui.onHoverCursor(3); await new Promise(r => setTimeout(r, 400)); return v.stage.style.cursor as string; });
+  check('Custom cursors On: a hovered entry cursor is drawn from the cache sprite', /^url\(data:image\/png/.test(css) && / auto$/.test(css), css.slice(0, 60));
+  await chooseRow(p, 'Custom cursors', 'Off');
+  check('Custom cursors Off: the system cursor is back', await p.evaluate(() => { const v = (window as any).__view; v.ui.onHoverCursor(3); return v.stage.style.cursor === ''; }));
   // reload keeps the last choice of every row (new account: the old session is still online)
   const last = ROWS.map(r => [r.label, r.getter, r.options[r.options.length - 1]] as const);
   await p.close();

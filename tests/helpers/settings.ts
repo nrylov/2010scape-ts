@@ -107,4 +107,60 @@ export async function rowOptions(p: Page, label: string): Promise<string[]> {
   await p.mouse.click(arrow.x + 8, arrow.y + 8); await p.waitForTimeout(300);
   return texts;
 }
-export const sceneQ = (p: Page) => p.evaluate(() => { const s = (window as any).__scene; return { ...s.q, frameCap: s.frameCap, brightness: s.brightness, roofRemoval: s.roofRemoval, quality: s.quality }; });
+export const sceneQ = (p: Page) => p.evaluate(() => { const s = (window as any).__scene; return { ...s.q, frameCap: s.frameCap, brightness: s.brightness, roofRemoval: s.roofRemoval, quality: s.quality, particleDetail: s.particles.detail }; });
+
+// ---- mobile (touch) helpers: emulated phones as in tests/mobile-flow.ts ----
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+const IOS_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+export const PHONES: Record<string, { w: number; h: number; dpr: number; ua: string; safe: string }> = {
+  'android-portrait': { w: 412, h: 915, dpr: 2.625, ua: ANDROID_UA, safe: '24,0,16,0' },
+  'android-landscape': { w: 915, h: 412, dpr: 2.625, ua: ANDROID_UA, safe: '0,24,16,0' },
+  'iphone-portrait': { w: 440, h: 956, dpr: 3, ua: IOS_UA, safe: '62,0,34,0' },
+  'iphone-landscape': { w: 956, h: 440, dpr: 3, ua: IOS_UA, safe: '0,62,21,62' },
+};
+/** A tap in one page task (pointerdown, 50 ms, pointerup; touch pointer events as the mobile shell reads them). */
+export const tapAt = (p: Page, a: { x: number; y: number }) => p.evaluate(async a => {
+  const fire = (t: string) => (document.elementFromPoint(a.x, a.y) ?? document.body).dispatchEvent(new PointerEvent('pointer' + t, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: a.x, clientY: a.y, bubbles: true, cancelable: true, composed: true, buttons: t === 'up' ? 0 : 1 }));
+  fire('down'); await new Promise(r => setTimeout(r, 50)); fire('up'); }, a);
+/** Launches an emulated phone, signs in by touch and waits for the world (mobile mode: the host injects the Scorpia-style frame). */
+export async function phoneWorld(b: Browser, dev: string, query = ''): Promise<Page> {
+  const d = PHONES[dev];
+  const ctx = await b.newContext({ viewport: { width: d.w, height: d.h }, deviceScaleFactor: d.dpr, userAgent: d.ua, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage(); watch(p);
+  await p.goto(BASE + `?debug&directlogin=1&mobilesafe=${d.safe}${query}`);
+  await p.evaluate(() => { localStorage.removeItem('rs623-mobile-ui'); localStorage.removeItem('rs623-mobile'); });
+  await p.reload();
+  if (!await until(p, () => document.getElementById('status')!.textContent === 'ready', 90000)) throw new Error('phone client never became ready');
+  await until(p, () => !!(window as any).__login?.ui?.runtime?.settled, 30000); await p.waitForTimeout(800);
+  const f = await p.evaluate(() => { const ui = (window as any).__login.ui, r = ui.canvas.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, k: r.width / ui.canvas.width }; });
+  const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+  await p.touchscreen.tap(cx, cy + 56 * f.k); await p.waitForTimeout(300);
+  const kb = await p.locator('[data-hot="keyboard"]').boundingBox(); if (kb) { await p.touchscreen.tap(kb.x + kb.width / 2, kb.y + kb.height / 2); await p.waitForTimeout(300); }
+  await p.keyboard.type('ph' + Math.floor(Math.random() * 1e6)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12');
+  await p.evaluate(() => (window as any).__mobile.keyboard.hide());
+  await p.touchscreen.tap(cx, cy + 149 * f.k);
+  if (!await until(p, () => document.getElementById('status')!.textContent === 'in world', 90000)) throw new Error('phone never reached the world');
+  await until(p, () => (window as any).__scene?.stats?.drawCalls > 0, 75000);
+  await until(p, () => { const ui = (window as any).__view.ui; return ui.runtime.state.attachments.size >= 20; }, 30000);
+  await p.waitForTimeout(3000);
+  return p;
+}
+/** Centre (page px) of the painted widget g:c on the phone canvas, or null. */
+export const phonePoint = async (p: Page, g: number, c: number) => centre(p, g, c);
+export async function tapWidget(p: Page, g: number, c: number, wait = 700) {
+  const pt = await centre(p, g, c); if (!pt) throw new Error(`widget ${g}:${c} is not painted`);
+  await tapAt(p, pt); await p.waitForTimeout(wait);
+}
+/** Opens the side-panel tab `name` by tapping its stone (ops[0] of the 746 children) and returns the stone's centre. */
+export async function tapStone(p: Page, name: string) {
+  const id = await p.evaluate(n => ((window as any).__view.ui.painter.hits as any[]).find(h => (h.widget.id >>> 16) === 746 && h.widget.childIndex < 0 && h.widget.options?.[0] === n)?.widget.id, name);
+  if (id === undefined) throw new Error(`no stone ${name}`);
+  await tapWidget(p, id >>> 16, id & 0xffff, 900);
+  if (!await until(p, () => !!(window as any).__mobile?.frame?.current?.panelShown, 2500, 250)) { await tapWidget(p, id >>> 16, id & 0xffff, 900); await until(p, () => !!(window as any).__mobile?.frame?.current?.panelShown, 4000, 250); }
+}
+/** One-finger drag in a single page task (touch pointer events, like tests/mobile-flow.ts drag). */
+export const swipe = (p: Page, a: { x: number; y: number }, b: { x: number; y: number }, steps = 10) => p.evaluate(async ([a, b, steps]) => {
+  const fire = (t: string, x: number, y: number) => (document.elementFromPoint(x, y) ?? document.body).dispatchEvent(new PointerEvent('pointer' + t, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true, buttons: t === 'up' ? 0 : 1 }));
+  fire('down', a.x, a.y); await new Promise(r => setTimeout(r, 40));
+  for (let i = 1; i <= steps; i++) { fire('move', a.x + (b.x - a.x) * i / steps, a.y + (b.y - a.y) * i / steps); await new Promise(r => setTimeout(r, 16)); }
+  fire('up', b.x, b.y); }, [a, b, steps] as const);

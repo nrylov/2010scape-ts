@@ -7,6 +7,7 @@
  *   6114 Water detail      0 low, 1 high                      -> flat water vs the animated water shader (needs the environment lighting)
  *   6115 Fog               0 off, 1 on
  *   6116 Anti-aliasing     0 off, 1 2x, 2 4x                  -> multisample count of the 3D render target
+ *   6123 Particles        0 low, 1 medium, 2 high            -> SceneRenderer.particles.detail: emitters that ask for more detail do not run (applied by the host)
  *   6135 CPU usage         0 very low .. 4 maximum            -> render rate cap (client.java sleeps 15 / 10 / 5 / 2 / 0 ms per cycle)
  */
 import type { QualitySettings } from './index.ts';
