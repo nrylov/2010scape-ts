@@ -91,10 +91,10 @@ export class RegionStreamer {
    */
   static nearOnly = false;
   /**
-   * Lean mode: squares kept at most. Four is what a player at a square corner sees (radius 24), two more leave room for the squares loaded
-   * ahead; beyond that the farthest squares out of view are dropped.
+   * Lean mode: squares kept at most: what a player at a square corner sees (radius 24) and what the iPhone was seen to survive (docs/RENDERER.md).
+   * Squares ahead only use free room, made by dropping the farthest squares out of view. (Without the cap a walk accumulated 7.)
    */
-  static leanMaxSquares = 6;
+  static leanMaxSquares = 4;
   /** Lean mode: a square is loaded once the player, moved this many tiles along the walking direction, would see it (~4 s of running). */
   static readonly LEAD_TILES = 14;
   private nearX = 0; private nearY = 0;

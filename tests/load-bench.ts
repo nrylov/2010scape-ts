@@ -34,7 +34,8 @@ function recorder() {
     // squares the camera can reach that are not drawn while the view is uncovered: visible pop-in
     const miss = !kind && s ? s.missingNear(v.scene.reachTiles) : 0;
     if (hole && !miss) { hole.ms = Math.round(now - hole.t); hole = undefined; }
-    if (miss && !hole) R.holes.push(hole = { t: now, at: Math.round(now - R.t0), from: at, miss });
+    if (miss && !hole) R.holes.push(hole = { t: now, at: Math.round(now - R.t0), from: at, miss, near: 99 });
+    if (miss) for (let r = 0; r < hole.near; r++) if (s.missingNear(r)) { hole.near = r; break; } // tiles to the nearest missing ground
     if (R.frames % 15 === 0 && w.__memReport) { const m = w.__memReport(); R.maxGpu = Math.max(R.maxGpu, m.mb.gpu); R.maxSquares = Math.max(R.maxSquares, v.scene?.loadedSquares().length ?? 0); }
     const u = R.ui, el2 = now - R.t0;
     if (!u.inWorld && document.getElementById('status')!.textContent === 'in world') u.inWorld = el2;
@@ -49,7 +50,7 @@ function recorder() {
   requestAnimationFrame(tick);
 }
 const start = (p: Page) => p.evaluate(() => { const R = (window as any).__rec; Object.assign(R, { on: true, t0: performance.now(), frames: 0, gaps: 0, gapMs: 0, maxGap: 0, covers: [], holes: [] }); });
-const read = (p: Page) => p.evaluate(() => { const R = (window as any).__rec, js = (window as any).__js5; const c = R.covers.map((x: any) => ({ kind: x.kind, at: x.at, ms: x.ms ?? -1, from: x.from, to: x.to, missing: x.missing, ev: x.ev })), by = (k: string) => c.filter((x: any) => x.kind === k); return { frames: R.frames, gaps: R.gaps, gapMs: Math.round(R.gapMs), maxGap: Math.round(R.maxGap), covers: c, full: { n: by('full').length, ms: by('full').reduce((a: number, x: any) => a + x.ms, 0) }, box: { n: by('box').length, ms: by('box').reduce((a: number, x: any) => a + x.ms, 0) }, holes: { n: R.holes.length, ms: R.holes.reduce((a: number, x: any) => a + (x.ms ?? 0), 0) }, maxSquares: R.maxSquares, maxGpu: Math.round(R.maxGpu), net: { ...js.stats }, gate: { ...(window as any).__view?.gate?.stats }, evicted: (window as any).__stream?.stats.evicted, ws: Object.fromEntries(Object.entries((window as any).__scene?.workerStats ?? {}).map(([k, v]) => [k, Math.round(v as number)])) }; });
+const read = (p: Page) => p.evaluate(() => { const R = (window as any).__rec, js = (window as any).__js5; const c = R.covers.map((x: any) => ({ kind: x.kind, at: x.at, ms: x.ms ?? -1, from: x.from, to: x.to, missing: x.missing, ev: x.ev })), by = (k: string) => c.filter((x: any) => x.kind === k); return { frames: R.frames, gaps: R.gaps, gapMs: Math.round(R.gapMs), maxGap: Math.round(R.maxGap), covers: c, full: { n: by('full').length, ms: by('full').reduce((a: number, x: any) => a + x.ms, 0) }, box: { n: by('box').length, ms: by('box').reduce((a: number, x: any) => a + x.ms, 0) }, nearestHole: Math.min(...R.holes.map((h: any) => h.near), 99), reach: (window as any).__view?.scene?.reachTiles, holes: { n: R.holes.length, ms: R.holes.reduce((a: number, x: any) => a + (x.ms ?? 0), 0) }, maxSquares: R.maxSquares, maxGpu: Math.round(R.maxGpu), net: { ...js.stats }, gate: { ...(window as any).__view?.gate?.stats }, evicted: (window as any).__stream?.stats.evicted, ws: Object.fromEntries(Object.entries((window as any).__scene?.workerStats ?? {}).map(([k, v]) => [k, Math.round(v as number)])) }; });
 
 async function enter(name: string, label: string, clear = false) {
   const p = await ctx.newPage(); p.on('pageerror', e => errors.push(String(e))); p.on('console', m => { if (m.type() === 'error' && !/favicon|manifest|404/.test(m.text())) errors.push(m.text()); });
@@ -97,10 +98,11 @@ async function teles(p: Page) {
   return read(p);
 }
 const out: any = { label: arg('label'), mobile, rtt };
+const watchdog = setTimeout(() => { console.log('FAIL: no world within 100 s (page hung?)'); process.exit(2); }, 100000);
 const user = 'lb' + Math.floor(Math.random() * 1e8).toString(36);
-const cold = await enter(user, 'cold entry', true); out.cold = { ui: cold.ui, net: cold.net, mem: cold.mem, long: cold.long };
+const cold = await enter(user, 'cold entry', true); clearTimeout(watchdog); out.cold = { ui: cold.ui, net: cold.net, mem: cold.mem, long: cold.long };
 if (route !== 'none') {
-  const show = (n: string, r: any) => { console.log(`${n}: ${r.seconds ?? ''}s full screens ${r.full.n} (${r.full.ms} ms), boxes ${r.box.n} (${r.box.ms} ms), uncovered with squares missing ${r.holes.n} (${r.holes.ms} ms), long frames ${r.gaps} / ${r.gapMs} ms (max ${r.maxGap}), max squares ${r.maxSquares}, gpu ${r.maxGpu} MB ${r.stops?.join('; ') ?? ''}`); console.log('   gate', JSON.stringify(r.gate), 'evicted', r.evicted, 'builds', JSON.stringify(r.ws), 'js5', JSON.stringify(r.net)); for (const c of r.covers) console.log(`   ${c.kind} +${(c.at / 1000).toFixed(1)}s ${c.ms} ms at ${c.from} missing ${c.missing} | ${c.ev}`); };
+  const show = (n: string, r: any) => { console.log(`${n}: ${r.seconds ?? ''}s full screens ${r.full.n} (${r.full.ms} ms), boxes ${r.box.n} (${r.box.ms} ms), uncovered with squares missing ${r.holes.n} (${r.holes.ms} ms, nearest ${r.nearestHole} of ${r.reach} tiles), long frames ${r.gaps} / ${r.gapMs} ms (max ${r.maxGap}), max squares ${r.maxSquares}, gpu ${r.maxGpu} MB ${r.stops?.join('; ') ?? ''}`); console.log('   gate', JSON.stringify(r.gate), 'evicted', r.evicted, 'builds', JSON.stringify(r.ws), 'js5', JSON.stringify(r.net)); for (const c of r.covers) console.log(`   ${c.kind} +${(c.at / 1000).toFixed(1)}s ${c.ms} ms at ${c.from} missing ${c.missing} | ${c.ev}`); };
   out.walkCold = await walk(cold.p); show('walk (cold)', out.walkCold);
   if (process.argv.includes('--again')) { out.walkWarm = await walk(cold.p); show('walk (warm)', out.walkWarm); }
   out.teles = await teles(cold.p); show('teleports', out.teles);
