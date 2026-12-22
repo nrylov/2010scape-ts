@@ -25,7 +25,9 @@ export function installCounters() {
         const o = G[f]; if (!o) continue;
         G[f] = function (this: unknown, ...a: unknown[]) {
           inc('up'); const d = f.startsWith('buffer') ? a[f === 'bufferSubData' ? 2 : 1] : a[a.length - 1];
-          inc('upb', typeof d === 'number' && f === 'bufferData' ? d : (d as ArrayBufferView | undefined)?.byteLength ?? 0);
+          // bufferSubData(target, offset, src, srcOffset, length): only `length` elements are sent
+          const view = d as ArrayBufferView & { BYTES_PER_ELEMENT?: number } | undefined, len = f === 'bufferSubData' && typeof a[4] === 'number' ? (a[4] as number) * (view?.BYTES_PER_ELEMENT ?? 1) : undefined;
+          inc('upb', typeof d === 'number' && f === 'bufferData' ? d : len ?? view?.byteLength ?? 0);
           return o.apply(this, a);
         };
       }
@@ -42,15 +44,15 @@ export function installCounters() {
     (window as any).setInterval = (...a: Parameters<typeof setInterval>) => { const id = si(...a) as unknown as number; ids.add(id); liveIntervals = ids.size; return id; };
     (window as any).clearInterval = (id: number) => { ids.delete(id); liveIntervals = ids.size; return ci(id); };
     const st = window.setTimeout.bind(window); (window as any).setTimeout = (...a: Parameters<typeof setTimeout>) => { inc('to'); return st(...a); };
-    const raf = window.requestAnimationFrame.bind(window); (window as any).requestAnimationFrame = (cb: FrameRequestCallback) => { inc('raf'); return raf(cb); };
+    // frame interval from the page's own rAF callbacks (no loop of our own: the first callback of each frame timestamp counts)
+    const raf = window.requestAnimationFrame.bind(window);
+    (window as any).requestAnimationFrame = (cb: FrameRequestCallback) => { inc('raf'); return raf(t => { if (t !== lastFrameT) { if (lastFrameT) { const d = t - lastFrameT; frames++; frameMs += d; if (d > maxFrame) maxFrame = d; } lastFrameT = t; } cb(t); }); };
     const WS = WebSocket.prototype as any, add = WS.addEventListener;
     WS.addEventListener = function (this: WebSocket, t: string, l: any, ...r: unknown[]) { if (t !== 'message' || !l) return add.call(this, t, l, ...r); return add.call(this, t, (e: MessageEvent) => { inc('ws'); inc('wsb', (e.data as ArrayBuffer)?.byteLength ?? 0); return typeof l === 'function' ? l.call(this, e) : l.handleEvent(e); }, ...r); };
     const om = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
     if (om?.set && om.get) Object.defineProperty(WebSocket.prototype, 'onmessage', { configurable: true, enumerable: om.enumerable, get() { return om.get!.call(this); },
       set(h: ((e: MessageEvent) => unknown) | null) { om.set!.call(this, h ? function (this: WebSocket, e: MessageEvent) { inc('ws'); inc('wsb', (e.data as ArrayBuffer)?.byteLength ?? 0); return h.call(this, e); } : null); } });
     const pm = Worker.prototype.postMessage; Worker.prototype.postMessage = function (this: Worker, ...a: unknown[]) { inc('wp'); return (pm as any).apply(this, a); };
-    const frame = (t: number) => { if (lastFrameT) { const d = t - lastFrameT; frames++; frameMs += d; if (d > maxFrame) maxFrame = d; } lastFrameT = t; raf(frame); };
-    raf(frame);
   } catch { /* diagnostics only */ }
 }
 

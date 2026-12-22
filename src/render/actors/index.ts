@@ -46,6 +46,8 @@ export interface ActorInput {
 /** One uploaded actor model (a vertex buffer posed per frame). */
 interface Gpu {
   mesh: DecodedModel; lit: LocMesh; data: Uint8Array; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; vertexCount: number; opaqueCount: number;
+  /** positions only (attribute 0): a new pose uploads these 12 of the 36 bytes per vertex; the interleaved `vbo` only when the alpha byte changes */
+  posVbo: WebGLBuffer; pos: Float32Array;
   labels: number[][]; pose: { x: Int32Array; y: Int32Array; z: Int32Array }; posedKey: number;
   /** face drawn at each corner triple (opaque faces first, then blended) */
   faceOf: Int32Array;
@@ -231,14 +233,19 @@ export class ActorSystem {
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     const S = VERTEX_STRIDE;
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
+    const f32 = new Float32Array(data.buffer, data.byteOffset, data.byteLength >> 2), pos = new Float32Array(w.count * 3);
+    for (let i = 0; i < w.count; i++) { pos[i * 3] = f32[i * 9]; pos[i * 3 + 1] = f32[i * 9 + 1]; pos[i * 3 + 2] = f32[i * 9 + 2]; }
+    const posVbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, posVbo); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
     gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, S, 20);
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    return { mesh, lit, data, vao, vbo, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
+    return { mesh, lit, data, vao, vbo, posVbo, pos, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
   }
 
   /** NPC stand/walk/run sequences: the BAS from NPC opcode 127 (623 stores them there), else the legacy stand/walk seq opcodes. */
@@ -247,7 +254,7 @@ export class ActorSystem {
     return { idle: bas && bas.idle >= 0 ? bas.idle : n.standSeq, walk: bas && bas.walk >= 0 ? bas.walk : n.walkSeq, run: bas?.run ?? -1 };
   }
 
-  private freeGpu(g: Gpu) { this.gl.deleteVertexArray(g.vao); this.gl.deleteBuffer(g.vbo); }
+  private freeGpu(g: Gpu) { this.gl.deleteVertexArray(g.vao); this.gl.deleteBuffer(g.vbo); this.gl.deleteBuffer(g.posVbo); }
   private freeModels(e: Entry) {
     if (e.baseGpu) this.freeGpu(e.baseGpu);
     for (const v of e.variants.values()) if (v && v !== e.baseGpu) this.freeGpu(v);
@@ -304,7 +311,7 @@ export class ActorSystem {
   }
 
   /** Advances movement + animation and uploads re-posed vertices. Call once per rendered frame. */
-  update(now: number) {
+  update(now: number, focus?: { x: number; y: number; r: number }) {
     if (!this.lastNow) this.lastNow = now;
     // exponential approach of the facing: 0.192 of the remaining angle per 16 ms, scaled to the real frame interval
     const turnBlend = 1 - Math.pow(1 - 0.012 * 16, Math.max(0, now - this.lastNow) / 16);
@@ -373,6 +380,7 @@ export class ActorSystem {
         if (sk !== e.soundKey) { e.soundKey = sk; frameSoundHook.sink(seq, frame, { self: e.input.id === 'self', x: Math.floor(e.x + ((e.models?.size ?? 1) - 1) / 2), y: Math.floor(e.y + ((e.models?.size ?? 1) - 1) / 2), plane: e.input.plane ?? 0 }); }
       }
       if (fk === e.lastFrame) continue;
+      if (focus && Math.hypot(e.x - focus.x, e.y - focus.y) > focus.r) continue; // out of reach: posed again when it comes back (lastFrame unchanged)
       e.lastFrame = fk;
       const fr = this.anims.frame(seq.frameIds[frame]);
       const gl = this.gl;
@@ -381,14 +389,16 @@ export class ActorSystem {
         if (alphaFrame && !gpu.ap) { const n = gpu.mesh.a.length, base = new Uint8Array(n); if (gpu.mesh.alphas) for (let i = 0; i < n; i++) base[i] = gpu.mesh.alphas[i] & 255; gpu.ap = { base, faceLabels: faceLabelsOf(gpu.mesh), alpha: new Uint8Array(n) }; }
         poseModel(gpu.mesh, fr, gpu.labels, gpu.pose, alphaFrame ? gpu.ap : undefined);
         gpu.posedKey = fk;
-        const f32 = new Float32Array(gpu.data.buffer, gpu.data.byteOffset, gpu.data.byteLength >> 2), corner = gpu.lit.corner;
-        for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 9; f32[w] = gpu.pose.x[v]; f32[w + 1] = -gpu.pose.y[v]; f32[w + 2] = -gpu.pose.z[v]; }
-        if (alphaFrame || gpu.alphaLive) { // vertex alpha byte (offset 19): 255 = opaque, from the model's transparency byte (0 = opaque)
+        const pos = gpu.pos, corner = gpu.lit.corner;
+        for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 3; pos[w] = gpu.pose.x[v]; pos[w + 1] = -gpu.pose.y[v]; pos[w + 2] = -gpu.pose.z[v]; }
+        const alphaChanged = alphaFrame || gpu.alphaLive;
+        if (alphaChanged) { // vertex alpha byte (offset 19): 255 = opaque, from the model's transparency byte (0 = opaque)
           const src = alphaFrame ? gpu.ap!.alpha : gpu.ap!.base, fo = gpu.faceOf, d = gpu.data;
           for (let o = 0; o < fo.length; o++) { const tr = src[fo[o]], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) d[(o * 3 + k) * VERTEX_STRIDE + 19] = a; }
           gpu.alphaLive = alphaFrame;
         }
-        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.data);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
+        if (alphaChanged) { gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.data); }
         this.stats.uploads++;
       }
     }

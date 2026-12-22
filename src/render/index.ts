@@ -567,7 +567,8 @@ export class SceneRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
-    this.actors.update(timeMs);
+    // actors beyond the draw reach of the followed player are not re-posed (they are fogged out); they catch up when they come into range
+    this.actors.update(timeMs, this.freeCamera ? undefined : { x: this.camera.x, y: this.camera.y, r: this.reachTiles + 2 });
     this.fx()?.update(timeMs);
     this.cameraHook?.(timeMs);
     // camera

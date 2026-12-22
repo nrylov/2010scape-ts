@@ -262,6 +262,7 @@ export class Login623 {
     /** Show or hide the login screens (hidden while in the world). Key capture stops while hidden. */
     setVisible(visible: boolean) {
         this.ui.canvas.style.display = visible ? "" : "none";
+        this.ui.setPaused(!visible);
         if (visible) { window.addEventListener("keydown", this.onKeyDown, true); window.addEventListener("keypress", this.onKeyPress, true); }
         else { window.removeEventListener("keydown", this.onKeyDown, true); window.removeEventListener("keypress", this.onKeyPress, true); }
     }

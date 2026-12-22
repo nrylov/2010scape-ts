@@ -67,6 +67,9 @@ export interface Pose { x: ArrayLike<number>; y: ArrayLike<number>; z: ArrayLike
 /** One drawable copy of a template with its own vertex buffer. */
 export class ModelInstance {
   readonly vao: WebGLVertexArrayObject; private readonly vbo: WebGLBuffer;
+  /** positions only (attribute 0, 12 bytes per vertex): a pose re-uploads this third of the vertex, the interleaved rest only when normals
+   *  (`mat`) or the animated alpha byte change */
+  private readonly posVbo: WebGLBuffer; private readonly pos: Float32Array;
   private readonly data: Uint8Array; private readonly f32: Float32Array; private readonly i8: Int8Array;
   private disposed = false;
   constructor(private readonly gl: WebGL2RenderingContext, readonly tpl: ModelTemplate) {
@@ -76,7 +79,12 @@ export class ModelInstance {
     this.vao = gl.createVertexArray()!; this.vbo = gl.createBuffer()!;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferData(gl.ARRAY_BUFFER, this.data, gl.DYNAMIC_DRAW);
     const S = VERTEX_STRIDE;
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
+    this.pos = new Float32Array(tpl.vertexCount * 3);
+    for (let i = 0; i < tpl.vertexCount; i++) { this.pos[i * 3] = this.f32[i * 9]; this.pos[i * 3 + 1] = this.f32[i * 9 + 1]; this.pos[i * 3 + 2] = this.f32[i * 9 + 2]; }
+    this.posVbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posVbo); gl.bufferData(gl.ARRAY_BUFFER, this.pos, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, S, 12);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
     gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, S, 20);
@@ -91,7 +99,7 @@ export class ModelInstance {
    * `post` adjusts a GL-axis position in place (terrain contouring of animated locs).
    */
   upload(pose?: Pose, mat?: ArrayLike<number>, post?: (out: number[], v: number) => void, faceAlpha?: ArrayLike<number>) {
-    const t = this.tpl, c = t.corner, f = this.f32, base = t.base;
+    const t = this.tpl, c = t.corner, base = t.base;
     const px = pose?.x ?? base.x, py = pose?.y ?? base.y, pz = pose?.z ?? base.z;
     const out = [0, 0, 0];
     for (let i = 0; i < c.length; i++) {
@@ -99,7 +107,7 @@ export class ModelInstance {
       let x = px[v], y = -py[v], z = -pz[v];
       if (mat) { const nx = mat[0] * x + mat[1] * y + mat[2] * z, ny = mat[3] * x + mat[4] * y + mat[5] * z, nz = mat[6] * x + mat[7] * y + mat[8] * z; x = nx; y = ny; z = nz; }
       if (post) { out[0] = x; out[1] = y; out[2] = z; post(out, v); x = out[0]; y = out[1]; z = out[2]; }
-      f[w] = x; f[w + 1] = y; f[w + 2] = z;
+      const q = i * 3; this.pos[q] = x; this.pos[q + 1] = y; this.pos[q + 2] = z;
       if (mat) {
         const b = (w + 3) * 4, ox = t.data[b] << 24 >> 24, oy = t.data[b + 1] << 24 >> 24, oz = t.data[b + 2] << 24 >> 24;
         this.i8[b] = Math.round(mat[0] * ox + mat[1] * oy + mat[2] * oz); this.i8[b + 1] = Math.round(mat[3] * ox + mat[4] * oy + mat[5] * oz); this.i8[b + 2] = Math.round(mat[6] * ox + mat[7] * oy + mat[8] * oz);
@@ -107,7 +115,8 @@ export class ModelInstance {
     }
     const fo = t.faceOf;
     if (fo) for (let o = 0; o < fo.length; o++) { const f = fo[o], tr = faceAlpha ? faceAlpha[f] : t.baseAlpha![f], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) this.data[(o * 3 + k) * 36 + 19] = a; }
-    const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data);
+    const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.pos);
+    if (mat || fo) { gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data); } // normals / alpha byte changed
   }
 
   /**
@@ -124,5 +133,5 @@ export class ModelInstance {
   }
   hasPass(pass: number) { return this.tpl.faceOf ? this.tpl.vertexCount > 0 : pass === 0 ? this.tpl.opaqueCount > 0 : this.tpl.vertexCount > this.tpl.opaqueCount; }
 
-  free() { if (this.disposed) return; this.disposed = true; this.gl.deleteVertexArray(this.vao); this.gl.deleteBuffer(this.vbo); }
+  free() { if (this.disposed) return; this.disposed = true; this.gl.deleteVertexArray(this.vao); this.gl.deleteBuffer(this.vbo); this.gl.deleteBuffer(this.posVbo); }
 }

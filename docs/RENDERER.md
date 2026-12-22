@@ -209,6 +209,17 @@ diag samples now carry `c` counters (`src/debug/counters.ts`): live GL textures 
 canvases created / live / Mpx in the DOM, ImageBitmaps, object URLs, intervals, timeouts / rAF / WebSocket messages / worker posts per s, DOM
 nodes, audio state / chunks / underruns, mean and max frame interval; samples every 5 s after the first 40 s.
 
+Per-frame uploads (phone sid 0cse61e9: `upS` 550-585/s, `upKBs` 60-68 MB/s while standing). Tallied by call site (dev server, 10 s standing
+in Lumbridge, iPhone profile): actor poses 517/s 40 MB/s, animated locs 778/s 30 MB/s, particles 60/s (the counter over-counted these: it took
+the whole source array of `bufferSubData(..., srcOffset, length)`; fixed). Poses were already uploaded only when the animation frame changes;
+what changed: actors and animated-loc instances keep positions in their own buffer (attribute 0, 12 of the 36 bytes per vertex) and upload
+the interleaved buffer only when normals (`mat`) or the animated alpha byte change; actors beyond the draw reach of the followed player and
+animated locs beyond the (lean-capped) draw distance are not re-posed; particle views/corners are no longer allocated per frame. Result:
+mobile 96 -> 26 MB/s, desktop ~70 -> 30 MB/s (about 1000 small uploads/s remain: CPU skinning of every animation frame change, as the
+original GL client does; GPU skinning would remove them). rAF: the hidden login interface kept its own loop in the world (Rs623Ui.setPaused,
+Login623.setVisible), and the counters' own loop is gone: 180 -> 120 rAF callbacks/s (3D view + game interface). Canvas creations while
+playing are glyph/sprite cache misses (painter glyphs per colour, click-cross sprites), ~1-2/s when interacting.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

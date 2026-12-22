@@ -45,7 +45,8 @@ SceneRenderer.meshCacheLimit = budget.mainMeshes;
 // world entry uses the existing 'safe' preset (persisted like the options-menu choice, which switches it back)
 {
   const crash = installCrumb();
-  installRemoteDiag(params.has('diag') ? params.get('diag') !== '0' : mobile, { mobile, ios, ...budget, maxDpr: budget.maxDpr === Infinity ? 'none' : budget.maxDpr, maxDrawTiles: budget.maxDrawTiles === Infinity ? 'none' : budget.maxDrawTiles, quality: clientPrefs.quality ?? 'high', crashBefore: !!crash });
+  // default: mobile over HTTPS (the official instance's proxy has /__diag; plain-HTTP test previews do not: their 404s would be page errors)
+  installRemoteDiag(params.has('diag') ? params.get('diag') !== '0' : mobile && location.protocol === 'https:', { mobile, ios, ...budget, maxDpr: budget.maxDpr === Infinity ? 'none' : budget.maxDpr, maxDrawTiles: budget.maxDrawTiles === Infinity ? 'none' : budget.maxDrawTiles, quality: clientPrefs.quality ?? 'high', crashBefore: !!crash });
   if (crash) {
     let text = describeCrash(crash);
     if (crash.quality === 'high' && clientPrefs.quality !== 'safe') { clientPrefs.setQuality('safe'); text += ' Graphics switched to Safe mode (Options can switch it back).'; }

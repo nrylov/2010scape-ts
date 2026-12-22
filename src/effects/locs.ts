@@ -3,6 +3,7 @@
  * The scene leaves them out of its baked meshes (`SceneData.animLocs`); here they are posed per frame from the loc sequence, which loops
  * as the client's `wt` loop offset dictates. Vertex transforms replicate `SceneData.buildLocMesh` so the rest pose lines up with the baked one.
  */
+import { budget } from '../render/budget.ts';
 import { GL_CONTRAST_BASE, type SceneData } from '../scene/region.ts';
 import { boundsOf, makeContour, type Contour } from '../scene/contour.ts';
 import type { DecodedModel } from '../scene/model.ts';
@@ -133,7 +134,7 @@ export class AnimatedLocs {
   update(now: number, plane: number, eye?: { x: number; z: number }) {
     if (this.rev !== this.data.animRev) this.sync(now);
     this.draws.length = 0; let ready = 0;
-    const gl = this.gl, reach = 34 * 128;
+    const gl = this.gl, reach = Math.min(34, budget.maxDrawTiles + 2) * 128; // nothing past the (lean-capped) draw distance is posed
     for (const e of this.entities.values()) {
       if (e.state !== 'ready') continue;
       ready++;

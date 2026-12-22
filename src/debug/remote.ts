@@ -1,5 +1,5 @@
 /**
- * Remote diagnostics for device retests (mobile by default, ?diag=1|0): small JSON breadcrumbs POSTed with navigator.sendBeacon to the
+ * Remote diagnostics for device retests (mobile over HTTPS by default, ?diag=1|0): small JSON breadcrumbs POSTed with navigator.sendBeacon to the
  * serving origin's /__diag (tools/official-proxy.ts appends them to a size-capped local/official/logs/diag.log). Beacons are queued by the
  * browser outside the page, so the last phase before the WebContent process dies still arrives. Sent: phase changes and the crumb samples
  * (src/debug/crumb.ts), the previous load's saved crumb (`rs623-crumb-prev`), JS errors, WebGL context loss / restore, page hide / show,

@@ -211,6 +211,7 @@ export class Rs623Ui {
         }
         let lastAnim = 0;
         const loop = (t: number) => {
+            if (this.paused) { this.raf = 0; return; } // hidden layer (the login UI while in the world): no frame loop at all
             this.raf = requestAnimationFrame(loop);
             // Minimap, compass and animated models change without server input: repaint them every frame (the minimap scrolls with the interpolated player position).
             if (t - this.lastKeyAt < 500) this.dirty = true;
@@ -218,6 +219,7 @@ export class Rs623Ui {
             if ((this.dirty || (this.painter.animating && t - lastAnim >= 12)) && (this.runtime.settled || t - lastAnim >= 1000)) { this.dirty = false; lastAnim = t; try { this.paint(); } catch (e) { this.noteError(e); this.dirty = true; } }
         };
         this.raf = requestAnimationFrame(loop);
+        this.resumeLoop = () => { if (!this.raf) this.raf = requestAnimationFrame(loop); };
         this.tickTimer = window.setInterval(() => {
             // The original client cycle is 20 ms; the host tick runs every 30 ms, so derive the clock (op 3300) from time
             // or every cycle-based script (text caret blink, 40-cycle period) would run 1.5x slow.
@@ -351,6 +353,10 @@ export class Rs623Ui {
     /** Requests a repaint (host-driven widget changes). */
     repaint() { this.dirty = true; }
     get isActive() { return this.runtime.state.top >= 0; }
+    private paused = false;
+    private resumeLoop = () => {};
+    /** Stops / restarts the paint loop (Login623.setVisible: the hidden login layer must not run a second rAF loop beside the game's). */
+    setPaused(paused: boolean) { this.paused = paused; if (!paused) { this.dirty = true; this.resumeLoop(); } }
 
     // ---- input ----
     private toLogical(ev: MouseEvent) {

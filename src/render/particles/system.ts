@@ -43,6 +43,7 @@ void main() {
   o_color = vec4(mix(c.rgb, u_fogColor, f), c.a);
 }`;
 
+const CORNERS: readonly (readonly [number, number, number, number])[] = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
 export class ParticleSystem {
   private emitters: Emitter[] = [];
   private defs?: Promise<{ emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> }>;
@@ -50,6 +51,7 @@ export class ParticleSystem {
   private readonly u: Record<string, WebGLUniformLocation | null> = {};
   private readonly vao: WebGLVertexArrayObject; private readonly vbo: WebGLBuffer;
   private buf = new ArrayBuffer(MAX_PARTICLES * 4 * 28);
+  private readonly f32 = new Float32Array(this.buf); private readonly u8 = new Uint8Array(this.buf);
   private lastTick = -1; private total = 0;
   stats = { emitters: 0, particles: 0, drawn: 0 };
 
@@ -264,9 +266,9 @@ export class ParticleSystem {
     this.stats = { emitters: this.emitters.length, particles: live, drawn: items.length };
     if (!items.length) return;
     items.sort((a, b) => b.depth - a.depth);
-    const f = new Float32Array(this.buf), u8 = new Uint8Array(this.buf);
+    const f = this.f32, u8 = this.u8; // views of `buf`, made once (no per-frame typed-array / corner allocations)
     let o = 0;
-    const corners: [number, number, number, number][] = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
+    const corners = CORNERS;
     for (const it of items) {
       const p = it.p, s = Math.max(0, p.size) * SIZE_K, gx = p.x, gy = -p.y, gz = -p.z;
       const k = it.k, cr = Math.max(0, Math.min(255, p.r)) * k[0], cg = Math.max(0, Math.min(255, p.g)) * k[1], cb = Math.max(0, Math.min(255, p.b)) * k[2], ca = Math.max(0, Math.min(255, p.a));
