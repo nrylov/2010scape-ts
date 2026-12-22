@@ -7,6 +7,8 @@ import { SceneRenderer, QUALITY_PRESETS, type Quality } from './render/index.ts'
 import { budget } from './render/budget.ts';
 import type { SceneCache } from './scene/region.ts';
 import { RegionStreamer } from './scene/stream.ts';
+import { LoadingGate } from './scene/gate.ts';
+import { LOADING_BOX, renderLoadingBox } from './loading/box.ts';
 import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
@@ -397,7 +399,7 @@ export class GameView {
     this.applyGraphicsOptions();
     // the 3D canvas stays hidden until the world interface defines the viewport (layout() shows it at its final rect): no frame of a
     // default-sized 300x150 canvas at the stage corner; until then the loading screen covers the expected viewport of the display mode
-    this.showLoading();
+    this.showLoading('full');
     this.layout();
     scene.setFollow(() => { const p = scene.actors.positionOf('self'); return p ? { x: p.x + 0.5, y: p.y + 0.5 } : { x: this.session.world.x + 0.5, y: this.session.world.y + 0.5 }; });
     scene.onFrame = dt => this.frame(dt);
@@ -430,49 +432,48 @@ export class GameView {
     this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
-    await this.revealWhenReady();
   }
-  // ---- loading screen (original: 'Loading - please wait.' on black until the map region's scene is built) ----
-  private loadingEl?: HTMLDivElement; private loadingToken = 0;
-  private showLoading() {
+  // ---- loading screen (src/scene/gate.ts: black for the first scene, a small box over the last picture for a new place, nothing while walking) ----
+  private loadingEl?: HTMLDivElement;
+  readonly gate = new LoadingGate();
+  private showLoading(kind: 'full' | 'box') {
     if (!this.loadingEl) {
       const d = this.loadingEl = document.createElement('div');
-      Object.assign(d.style, { position: 'absolute', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#000', color: '#fff', font: 'bold 13px sans-serif', zIndex: '1', pointerEvents: 'none' });
-      d.innerHTML = '<div>Loading - please wait.</div><div style="margin-top:6px;width:150px;height:18px;border:1px solid #8c1111"><div style="width:100%;height:100%;background:#8c1111"></div></div>';
+      Object.assign(d.style, { position: 'absolute', zIndex: '1', pointerEvents: 'none', display: 'none' });
       this.stage.appendChild(d);
+      void renderLoadingBox(this.ui.runtime.assets).then(c => { Object.assign(c.style, { position: 'absolute', transformOrigin: '0 0', imageRendering: 'pixelated' }); d.appendChild(c); this.placeLoading(); }).catch(e => console.debug('loading box skipped', (e as Error).message));
     }
-    this.loadingEl.style.display = 'flex'; this.placeLoading(); setSliceBudget(LOADING_SLICE_MS);
+    const d = this.loadingEl; if (d.style.display !== 'none' && d.dataset.kind === kind) return;
+    d.dataset.kind = kind; d.style.background = kind === 'full' ? '#000' : 'none'; d.style.zIndex = kind === 'full' ? '1' : '3'; d.style.display = 'block'; this.placeLoading();
   }
   /** The viewport before the world interface reports it: fixed mode's 3D component (512x334 at 4,4 of the 765x503 frame), else the frame. */
   private expectedViewport() { const f = this.frameLayout; return !f ? null : this.mode === 1 ? { x: 4, y: 4, width: 512, height: 334 } : { x: 0, y: 0, width: f.logicalWidth, height: f.logicalHeight }; }
   private placeLoading() {
     const d = this.loadingEl, v = this.viewport ?? this.expectedViewport(), f = this.frameLayout; if (!d || !v || !f) return;
     Object.assign(d.style, { left: `${f.left + v.x * f.scale}px`, top: `${f.top + v.y * f.scale}px`, width: `${v.width * f.scale}px`, height: `${v.height * f.scale}px` });
+    const c = d.firstElementChild as HTMLCanvasElement | null;
+    if (c && isLayoutFill()) { Object.assign(c.style, { left: `${(v.width - c.width) / 2 * f.scale}px`, top: `${v.height / 4 * f.scale}px`, transform: `scale(${f.scale})` }); return; } // phones: the corner belongs to the touch buttons and the chat
+    // the box is anchored to the client frame (4,3), so inside the fixed viewport it sits at its corner
+    if (c) Object.assign(c.style, { left: `${Math.max(0, LOADING_BOX.x - v.x) * f.scale}px`, top: `${Math.max(0, LOADING_BOX.y - v.y) * f.scale}px`, transform: `scale(${f.scale})` });
   }
-  /**
-   * Loading gate (src/scene/stream.ts missingNear): the loading screen covers the 3D view while any square within the visible radius of the
-   * player (every camera direction) still has a render level to mesh, or a region packet's near squares are not built yet (teleports). It is
-   * shown only when needed (a region packet whose near squares are already meshed does not flash it) and hidden after a complete frame.
-   * Checked synchronously on every world update, so a teleport never renders a frame of the old/empty scene at the new position.
-   */
-  private gating = false;
+  private readonly missing = (radius?: number) => this.stream?.missingNear(radius) ?? 1;
+  private revealing = false;
+  /** Checked on every world update (a teleport never draws the old scene at the new position) and every frame while something is missing. */
   private gateCheck() {
-    const stream = this.stream; if (!stream || this.gating) return;
-    if (this.loadingEl?.style.display !== 'none' || stream.missingNear() > 0) void this.revealWhenReady();
-  }
-  private async revealWhenReady() {
-    const token = ++this.loadingToken, stream = this.stream; if (!stream) return;
-    this.gating = true;
-    try {
-      const t0 = performance.now(), frame = () => new Promise<void>(r => requestAnimationFrame(() => r()));
-      while (token === this.loadingToken && performance.now() - t0 < 20000 && stream.missingNear() > 0) {
-        if (this.loadingEl?.style.display === 'none') this.showLoading();
-        await frame();
+    const stream = this.stream, scene = this.scene, w = this.session.world; if (!stream || !scene) return;
+    const before = this.gate.mode, mode = this.gate.update({ x: w.x, y: w.y, dynamic: !!w.lastRebuild?.dynamic, missing: this.missing, now: performance.now() });
+    if (mode === before && before !== 'full') return;
+    scene.frozen = mode === 'freeze';
+    if (mode === 'full') { this.showLoading('full'); setSliceBudget(LOADING_SLICE_MS); }
+    else if (mode === 'freeze') { this.showLoading('box'); setSliceBudget(LOADING_SLICE_MS); }
+    else {
+      setSliceBudget();
+      if (mode === 'live') this.showLoading('box');
+      else if (!this.revealing) { // the cover goes after one complete frame was drawn behind it
+        this.revealing = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => { this.revealing = false; if (this.gate.mode === 'none' && this.loadingEl) this.loadingEl.style.display = 'none'; }));
       }
-      if (this.loadingEl?.style.display !== 'none') await frame(); // one frame drawn with the complete scene behind the overlay
-      if (token === this.loadingToken && this.loadingEl && stream.missingNear() === 0 || performance.now() - t0 >= 20000) { if (this.loadingEl) this.loadingEl.style.display = 'none'; setSliceBudget(); }
-    } finally { if (token === this.loadingToken) this.gating = false; }
-    if (token === this.loadingToken && stream.missingNear() > 0) this.gateCheck(); // something left the radius complete during the last frame
+    }
   }
   private off2?: () => void;
   private minimapPlane = 0;
@@ -495,7 +496,9 @@ export class GameView {
   /** Per-frame: built-in arrow-key camera, then plugins (which may claim/adjust the camera), then apply to the renderer. */
   private frame(dt: number) {
     this.frameDt = dt;
+    if (this.gate.mode !== 'none') this.gateCheck();
     this.gateSync();
+    if (this.scene?.frozen) return; // overlays stay with the held picture
     this.hitsplats.frame(performance.now());
     this.headIcons.frame();
     this.overhead.frame(performance.now());
