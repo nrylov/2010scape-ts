@@ -3,7 +3,7 @@ import { GestureMachine } from '../src/mobile/gestures.ts';
 import { resolveMobile } from '../src/mobile/mode.ts';
 import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
 import { computeLayout, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
-import { frameBoxes, RAIL, MobileFrame, type FrameConfig } from '../src/mobile/frame.ts';
+import { frameBoxes, railCell, RAIL, MINIMAP_W, MINIMAP_H, MobileFrame, type FrameConfig, type Box } from '../src/mobile/frame.ts';
 import { resolveHitSlop } from '../src/mobile/hitslop.ts';
 import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
@@ -121,7 +121,8 @@ describe('layout', () => {
     const B = frameBoxes(1117, 503, cfg({}), { modalOpen: false, chatModalOpen: false });
     expect(B.bar).toEqual({ x: 80, y: 0, w: 519, h: 23 }); expect(B.chat.y).toBe(23);
     expect(B.stones.x + B.stones.w).toBeLessThanOrEqual(1117 - 30); expect(B.stones.y + B.stones.h).toBeLessThanOrEqual(503 - 20);
-    expect(B.stones.h).toBe(8 * 37); expect(B.panel.x + B.panel.w).toBeLessThan(B.stones.x);
+    expect(B.rail).toEqual({ cols: 4, rows: 4, cw: 42, ch: 42 }); expect(B.stones.y).toBeGreaterThanOrEqual(186); // under the minimap
+    expect(B.panel.x + B.panel.w).toBeLessThan(B.stones.x);
     expect(B.panelShown).toBe(false); expect(B.chatShown).toBe(true);
     const M = frameBoxes(1117, 503, cfg({}), { modalOpen: true, chatModalOpen: false });
     expect(M.panelShown).toBe(true); expect(M.chatShown).toBe(false); // the modal is painted under the chat: the chat makes way
@@ -134,17 +135,46 @@ describe('layout', () => {
     expect(B.stones.y + B.stones.h).toBeLessThan(B.chat.y); expect(B.panel.y + B.panel.h).toBe(B.stones.y + B.stones.h);
     expect(B.modal.y + B.modal.h).toBeLessThan(B.stones.y); expect(B.modal.x).toBe(11); expect(B.modal.y).toBeGreaterThanOrEqual(32);
   });
-  test('stone rail: every original stone once, layers move together keeping their offset inside the cell', () => {
+  test('stone rail: Scorpia order in two columns, or the same pairs as 4 x 4', () => {
     expect(new Set(RAIL.flat()).size).toBe(16);
-    const att = new Map<number, number>(), f = new MobileFrame(att);
-    const mk = (id: number, parent: number, x: number, y: number, w = 30, h = 37, xMode = 2, yMode = 2) => ({ id: (746 << 16) | id, parent, childIndex: -1, rawX: x, rawY: y, rawWidth: w, rawHeight: h, xMode, yMode, widthMode: 0, heightMode: 0, layout: { x: 0, y: 0, width: w, height: h, aspectWidth: 1, aspectHeight: 1 } }) as never;
+    // column 1 from Inventory, column 2 from Stats; Settings (Options) in row 7 as Scorpia's wrench
+    expect(RAIL[0].slice(0, 6)).toEqual([4, 5, 6, 7, 0, 2]); expect(RAIL[1].slice(0, 7)).toEqual([1, 13, 14, 11, 9, 10, 12]);
+    expect([railCell(4, 2), railCell(1, 2), railCell(0, 2)]).toEqual([{ col: 0, row: 0 }, { col: 1, row: 0 }, { col: 0, row: 4 }]);
+    expect([railCell(4, 4), railCell(1, 4), railCell(0, 4), railCell(12, 4)]).toEqual([{ col: 0, row: 0 }, { col: 1, row: 0 }, { col: 2, row: 0 }, { col: 3, row: 2 }]);
+    expect(new Set(RAIL.flat().map(i => JSON.stringify(railCell(i, 4)))).size).toBe(16);
+  });
+  test('stone layers move to their cell: backgrounds fill it, icons scale about its centre', () => {
+    const f = new MobileFrame(new Map<number, number>());
+    const mk = (id: number, parent: number, x: number, y: number, w = 30, h = 37) => ({ id: (746 << 16) | id, parent, childIndex: -1, rawX: x, rawY: y, rawWidth: w, rawHeight: h, xMode: 0, yMode: 0, widthMode: 0, heightMode: 0, layout: { x: 0, y: 0, width: w, height: h, aspectWidth: 1, aspectHeight: 1 } }) as never;
+    f.configure({ k: 1.2 });
     const block = mk(16, -1, 0, 0, 240, 74); (block as any).layout = layoutWidget(block, 1117, 503); f.adjust(block, 1117, 503);
-    // Inventory: stone 36+4 (raw 90,37 -> native 120,0), icon 20+4 (raw 94,43 -> native 124,9)
-    const st = mk(40, (746 << 16) | 18, 90, 37), ic = mk(24, (746 << 16) | 19, 94, 43, 22, 22);
-    f.adjust(st, 60, 296); f.adjust(ic, 60, 296);
-    expect([(st as any).layout.x, (st as any).layout.y]).toEqual([0, 0]); // rail column 1, row 1
-    expect([(ic as any).layout.x, (ic as any).layout.y]).toEqual([4, 9]);
-    expect((block as any).layout).toMatchObject({ width: 60, height: 296 });
+    expect((block as any).layout).toMatchObject({ width: 200, height: 200 }); // 4 x 4 of 50 logical (42 CSS)
+    // Skills (stone 36+1, native 30,0) is the second cell; its icon sits 4,4 into the native 30x37 stone
+    const st = mk(37, (746 << 16) | 18, 30, 0), ic = mk(21, (746 << 16) | 19, 34, 4, 22, 22);
+    f.adjust(st, 200, 200); f.adjust(ic, 200, 200);
+    expect((st as any).layout).toMatchObject({ x: 50, y: 0, width: 50, height: 50 });
+    expect((ic as any).layout).toMatchObject({ x: 60, y: 5, width: 30, height: 30 });
+    expect(f.stretch(st)).toBe(true); expect(f.stretch(block)).toBe(false);
+  });
+  test('no stone overlap on any screen, safe area or interface size', () => {
+    const screens: [number, number, number[]][] = [[360, 640, [24, 0, 16, 0]], [375, 667, [20, 0, 0, 0]], [412, 915, [24, 0, 16, 0]], [440, 956, [62, 0, 34, 0]],
+      [640, 360, [0, 24, 16, 0]], [667, 375, [0, 0, 0, 0]], [852, 393, [0, 59, 21, 59]], [915, 412, [0, 24, 16, 0]], [956, 440, [0, 62, 21, 62]], [1024, 768, [0, 0, 0, 0]], [768, 1024, [20, 0, 0, 0]]];
+    const meet = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const [w, h, [t, r, b, l]] of screens) for (const size of [0.85, 1, 1.15]) {
+      const d = mobileUiDensity(w, h, size), W = Math.floor(w * d), H = Math.floor(h * d), ins = logicalInsets({ top: t, right: r, bottom: b, left: l }, d);
+      const orientation = w >= h ? 'landscape' : 'portrait';
+      const c: FrameConfig = { orientation, k: d, insets: ins, leftReserve: orientation === 'landscape' ? Math.ceil(48 * d) : 0, panelOpen: true, chatOpen: true };
+      for (const modalOpen of [false, true]) {
+        const B = frameBoxes(W, H, c, { modalOpen, chatModalOpen: false }), at = `${w}x${h} size ${size} modal ${modalOpen} ${JSON.stringify(B.rail)}`;
+        const minimap: Box = { x: W - ins.right - MINIMAP_W, y: ins.top, w: MINIMAP_W, h: MINIMAP_H };
+        const others: [string, Box][] = [['minimap', minimap], ['panel', B.panel], ...(B.chatShown ? [['chat', B.chat], ['bar', B.bar]] as [string, Box][] : [['bar', B.bar] as [string, Box]])];
+        for (const [name, o] of others) expect(`${at} ${name} ${meet(B.stones, o)}`).toBe(`${at} ${name} false`);
+        expect(`${at} panel/minimap ${meet(B.panel, minimap)}`).toBe(`${at} panel/minimap false`);
+        const s = B.stones; expect(s.x >= ins.left && s.y >= ins.top && s.x + s.w <= W - ins.right && s.y + s.h <= H - ins.bottom).toBe(true);
+        // touch target in CSS px: 40+ on current phones, never below what a small phone with a modal open leaves (the 623 stone, ~22x27)
+        if (!modalOpen) { expect(B.rail.cw / d).toBeGreaterThanOrEqual(34); expect(B.rail.ch / d).toBeGreaterThanOrEqual(34); }
+      }
+    }
   });
   test('shell buttons: a 44 px pitch column, top-left in landscape (chat to their right), above the chat in portrait', () => {
     const L = shellButtons(956, 440, { top: 0, right: 62, bottom: 21, left: 62 }, 4);

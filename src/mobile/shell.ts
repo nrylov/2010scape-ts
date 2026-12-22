@@ -165,7 +165,7 @@ export class MobileShell {
       if (!this.frame) { this.frame = new MobileFrame(ui.runtime.state.attachments); this.frameUi = ui; this.frame.configure({ panelOpen: this.panelOpen }); }
       const r = ui.canvas.getBoundingClientRect(), k = ui.canvas.width / Math.max(1, r.width);
       const lay = shellButtons(W, H, ins, this.visibleButtons().length);
-      const changed = this.frame.configure({ orientation: lay.orientation, insets: logicalInsets(ins, k), leftReserve: Math.ceil(lay.leftReserveCss * k), panelOpen: this.panelOpen, chatOpen: this.prefs.chat });
+      const changed = this.frame.configure({ k, orientation: lay.orientation, insets: logicalInsets(ins, k), leftReserve: Math.ceil(lay.leftReserveCss * k), panelOpen: this.panelOpen, chatOpen: this.prefs.chat });
       if (ui.runtime.state.presentation !== this.frame) { ui.runtime.state.setPresentation(this.frame); ui.repaint(); }
       else if (changed) { ui.runtime.state.relayout(); ui.repaint(); }
       const B = this.frame.current;

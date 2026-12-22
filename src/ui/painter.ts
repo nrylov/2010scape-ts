@@ -297,7 +297,7 @@ export class Painter {
         if ((w.outline > 0 || w.shadow !== 0) && !w.tiled) { const o = this.outlined(w.sprite, sheet, f, w.outline, w.shadow); f = o.frame; fc = o.canvas; }
         ctx.globalAlpha = alpha;
         ctx.imageSmoothingEnabled = false;
-        if (w.tiled) {
+        if (w.tiled && !this.s.state.presentation?.stretch?.(w)) {
             ctx.save(); ctx.beginPath(); ctx.rect(x, y, ww, hh); ctx.clip();
             const fh = w.flipHorizontal, fv = w.flipVertical;
             for (let ty = y; ty < y + hh; ty += sheet.height) for (let tx = x; tx < x + ww; tx += sheet.width) {

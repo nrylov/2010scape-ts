@@ -37,6 +37,8 @@ export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, W
 export interface LayoutPresentation {
   adjust(widget: WidgetInstance, parentWidth: number, parentHeight: number): void;
   hidden(widget: WidgetInstance): boolean;
+  /** a tiled sprite is drawn once, scaled to the widget, instead of repeated */
+  stretch?(widget: WidgetInstance): boolean;
 }
 function instantiate(definition: WidgetDefinition, childIndex = -1): WidgetInstance {
   const d = structuredClone(definition);

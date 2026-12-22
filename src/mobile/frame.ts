@@ -24,15 +24,46 @@ export const PANEL_W = 200, PANEL_H = 271, MODAL_W = 512, MODAL_H = 334, CHAT_W 
 const GAP = 3;
 
 /**
- * Rail order: column 1 (nearest the panel) the "high-intensity" panels as in OSRS Mobile, column 2 the laid-back ones. Values are the
- * native stone indices (0 Combat Styles, 1 Stats, 2 Quest List, 3 Achievements, 4 Inventory, 5 Worn Equipment, 6 Prayer, 7 Magic,
- * 8 Objectives, 9 Friends, 10 Ignore, 11 Clan Chat, 12 Options, 13 Emotes, 14 Music, 15 Notes).
+ * Rail order, after Scorpia's mobile client (the two stone columns of OSRS toplevel_osm 601:50, read from its phone screenshots):
+ * column 1 (nearest the panel) Inventory, Worn Equipment, Prayer, Magic, Combat, Quests, (collapse button: Achievements here);
+ * column 2 Skills, Emotes, Music, Clan Chat, Friends, (account management: Ignore here), Settings. Objectives and Notes, which have no
+ * counterpart, fill the eighth row. Values are the native stone indices (0 Combat Styles, 1 Stats, 2 Quest List, 3 Achievements,
+ * 4 Inventory, 5 Worn Equipment, 6 Prayer, 7 Magic, 8 Objectives, 9 Friends, 10 Ignore, 11 Clan Chat, 12 Options, 13 Emotes,
+ * 14 Music, 15 Notes).
  */
-export const RAIL: readonly (readonly number[])[] = [[4, 5, 6, 7, 0, 1, 2, 8], [9, 11, 10, 12, 13, 14, 15, 3]];
+export const RAIL: readonly (readonly number[])[] = [[4, 5, 6, 7, 0, 2, 3, 8], [1, 13, 14, 11, 9, 10, 12, 15]];
+/** Position of each stone in the two-column order: [column, row]. */
 const SLOT = (() => { const m = new Map<number, { col: number; row: number }>(); RAIL.forEach((col, c) => col.forEach((i, r) => m.set(i, { col: c, row: r }))); return m; })();
+/** Cell of stone `i` in a rail of `cols` columns (2: as listed; 4: rows 5..8 become a second pair of columns to the right). */
+export function railCell(i: number, cols: 2 | 4): { col: number; row: number } {
+  const { col, row } = SLOT.get(i)!;
+  return cols === 2 ? { col, row } : { col: col + 2 * Math.floor(row / 4), row: row % 4 };
+}
+
+/** Stone touch target (CSS px, Scorpia / OSRS Mobile size), independent of the interface size; smallest sizes accepted before the rail changes shape. */
+export const STONE_CSS = 42, STONE_MIN_H_CSS = 38, STONE_MIN_W_CSS = 34;
+/** Native size of the minimap block (746:9: minimap, compass, orbs, world map and Exit buttons), anchored top-right. */
+export const MINIMAP_W = 239, MINIMAP_H = 186;
+
+export interface Rail { cols: 2 | 4; rows: number; cw: number; ch: number }
+
+/**
+ * Shape of the stone rail (all logical px; `k` = logical px per CSS px): two columns of 8 when the screen is high enough below the
+ * minimap, else 4 x 4; cells are STONE_CSS square where there is room. `height` is what is free between minimap and the rail's floor,
+ * `width` what the rail may take while a main modal still fits beside it (ignored when even STONE_MIN_W_CSS would not).
+ */
+export function railShape(height: number, width: number, k: number): Rail {
+  const t = Math.round(STONE_CSS * k);
+  const cols: 2 | 4 = Math.min(t, Math.floor(height / ROWS)) >= Math.floor(STONE_MIN_H_CSS * k) ? 2 : 4;
+  const rows = 16 / cols, ch = Math.min(t, Math.floor(height / rows));
+  const fit = Math.floor(width / cols), cw = fit >= Math.floor(STONE_MIN_W_CSS * k) ? Math.min(t, fit) : t;
+  return { cols, rows, cw, ch };
+}
 
 export interface FrameConfig {
   orientation: 'landscape' | 'portrait';
+  /** logical (interface) pixels per CSS pixel: sizes the stones independently of the interface size */
+  k?: number;
   /** safe-area insets in logical (interface) pixels */
   insets: { top: number; right: number; bottom: number; left: number };
   /** logical width kept free at the left edge for the shell buttons (landscape: left of the chat) */
@@ -42,41 +73,54 @@ export interface FrameConfig {
   chatOpen: boolean;
 }
 
-export interface FrameBoxes { modal: Box; stones: Box; panel: Box; chat: Box; bar: Box; split: Box; panelShown: boolean; chatShown: boolean }
+export interface FrameBoxes { rail: Rail; modal: Box; stones: Box; panel: Box; chat: Box; bar: Box; split: Box; panelShown: boolean; chatShown: boolean }
 export interface Box { x: number; y: number; w: number; h: number }
 export interface FrameState { modalOpen: boolean; chatModalOpen: boolean }
 
 /** Pure geometry of the mobile frame for a canvas of `W` x `H` logical pixels (unit tested). */
 export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameState): FrameBoxes {
-  const I = cfg.insets, l = I.left, t = I.top, r = W - I.right, b = H - I.bottom;
-  const sw = 2 * STONE_W, sh = ROWS * STONE_H;
+  const I = cfg.insets, l = I.left, t = I.top, r = W - I.right, b = H - I.bottom, k = cfg.k ?? 1;
   // a main modal brings the side panel with it (bank, shop and trade put their own inventory into the panel)
   const panelShown = cfg.panelOpen || st.modalOpen;
   let chatShown = cfg.chatOpen || st.chatModalOpen;
+  const mmBottom = t + MINIMAP_H + GAP;
+  const box = (rail: Rail) => ({ w: rail.cols * rail.cw, h: rail.rows * rail.ch });
   if (cfg.orientation === 'landscape') {
+    const cx = l + cfg.leftReserve;
+    // width left for the rail when a main modal and the side panel stand beside it
+    const beside = r - cx - PANEL_W - MODAL_W - 3 * GAP;
+    let rail = railShape(b - GAP - mmBottom, beside, k);
+    // a modal that does not fit beside the big rail gets the compact two-column one while it is open
+    if (st.modalOpen && box(rail).w > beside) rail = { cols: 2, rows: ROWS, cw: STONE_W, ch: Math.min(STONE_H, Math.floor((b - GAP - mmBottom) / ROWS)) };
+    const { w: sw, h: sh } = box(rail);
     const stones = { x: r - sw - GAP, y: b - sh - GAP, w: sw, h: sh };
     const panel = { x: stones.x - PANEL_W - GAP, y: b - PANEL_H - GAP, w: PANEL_W, h: PANEL_H };
-    const cx = l + cfg.leftReserve;
     const bar = { x: cx, y: t, w: CHAT_W, h: BAR_H };
     const chat = { x: cx, y: t + BAR_H, w: CHAT_W, h: CHAT_H };
     // the modal is painted under the chat (component order): the chat makes way for it unless a dialogue lives in the chat
     if (st.modalOpen && !st.chatModalOpen) chatShown = false;
-    const right = (panelShown ? panel.x : stones.x) - GAP, left = l + cfg.leftReserve;
+    const right = (panelShown ? panel.x : stones.x) - GAP, left = cx;
     const mx = Math.max(l, Math.round(left + (right - left - MODAL_W) / 2)), my = Math.max(t, Math.round(t + (b - t - MODAL_H) / 2));
     const split = { x: cx, y: (chatShown ? chat.y + CHAT_H : t + BAR_H) + GAP, w: 512, h: 69 };
-    return { modal: { x: Math.min(mx, Math.max(l, r - MODAL_W)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+    return { rail, modal: { x: Math.min(mx, Math.max(l, r - MODAL_W)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
   }
   // portrait (Scorpia mobilePortraitFrame.ts): chat at the bottom, stones and panel right above it, modal resting on the panel
   const cx = Math.max(l, Math.round((W - CHAT_W) / 2));
   const bar = { x: cx, y: b - BAR_H, w: CHAT_W, h: BAR_H };
   const chat = { x: cx, y: bar.y - CHAT_H, w: CHAT_W, h: CHAT_H };
-  const above = (chatShown ? chat.y : bar.y) - GAP;
+  const floor = () => (chatShown ? chat.y : bar.y) - GAP;
+  // the rail is shaped for the chat open, so it does not change when the chat is toggled
+  let rail = railShape(chat.y - GAP - mmBottom, r - l - PANEL_W - 2 * GAP, k);
+  const modalRoom = () => floor() - box(rail).h - GAP - mmBottom;
+  if (st.modalOpen && modalRoom() < MODAL_H && !st.chatModalOpen) chatShown = false; // the chat makes way for the modal
+  if (st.modalOpen && modalRoom() < MODAL_H && rail.cols === 2) rail = { ...rail, cols: 4, rows: 4 };
+  const above = floor(), { w: sw, h: sh } = box(rail);
   const stones = { x: r - sw - GAP, y: above - sh, w: sw, h: sh };
-  const panel = { x: stones.x - PANEL_W - GAP, y: stones.y + sh - PANEL_H, w: PANEL_W, h: PANEL_H };
+  const panel = { x: stones.x - PANEL_W - GAP, y: above - PANEL_H, w: PANEL_W, h: PANEL_H };
   const centred = Math.round(t + (b - t - MODAL_H) / 2), rest = stones.y - GAP - MODAL_H;
   const my = rest >= t ? Math.min(centred, rest) : Math.max(t, centred);
   const split = { x: cx, y: (chatShown ? chat.y : bar.y) - 69 - GAP, w: 512, h: 69 };
-  return { modal: { x: Math.max(0, Math.round((W - MODAL_W) / 2)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+  return { rail, modal: { x: Math.max(0, Math.round((W - MODAL_W) / 2)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
 }
 
 
@@ -163,16 +207,32 @@ export class MobileFrame implements LayoutPresentation {
       return;
     }
     // stones: the three parallel layers (background, clickable stone, icon) move to the same rail cell
-    const layer = w.parent & 0xffff, first = LAYER_FIRST[layer];
-    if ((w.parent >>> 16) === TOP && first !== undefined && c >= first && c < first + 16) {
-      const i = c - first, slot = SLOT.get(i)!;
+    const i = this.stoneIndex(w);
+    if (i >= 0) {
+      const { rail } = this.boxes!, slot = railCell(i, rail.cols);
       // the layer is laid out against the rail now: lay the widget out again against the native block (2 x 8 at 240x74, or one row
       // of 16 when the scripts chose the wide layout) and keep only its offset inside its 30x37 cell (icons sit about 4,8 into the stone)
       const nat = layoutWidget(w, this.block.w, this.block.h);
       const ox = ((nat.x % STONE_W) + STONE_W) % STONE_W, oy = ((nat.y % STONE_H) + STONE_H) % STONE_H;
-      L.x = slot.col * STONE_W + ox; L.y = slot.row * STONE_H + oy;
+      const x = slot.col * rail.cw, y = slot.row * rail.ch;
+      if ((w.parent & 0xffff) === C.STONE_ICONS) { // icons keep their shape, scaled about the cell's centre
+        const s = Math.min(rail.cw / STONE_W, rail.ch / STONE_H);
+        L.width = Math.round(nat.width * s); L.height = Math.round(nat.height * s);
+        L.x = x + Math.round(rail.cw / 2 + (ox + nat.width / 2 - STONE_W / 2) * s - L.width / 2);
+        L.y = y + Math.round(rail.ch / 2 + (oy + nat.height / 2 - STONE_H / 2) * s - L.height / 2);
+      } else { // background and clickable stone fill the cell: the whole cell is the touch target
+        L.x = x; L.y = y; L.width = rail.cw; L.height = rail.ch;
+      }
     }
   }
+
+  /** Native stone index (0..15) of a background, button or icon widget of the stone block, else -1. */
+  private stoneIndex(w: WidgetInstance): number {
+    const first = LAYER_FIRST[w.parent & 0xffff], c = w.id & 0xffff;
+    return w.parent >>> 16 === TOP && w.id >>> 16 === TOP && w.childIndex < 0 && first !== undefined && c >= first && c < first + 16 ? c - first : -1;
+  }
+  /** The open-tab highlight is a tiled sprite: stretch it over its (larger) cell instead of repeating it. */
+  stretch(w: WidgetInstance): boolean { return this.stoneIndex(w) >= 0; }
 
   hidden(w: WidgetInstance): boolean {
     if (w.id >>> 16 !== TOP || w.childIndex >= 0 || w.parent !== -1 || !this.boxes) return false;
