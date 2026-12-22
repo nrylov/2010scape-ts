@@ -16,6 +16,10 @@ export class LoginScene {
   /** Centre square of the scene currently on the GPU; the cache scripts move the camera to other map regions for later scenes. */
   private centre: readonly [number, number] = TITLE_SQUARE;
   private switching = false;
+  /** A switch could not load its region (server unreachable): the canvas stays dark and the load is retried after this time. */
+  private retryAt = 0;
+  private failed = false;
+  static retryMs = 3000;
   private addZeroKeys(cx: number, cy: number) {
     for (let sx = cx - 1; sx <= cx + 1; sx++) for (let sy = cy - 1; sy <= cy + 1; sy++) if (!this.keys.has((sx << 8) | sy)) this.keys.set((sx << 8) | sy, [0, 0, 0, 0]);
   }
@@ -50,7 +54,7 @@ export class LoginScene {
    */
   release() {
     if (this.released) return;
-    this.released = true; this.ready = false; this.revealed = false; this.switching = false; this.waitingFor = undefined; this.centre = TITLE_SQUARE;
+    this.released = true; this.ready = false; this.revealed = false; this.switching = false; this.failed = false; this.retryAt = 0; this.waitingFor = undefined; this.centre = TITLE_SQUARE;
     this.renderer.dispose();
     // a canvas whose context was lost cannot get a new one: swap in a fresh canvas element with the same placement
     const old = this.canvas, c = document.createElement('canvas');
@@ -77,10 +81,12 @@ export class LoginScene {
       const old = this.renderer.loadedSquares();
       this.waitingFor = [sx, sy];
       await this.renderer.loadRegion(sx, sy, { radius: 1, plane: 0, allPlanes: true });
-      this.centre = [sx, sy];
+      // a load that lost the connection resolves with empty squares: keep what is on the GPU and try again later
+      if (!this.renderer.hasSquare(sx, sy, 0)) throw new Error(`square ${sx}_${sy} did not load`);
+      this.centre = [sx, sy]; this.failed = false;
       for (const k of old) { const ox = k >> 8, oy = k & 255; if (Math.abs(ox - sx) > 1 || Math.abs(oy - sy) > 1) this.renderer.removeSquare(ox, oy); }
-    } catch (e) { console.error('title scene switch failed', e); this.centre = [sx, sy]; }
-    finally { this.waitingFor = undefined; this.switching = false; c.transition = 'opacity 250ms linear'; c.opacity = '1'; }
+    } catch (e) { console.warn('title scene switch failed', e); this.failed = true; this.retryAt = performance.now() + LoginScene.retryMs; }
+    finally { this.waitingFor = undefined; this.switching = false; if (!this.failed) { c.transition = 'opacity 250ms linear'; c.opacity = '1'; } }
   }
   /** Square whose ground level must be on the GPU before the canvas fades in (the rest of the 3x3 streams in while visible). */
   private waitingFor?: [number, number];
@@ -91,7 +97,8 @@ export class LoginScene {
     if (!this.revealed && this.renderer.hasSquare(TITLE_SQUARE[0], TITLE_SQUARE[1], 0)) this.reveal();
     if (!this.switching && this.revealed && this.camera.mode !== 0) {
       const sx = Math.floor(p.x / 512 / 64), sy = Math.floor(p.z / 512 / 64);
-      if (!this.renderer.hasSquare(sx, sy, 0)) void this.switchTo(sx, sy);
+      if (!this.renderer.hasSquare(sx, sy, 0)) { if (performance.now() >= this.retryAt) void this.switchTo(sx, sy); }
+      else if (this.failed) { this.failed = false; this.canvas.style.opacity = '1'; } // the camera is back on a loaded region
     }
     // Mode 0 (cam_reset on the state changes login -> lobby -> login) keeps the last scripted pose until a script moves the camera again:
     // clearing it would draw the renderer's default overhead orbit camera for the frames before the next screen's script runs.

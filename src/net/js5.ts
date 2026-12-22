@@ -67,58 +67,87 @@ export class CacheStream {
   }
 }
 
+/** One WebSocket to the relay with its stream parser and outstanding requests; dead for good once it fails. */
+interface Link {
+  socket?: WebSocket; ready: Promise<void>; dead: boolean;
+  requests: Map<string, { resolve: (bytes: Uint8Array) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  inflight: Map<string, Promise<Uint8Array>>;
+  fail: (error: Error) => void;
+}
+
+/**
+ * The cache connection of a page or worker. A lost socket (server restart, device sleep, network change, request timeout) fails the
+ * requests that were on it; the next request opens a new one, so a client left idle on the title screen keeps loading what it needs.
+ */
 export class CacheConnection {
-  private socket?: WebSocket;
-  private parser: CacheStream;
-  private requests = new Map<string, { resolve: (bytes: Uint8Array) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private link: Link;
+  /** the first connection (callers that only care whether the relay was reachable at all) */
   readonly ready: Promise<void>;
-  private resolveReady!: () => void;
-  private rejectReady!: (error: Error) => void;
   private closed = false;
-  constructor(url: URL | string, private readonly onBytes: (count: number) => void = () => {}, private readonly timeoutMs = 15000) {
-    this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
+  private openedAt = -Infinity;
+  constructor(private readonly url: URL | string, private readonly onBytes: (count: number) => void = () => {}, private readonly timeoutMs = 15000,
+    /** minimum time between two connection attempts */ private readonly retryMs = 1000,
+    private readonly createSocket: (url: URL | string) => WebSocket = u => new WebSocket(u)) {
+    this.link = this.connect();
+    this.ready = this.link.ready;
     this.ready.catch(() => {});
-    let timer: ReturnType<typeof setTimeout>;
-    this.parser = new CacheStream(item => {
-      const key = `${item.archive}:${item.group}`, request = this.requests.get(key);
-      if (!request) throw new Error(`Unrequested cache response ${key}`);
-      clearTimeout(request.timer); this.requests.delete(key); request.resolve(item.container);
-    }, () => { clearTimeout(timer); this.socket!.send(Uint8Array.of(6, 0, 0, 0)); this.resolveReady(); });
-    const ws = this.socket = new WebSocket(url);
-    ws.binaryType = 'arraybuffer';
-    timer = setTimeout(() => this.fail(new Error('Cache handshake timed out')), timeoutMs);
-    ws.onopen = () => ws.send(cacheHandshake());
-    ws.onmessage = event => {
-      try {
-        if (!(event.data instanceof ArrayBuffer)) throw new Error('Cache relay sent a text message');
-        const bytes = new Uint8Array(event.data); this.onBytes(bytes.length); this.parser.receive(bytes);
-      } catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
+  }
+  private connect(): Link {
+    let resolveReady!: () => void, rejectReady!: (error: Error) => void;
+    let timer: ReturnType<typeof setTimeout> | undefined, delay: ReturnType<typeof setTimeout> | undefined;
+    const link: Link = {
+      ready: new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; }), dead: false, requests: new Map(), inflight: new Map(),
+      fail: error => {
+        if (link.dead) return;
+        link.dead = true; clearTimeout(timer); clearTimeout(delay); rejectReady(error);
+        for (const request of link.requests.values()) { clearTimeout(request.timer); request.reject(error); }
+        link.requests.clear(); link.socket?.close();
+      },
     };
-    ws.onerror = () => { clearTimeout(timer); this.fail(new Error('Could not connect to the game server')); };
-    ws.onclose = () => { clearTimeout(timer); this.fail(new Error('Game server closed the cache connection')); };
+    link.ready.catch(() => {});
+    const open = () => {
+      this.openedAt = Date.now();
+      const parser = new CacheStream(item => {
+        const key = `${item.archive}:${item.group}`, request = link.requests.get(key);
+        if (!request) throw new Error(`Unrequested cache response ${key}`);
+        clearTimeout(request.timer); link.requests.delete(key); request.resolve(item.container);
+      }, () => { clearTimeout(timer); ws.send(Uint8Array.of(6, 0, 0, 0)); resolveReady(); });
+      const ws = link.socket = this.createSocket(this.url);
+      ws.binaryType = 'arraybuffer';
+      timer = setTimeout(() => link.fail(new Error('Cache handshake timed out')), this.timeoutMs);
+      ws.onopen = () => ws.send(cacheHandshake());
+      ws.onmessage = event => {
+        if (link.dead) return;
+        try {
+          if (!(event.data instanceof ArrayBuffer)) throw new Error('Cache relay sent a text message');
+          const bytes = new Uint8Array(event.data); this.onBytes(bytes.length); parser.receive(bytes);
+        } catch (error) { link.fail(error instanceof Error ? error : new Error(String(error))); }
+      };
+      ws.onerror = () => link.fail(new Error('Could not connect to the game server'));
+      ws.onclose = () => link.fail(new Error('Game server closed the cache connection'));
+    };
+    const wait = this.openedAt + this.retryMs - Date.now();
+    if (wait > 0) delay = setTimeout(() => { try { open(); } catch (e) { link.fail(e as Error); } }, wait); else open();
+    return link;
   }
   async request(archive: number, group: number): Promise<Uint8Array> {
-    await this.ready;
     if (this.closed) throw new Error('Cache connection is closed');
+    if (this.link.dead) this.link = this.connect();
+    const link = this.link;
+    await link.ready;
+    if (link.dead) throw new Error('Cache connection is closed');
     const key = `${archive}:${group}`;
     // one request per group on the wire: concurrent callers (the main repository and the scene workers' repositories) share the response
-    const pending = this.inflight.get(key); if (pending) return pending;
+    const pending = link.inflight.get(key); if (pending) return pending;
     const bytes = cacheRequest(archive, group);
     const p = new Promise<Uint8Array>((resolve, reject) => {
-      const timer = setTimeout(() => this.fail(new Error(`Cache request ${key} timed out`)), this.timeoutMs);
-      this.requests.set(key, { resolve, reject, timer }); this.socket!.send(bytes);
+      const timer = setTimeout(() => link.fail(new Error(`Cache request ${key} timed out`)), this.timeoutMs);
+      link.requests.set(key, { resolve, reject, timer }); link.socket!.send(bytes);
     });
-    this.inflight.set(key, p);
-    const done = () => { if (this.inflight.get(key) === p) this.inflight.delete(key); };
+    link.inflight.set(key, p);
+    const done = () => { if (link.inflight.get(key) === p) link.inflight.delete(key); };
     p.then(done, done);
     return p;
   }
-  private inflight = new Map<string, Promise<Uint8Array>>();
-  private fail(error: Error) {
-    if (this.closed) return;
-    this.closed = true; this.rejectReady(error);
-    for (const request of this.requests.values()) { clearTimeout(request.timer); request.reject(error); }
-    this.requests.clear(); this.socket?.close();
-  }
-  close() { this.fail(new Error('Cache connection closed')); }
+  close() { this.closed = true; this.link.fail(new Error('Cache connection closed')); }
 }

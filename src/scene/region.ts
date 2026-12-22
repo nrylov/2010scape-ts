@@ -28,6 +28,8 @@ export interface SceneCache {
 }
 
 const TILE = 128;
+/** Drops a memoised load that failed (connection lost) once its promise is stored, so the next use fetches it again. */
+const uncache = <K>(map: Map<K, unknown>, key: K) => queueMicrotask(() => map.delete(key));
 /** overlay id without a definition: the legacy grey the classic builder used */
 const MISSING_OVERLAY: Overlay = { rgb: 0, textureId: -1, secondaryRgb: -1, hideUnderlay: true, waterColor: 0, waterOpacity: 16, waterBias: 127, hsl: 0x421, hidden: false, textureScale: 128, blend: false, priority: 8 };
 const BLEND = 5;
@@ -225,7 +227,7 @@ export class SceneData {
   }
 
   private groupFor(prefix: string, sx: number, sy: number) {
-    this.mapTable ??= this.cache.table(5);
+    if (!this.mapTable) { const p = this.mapTable = this.cache.table(5); p.catch(() => { if (this.mapTable === p) this.mapTable = undefined; }); }
     return this.mapTable.then(t => t.names.get(nameHash(`${prefix}${sx}_${sy}`)));
   }
   /** In an instanced region only the composed destination squares exist; everything else is void (the client loads nothing but the templates). */
@@ -246,7 +248,7 @@ export class SceneData {
           const g = await this.groupFor(this.bedOf ? 'um' : 'm', sx, sy); if (g === undefined) return undefined;
           const f = await this.cache.files(5, g); const bytes = f.get(0) ?? f.values().next().value;
           return bytes ? time('decodeTerrain', () => (this.bedOf ? decodeUnderwaterTerrain : decodeTerrain)(bytes)) : undefined;
-        } catch (e) { this.diagnostics.push(`terrain ${sx}_${sy}: ${(e as Error).message}`); return undefined; } // a square that fails to load is empty, never fatal
+        } catch (e) { this.diagnostics.push(`terrain ${sx}_${sy}: ${(e as Error).message}`); uncache(this.terrains, key); return undefined; } // a square that fails to load is empty for this build, never fatal
       })();
       this.terrains.set(key, p);
     }
@@ -275,7 +277,7 @@ export class SceneData {
           const xk = bed ? undefined : this.options.keys?.get(key); this.placementKeys.set(key, xk);
           const f = await this.cache.files(5, g, xk); const bytes = f.get(0) ?? f.values().next().value;
           return bytes ? time('decodePlacements', () => decodePlacements(bytes, sx, sy)) : [];
-        } catch (e) { this.diagnostics.push(`locs ${sx}_${sy}: ${(e as Error).message}`); return []; }
+        } catch (e) { this.diagnostics.push(`locs ${sx}_${sy}: ${(e as Error).message}`); uncache(this.placementsCache, key); return []; }
       })();
       this.placementsCache.set(key, p);
     }
@@ -322,8 +324,8 @@ export class SceneData {
   locMeshBytes(): number { let n = 0; for (const m of this.locMeshes.values()) if (m) for (const v of Object.values(m)) if (ArrayBuffer.isView(v)) n += v.byteLength; return n; }
   cacheStats() { return { locMeshMB: Math.round(this.locMeshBytes() / 1048576), terrains: this.terrains.size + this.dynTerrain.size, placements: this.placementsCache.size + this.dynPlacements.size, locTypes: this.locTypes.size, models: this.models.size, locMeshes: this.locMeshes.size }; }
   floors() {
-    this.underlays ??= (async () => { const m = new Map<number, Underlay>(); for (const [id, b] of await this.cache.files(2, 1)) m.set(id, decodeUnderlay(b)); return m; })();
-    this.overlays ??= (async () => { const m = new Map<number, Overlay>(); for (const [id, b] of await this.cache.files(2, 4)) m.set(id, decodeOverlay(b)); return m; })();
+    if (!this.underlays) { const p = this.underlays = (async () => { const m = new Map<number, Underlay>(); for (const [id, b] of await this.cache.files(2, 1)) m.set(id, decodeUnderlay(b)); return m; })(); p.catch(() => { if (this.underlays === p) this.underlays = undefined; }); }
+    if (!this.overlays) { const p = this.overlays = (async () => { const m = new Map<number, Overlay>(); for (const [id, b] of await this.cache.files(2, 4)) m.set(id, decodeOverlay(b)); return m; })(); p.catch(() => { if (this.overlays === p) this.overlays = undefined; }); }
     return Promise.all([this.underlays, this.overlays]);
   }
   private mapFns?: Promise<Map<number, number>>;
@@ -336,7 +338,7 @@ export class SceneData {
     if (!p) {
       p = (async () => {
         try { const data = (await this.cache.files(16, id >>> 8)).get(id & 255); return data ? time('decodeLocType', () => decodeLocType(id, data)) : undefined; }
-        catch (e) { this.diagnostics.push(`loc ${id}: ${(e as Error).message}`); return undefined; }
+        catch (e) { this.diagnostics.push(`loc ${id}: ${(e as Error).message}`); uncache(this.locTypes, id); return undefined; }
       })();
       this.locTypes.set(id, p);
     }
@@ -387,7 +389,7 @@ export class SceneData {
     if (!p) {
       p = (async () => {
         try { const data = (await this.cache.files(7, id)).get(0); return data ? time('decodeModel', () => decodeModel(data)) : undefined; }
-        catch (e) { this.diagnostics.push(`model ${id}: ${(e as Error).message}`); return undefined; }
+        catch (e) { this.diagnostics.push(`model ${id}: ${(e as Error).message}`); uncache(this.models, id); return undefined; }
       })();
       this.models.set(id, p);
     }
