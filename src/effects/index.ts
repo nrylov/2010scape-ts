@@ -277,10 +277,7 @@ export class EffectSystem {
   /** Draws one pass (0 opaque, 1 blended) with the world program bound; world-space locs go first with an identity placement. */
   draw(pass: number, setModel: SetModel) {
     const gl = this.scene.gl;
-    if (this.locs.draws.length) {
-      setModel(0, 0, 0, 0);
-      for (const d of this.locs.draws) if (d.inst.hasPass(pass)) d.inst.draw(pass);
-    }
+    if (this.locs.draws.length) this.locs.drawAll(pass, setModel);
     for (const p of this.placed) { if (!p.inst.hasPass(pass)) continue; setModel(p.x, p.y, p.z, p.yaw); p.inst.draw(pass); }
     gl.bindVertexArray(null);
   }

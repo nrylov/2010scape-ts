@@ -23,10 +23,18 @@ interface Emitter { def: EmitterDef; tri: number[]; acc: number; ticks: number; 
 
 const VERT = `#version 300 es
 precision highp float;
-layout(location=0) in vec3 a_pos; layout(location=1) in vec2 a_uv; layout(location=2) in vec4 a_color; layout(location=3) in float a_mat;
-uniform mat4 u_viewProj; uniform vec3 u_eye; uniform vec3 u_forward;
+// one instance per particle (centre, half size, colour, material: 24 bytes); the six billboard corners come from gl_VertexID and the camera's
+// right / up axes, as the CPU path built them (corner order 0 1 2 0 2 3 of (-1,-1) (1,-1) (1,1) (-1,1))
+layout(location=0) in vec3 a_center; layout(location=1) in float a_size; layout(location=2) in vec4 a_color; layout(location=3) in float a_mat;
+uniform mat4 u_viewProj; uniform vec3 u_eye; uniform vec3 u_forward; uniform vec3 u_right; uniform vec3 u_up;
 out vec2 v_uv; out vec4 v_color; out float v_mat; out float v_depth;
-void main() { v_uv = a_uv; v_color = a_color; v_mat = a_mat; v_depth = dot(a_pos - u_eye, u_forward); gl_Position = u_viewProj * vec4(a_pos, 1.0); }`;
+const vec2 C[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+const int Q[6] = int[6](0, 1, 2, 0, 2, 3);
+void main() {
+  vec2 c = C[Q[gl_VertexID]];
+  vec3 pos = a_center + a_size * (c.x * u_right + c.y * u_up);
+  v_uv = c * 0.5 + 0.5; v_color = a_color; v_mat = a_mat; v_depth = dot(pos - u_eye, u_forward); gl_Position = u_viewProj * vec4(pos, 1.0);
+}`;
 const FRAG = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 in vec2 v_uv; in vec4 v_color; in float v_mat; in float v_depth;
@@ -43,14 +51,14 @@ void main() {
   o_color = vec4(mix(c.rgb, u_fogColor, f), c.a);
 }`;
 
-const CORNERS: readonly (readonly [number, number, number, number])[] = [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
+const INSTANCE_BYTES = 24;
 export class ParticleSystem {
   private emitters: Emitter[] = [];
   private defs?: Promise<{ emitters: Map<number, EmitterDef>; forces: Map<number, ForceDef> }>;
   private readonly program: WebGLProgram;
   private readonly u: Record<string, WebGLUniformLocation | null> = {};
   private readonly vao: WebGLVertexArrayObject; private readonly vbo: WebGLBuffer;
-  private buf = new ArrayBuffer(MAX_PARTICLES * 4 * 28);
+  private buf = new ArrayBuffer(MAX_PARTICLES * INSTANCE_BYTES);
   private readonly f32 = new Float32Array(this.buf); private readonly u8 = new Uint8Array(this.buf);
   private lastTick = -1; private total = 0;
   stats = { emitters: 0, particles: 0, drawn: 0 };
@@ -60,13 +68,14 @@ export class ParticleSystem {
     const p = gl.createProgram()!; gl.attachShader(p, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('particle link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_eye', 'u_forward', 'u_tex', 'u_layerMap', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve']) this.u[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_eye', 'u_forward', 'u_right', 'u_up', 'u_tex', 'u_layerMap', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve']) this.u[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray()!; this.vbo = gl.createBuffer()!;
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferData(gl.ARRAY_BUFFER, this.buf.byteLength, gl.DYNAMIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 12);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 20);
-    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 28, 24);
+    const S = INSTANCE_BYTES;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0); gl.vertexAttribDivisor(0, 1);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, S, 12); gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16); gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, S, 20); gl.vertexAttribDivisor(3, 1);
     gl.bindVertexArray(null);
   }
 
@@ -266,30 +275,26 @@ export class ParticleSystem {
     this.stats = { emitters: this.emitters.length, particles: live, drawn: items.length };
     if (!items.length) return;
     items.sort((a, b) => b.depth - a.depth);
-    const f = this.f32, u8 = this.u8; // views of `buf`, made once (no per-frame typed-array / corner allocations)
+    const f = this.f32, u8 = this.u8; // views of `buf`, made once
     let o = 0;
-    const corners = CORNERS;
-    for (const it of items) {
-      const p = it.p, s = Math.max(0, p.size) * SIZE_K, gx = p.x, gy = -p.y, gz = -p.z;
-      const k = it.k, cr = Math.max(0, Math.min(255, p.r)) * k[0], cg = Math.max(0, Math.min(255, p.g)) * k[1], cb = Math.max(0, Math.min(255, p.b)) * k[2], ca = Math.max(0, Math.min(255, p.a));
-      for (const q of [0, 1, 2, 0, 2, 3]) {
-        const [cx, cy, tu, tv] = corners[q], w = o * 7;
-        f[w] = gx + s * (cx * rx + cy * ux); f[w + 1] = gy + s * (cx * ry + cy * uy); f[w + 2] = gz + s * (cx * rz + cy * uz);
-        f[w + 3] = tu; f[w + 4] = tv;
-        const b = o * 28 + 20; u8[b] = cr; u8[b + 1] = cg; u8[b + 2] = cb; u8[b + 3] = ca;
-        f[w + 6] = it.mat; o++;
-      }
+    for (const it of items) { // one 24-byte instance per particle (was six 28-byte vertices)
+      const p = it.p, w = o * 6, b = o * INSTANCE_BYTES + 16;
+      const k = it.k, ca = Math.max(0, Math.min(255, p.a));
+      f[w] = p.x; f[w + 1] = -p.y; f[w + 2] = -p.z; f[w + 3] = Math.max(0, p.size) * SIZE_K;
+      u8[b] = Math.max(0, Math.min(255, p.r)) * k[0]; u8[b + 1] = Math.max(0, Math.min(255, p.g)) * k[1]; u8[b + 2] = Math.max(0, Math.min(255, p.b)) * k[2]; u8[b + 3] = ca;
+      f[w + 5] = it.mat; o++;
     }
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.u.u_viewProj, false, viewProj);
     gl.uniform3f(this.u.u_eye, eye[0], eye[1], eye[2]); gl.uniform3f(this.u.u_forward, forward[0], forward[1], forward[2]);
+    gl.uniform3f(this.u.u_right, rx, ry, rz); gl.uniform3f(this.u.u_up, ux, uy, uz);
     gl.uniform3f(this.u.u_fogColor, fog.color[0], fog.color[1], fog.color[2]); gl.uniform1f(this.u.u_fogNear, fog.near); gl.uniform1f(this.u.u_fogFar, fog.far); gl.uniform1i(this.u.u_fogCurve, fog.curve ?? 0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlas.texture); gl.uniform1i(this.u.u_tex, 0);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.atlas.mapTexture); gl.uniform1i(this.u.u_layerMap, 3);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, u8, 0, o * 28);
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, u8, 0, o * INSTANCE_BYTES);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArrays(gl.TRIANGLES, 0, o);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, o);
     gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.bindVertexArray(null);
   }
 }

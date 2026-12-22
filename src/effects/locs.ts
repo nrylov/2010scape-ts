@@ -3,6 +3,7 @@
  * The scene leaves them out of its baked meshes (`SceneData.animLocs`); here they are posed per frame from the loc sequence, which loops
  * as the client's `wt` loop offset dictates. Vertex transforms replicate `SceneData.buildLocMesh` so the rest pose lines up with the baked one.
  */
+import { freePoses, type PoseOwner } from '../render/poseCache.ts';
 import { budget } from '../render/budget.ts';
 import { GL_CONTRAST_BASE, type SceneData } from '../scene/region.ts';
 import { boundsOf, makeContour, type Contour } from '../scene/contour.ts';
@@ -63,6 +64,7 @@ export function placeLocVertices(lt: LocType, type: number, rotation: number, pr
   if (type === 10 && rotation > 3) rotY((px, pz) => [Math.trunc(s * pz + co * px), Math.trunc(co * pz - s * px)]);
 }
 
+const ORIGIN: readonly number[] = [0, 0, 0];
 interface Entity {
   key: string; al: AnimLoc; fk: string;
   state: 'loading' | 'ready' | 'failed';
@@ -78,7 +80,19 @@ export class AnimatedLocs {
   private rev = -1;
   /** ObjectAnim overrides by `plane:x:y:layer`; -1 stops the animation. */
   readonly overrides = new Map<string, number>();
-  readonly draws: { inst: ModelInstance }[] = [];
+  /** `o`: GL placement for model-local (shared-pose) instances; absent = world positions baked into the instance */
+  readonly draws: { inst: ModelInstance; o?: [number, number, number] }[] = [];
+  /** shared pose caches of uncontoured animated locs, by loc type / shape / rotation (the same template vertex order) */
+  private readonly shared = new Map<string, PoseOwner>();
+  /** Draws one pass of the animated locs (world program bound). */
+  drawAll(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void) {
+    let cur: readonly number[] | undefined;
+    for (const d of this.draws) {
+      if (!d.inst.hasPass(pass)) continue;
+      const o = d.o ?? ORIGIN; if (o !== cur) { setModel(o[0], o[1], o[2], 0); cur = o; }
+      d.inst.draw(pass);
+    }
+  }
   stats = { entities: 0, ready: 0, drawn: 0 };
   constructor(private readonly gl: WebGL2RenderingContext, private readonly data: SceneData, private readonly textures: TextureAtlas, private readonly anims: Animations) {}
 
@@ -144,7 +158,12 @@ export class AnimatedLocs {
       if (!e.inst) { e.inst = new ModelInstance(gl, e.tpl!); e.lastFrame = -1; }
       let frame = 0;
       if (e.seq && e.seq.frameIds.length) frame = seqLoopFrame(e.seq, now - e.start);
-      const fk = e.seq ? frame : -2;
+      const fk = e.seq ? e.seq.id * 1024 + frame : -2; // pose-cache key: the loc can switch sequences (ObjectAnim)
+      const cacheable = !!e.seq && !e.tpl!.faceOf;
+      // uncontoured looping locs share their poses with every loc of the same type / shape / rotation (positions model-local, placed by
+      // the draw origin); contoured ones (terrain-following vertices) keep poses of their own with the placement baked in
+      const share = cacheable && !al.contour;
+      if (fk !== e.lastFrame && cacheable && e.inst.useCached(fk, share ? this.owner(al) : e.inst)) e.lastFrame = fk; // already uploaded: rebind only
       if (fk !== e.lastFrame) {
         e.lastFrame = fk;
         let pose: { x: Int32Array; y: Int32Array; z: Int32Array } = e.fin!;
@@ -156,15 +175,21 @@ export class AnimatedLocs {
         const { px, py, pz } = al;
         if (e.contour === undefined) e.contour = al.contour ? makeContour(al.contour, boundsOf(e.fin!.x, e.fin!.y, e.fin!.z)) : null;
         const contour = e.contour, v = [0, 0, 0]; // RS model-local vertex <-> GL axes (y, z negated)
-        e.inst.upload(pose, undefined, (o) => {
+        if (share) e.inst.upload(pose, undefined, undefined, undefined, fk, this.owner(al)); // model-local: placed at draw time
+        else e.inst.upload(pose, undefined, (o) => {
           if (contour) { v[0] = o[0]; v[1] = -o[1]; v[2] = -o[2]; contour(v); o[0] = v[0]; o[1] = -v[1]; o[2] = -v[2]; }
           o[0] += px; o[1] -= py; o[2] -= pz;
-        });
+        }, undefined, cacheable ? fk : undefined);
       }
-      this.draws.push({ inst: e.inst });
+      this.draws.push(share ? { inst: e.inst, o: [al.px, -al.py, -al.pz] } : { inst: e.inst });
     }
     this.stats = { entities: this.entities.size, ready, drawn: this.draws.length };
   }
 
-  dispose() { for (const e of this.entities.values()) e.inst?.free(); this.entities.clear(); }
+  private owner(al: AnimLoc): PoseOwner {
+    const k = `${al.lt.id}:${al.modelType}:${al.rotation}`; let o = this.shared.get(k);
+    if (!o) this.shared.set(k, o = { poses: new Map(), gl: this.gl });
+    return o;
+  }
+  dispose() { for (const e of this.entities.values()) e.inst?.free(); this.entities.clear(); for (const o of this.shared.values()) freePoses(o); this.shared.clear(); }
 }

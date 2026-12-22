@@ -5,6 +5,8 @@
  * DOM nodes, canvas pixels in the DOM, and the frame interval (long frames = GC or memory pressure). `counterSample()` returns a compact
  * record (deltas per second since the previous call for the rates).
  */
+import { poseCacheStats } from '../render/poseCache.ts';
+
 const c: Record<string, number> = {};
 const inc = (k: string, n = 1) => { c[k] = (c[k] ?? 0) + n; };
 let installed = false, liveIntervals = 0;
@@ -71,6 +73,7 @@ export function counterSample(): Record<string, number> {
     cv: c.canvases ?? 0, cvLive: live, cvMpx: Math.round(px / 1e5) / 10, bmp: c.bitmaps ?? 0, url: c.urls ?? 0,
     iv: liveIntervals, toS: r(c.to ?? 0, last.to), rafS: r(c.raf ?? 0, last.raf), wsS: r(c.ws ?? 0, last.ws), wsKBs: Math.round(r(c.wsb ?? 0, last.wsb) / 1024), wpS: r(c.wp ?? 0, last.wp),
     dom: document.getElementsByTagName('*').length,
+    pcHit: poseCacheStats.hits, pcMiss: poseCacheStats.misses, pcEvict: poseCacheStats.evictions, pcKB: Math.round(poseCacheStats.bytes / 1024),
     ...audioState(),
     fms: frames > last.frames ? Math.round((frameMs - last.frameMs) / (frames - last.frames) * 10) / 10 : 0, fmax: Math.round(maxFrame),
   };

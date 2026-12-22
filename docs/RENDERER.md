@@ -220,6 +220,18 @@ original GL client does; GPU skinning would remove them). rAF: the hidden login 
 Login623.setVisible), and the counters' own loop is gone: 180 -> 120 rAF callbacks/s (3D view + game interface). Canvas creations while
 playing are glyph/sprite cache misses (painter glyphs per colour, click-cross sprites), ~1-2/s when interacting.
 
+Pose cache (2026-12-21, `src/render/poseCache.ts`): instead of streaming every animation-frame change, each distinct pose is computed once
+(the same integer `poseModel`) into its own small static buffer, and repeats only re-point vertex attribute 0 of the model's VAO (no upload).
+GPU skinning was rejected: `poseModel` truncates to integers after every transform step, which per-label float matrices cannot reproduce
+bit-exactly. Owners: per decoded actor model (actors sharing an NPC type / appearance share poses), per uncontoured animated-loc type /
+shape / rotation (now drawn model-local with their placement as the draw origin, so identical locs share), per contoured loc instance.
+`budget.poseCacheBytes` (desktop 96 MB, mobile 40 MB; `?posecache=<MB>` for tests): poses idle 4 s are evicted; while the budget is full of
+live poses, new ones stream through the owner's buffer (no LRU thrash on loops larger than the budget). Particles are drawn instanced (one
+24-byte instance per particle, corners from gl_VertexID; was six 28-byte vertices). Idle Lumbridge, iPhone profile, 10 s: 26 -> 1.2 MB/s,
+uploads 960 -> 75/s (60 of them the particle instance stream); working set ~41 MB of poses (`c.pcKB`). `bun tests/pose-cache.ts [url]
+[--mobile]` reads back every actor's bound position buffer and compares it with a fresh CPU pose: 36-37 actors, ~100k vertices, 0 diff.
+diag counters add `pcHit` / `pcMiss` / `pcEvict` / `pcKB`.
+
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
 - Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.

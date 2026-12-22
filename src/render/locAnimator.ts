@@ -16,9 +16,7 @@ export class LocAnimator {
   }
   update(timeMs: number) { this.locs.update(timeMs, this.plane(), this.focus()); }
   draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void) {
-    if (!this.locs.draws.length) return;
-    setModel(0, 0, 0, 0);
-    for (const d of this.locs.draws) if (d.inst.hasPass(pass)) d.inst.draw(pass);
+    if (this.locs.draws.length) this.locs.drawAll(pass, setModel);
   }
   dispose() { this.locs.dispose(); }
 }

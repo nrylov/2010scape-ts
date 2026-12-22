@@ -25,9 +25,11 @@ export interface MemoryBudget {
   leanLevel: number; maxDrawTiles: number;
   /** per-colour glyph canvases the 2D painters cache (src/ui/painter.ts, overlays) before clearing: one canvas element each */
   glyphCanvases: number;
+  /** cached animation-pose position buffers (render/poseCache.ts), GPU bytes */
+  poseCacheBytes: number;
 }
-const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 6000 };
-const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 1500 };
+const DESKTOP: MemoryBudget = { lowMemory: false, vertexPoolBytes: 256 << 20, vertexPoolIdleMs: 0, workerModels: 6000, workerMeshes: 12000, mainMeshes: 6000, maxDpr: Infinity, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 6000, poseCacheBytes: 96 << 20 };
+const LOW: MemoryBudget = { lowMemory: true, vertexPoolBytes: 64 << 20, vertexPoolIdleMs: 4000, workerModels: 1500, workerMeshes: 3000, mainMeshes: 3000, maxDpr: 2, lean: false, nearOnly: false, noTitle: false, leanLevel: 0, maxDrawTiles: Infinity, glyphCanvases: 1500, poseCacheBytes: 40 << 20 }; // idle Lumbridge needs ~41 MB of distinct poses (tests/mem-soak.ts counters)
 const LEAN: MemoryBudget = { ...LOW, vertexPoolBytes: 32 << 20, vertexPoolIdleMs: 2000, workerModels: 800, workerMeshes: 1500, mainMeshes: 1500, maxDpr: 1.5, lean: true, nearOnly: true, forceQuality: 'safe', noTitle: true, leanLevel: 1 };
 /**
  * Lean level 2 (iOS default since the 2026-12-21 retest, sid us47kzog: level 1 stayed in the world at 4 squares / GPU est. 252 MB): the same
@@ -40,6 +42,8 @@ export let budget: MemoryBudget = DESKTOP;
 /** Selects the budget (main.ts: once per page load; scene workers: from their init message). */
 export function setLowMemory(on: boolean, lean: boolean | number = false) {
   const level = lean === true ? 2 : lean === false ? 0 : lean;
-  budget = level >= 2 ? LEAN2 : level === 1 ? LEAN : on ? LOW : DESKTOP;
+  budget = { ...(level >= 2 ? LEAN2 : level === 1 ? LEAN : on ? LOW : DESKTOP) };
+  const pc = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('posecache') ?? NaN) : NaN; // diagnostics: pose-cache MB
+  if (pc >= 0) budget.poseCacheBytes = pc * 1048576;
   setVertexPoolLimit(budget.vertexPoolBytes, budget.vertexPoolIdleMs);
 }

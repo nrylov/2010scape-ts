@@ -3,6 +3,7 @@
  * skeletal-label animation (idle / walk / run from the BAS set, server animation masks), movement interpolation between
  * the 600 ms server ticks and facing. One dynamic vertex buffer per actor, drawn with the world shader.
  */
+import { cachedPose, storePose, bindPositions, type PoseOwner } from '../poseCache.ts';
 import { facingYaw, faceTileYaw, faceEntityYaw } from '../../game/facing';
 import type { SceneCache, SceneData } from '../../scene/region.ts';
 import { litMesh, type LocMesh } from '../../scene/region.ts';
@@ -12,7 +13,7 @@ import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
-import { Animations, actionFrameAt, faceLabelsOf, frameHasAlpha, poseModel, replayStart, seqFrameAt, skinLabels, type AlphaPose, type Bas, type Seq } from './anim.ts';
+import { Animations, actionFrameAt, faceLabelsOf, frameHasAlpha, poseModel, replayStart, seqFrameAt, skinLabels, type AlphaPose, type Bas, type Frame, type Seq } from './anim.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
 
@@ -48,6 +49,8 @@ interface Gpu {
   mesh: DecodedModel; lit: LocMesh; data: Uint8Array; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; vertexCount: number; opaqueCount: number;
   /** positions only (attribute 0): a new pose uploads these 12 of the 36 bytes per vertex; the interleaved `vbo` only when the alpha byte changes */
   posVbo: WebGLBuffer; pos: Float32Array;
+  /** the frame `pose` should hold (posed on demand for picking / emitters when the GPU uses a cached pose buffer, render/poseCache.ts) */
+  wantKey: number; wantFrame?: Frame;
   labels: number[][]; pose: { x: Int32Array; y: Int32Array; z: Int32Array }; posedKey: number;
   /** face drawn at each corner triple (opaque faces first, then blended) */
   faceOf: Int32Array;
@@ -245,7 +248,7 @@ export class ActorSystem {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    return { mesh, lit, data, vao, vbo, posVbo, pos, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
+    return { mesh, lit, data, vao, vbo, posVbo, pos, wantKey: -1, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
   }
 
   /** NPC stand/walk/run sequences: the BAS from NPC opcode 127 (623 stores them there), else the legacy stand/walk seq opcodes. */
@@ -255,6 +258,18 @@ export class ActorSystem {
   }
 
   private freeGpu(g: Gpu) { this.gl.deleteVertexArray(g.vao); this.gl.deleteBuffer(g.vbo); this.gl.deleteBuffer(g.posVbo); }
+  /** CPU pose of the wanted frame into `pose` / `pos` (the integer poseModel result every path uses). */
+  private poseNow(g: Gpu, ap?: AlphaPose) {
+    poseModel(g.mesh, g.wantFrame!, g.labels, g.pose, ap);
+    g.posedKey = g.wantKey;
+    const pos = g.pos, corner = g.lit.corner;
+    for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 3; pos[w] = g.pose.x[v]; pos[w + 1] = -g.pose.y[v]; pos[w + 2] = -g.pose.z[v]; }
+  }
+  /** Pose caches per decoded model: positions depend only on the model and the frame, so actors sharing a model share its poses. */
+  private readonly poseOwners = new WeakMap<DecodedModel, PoseOwner>();
+  private poseOwner(m: DecodedModel): PoseOwner { let o = this.poseOwners.get(m); if (!o) this.poseOwners.set(m, o = { poses: new Map(), gl: this.gl }); return o; }
+  /** `pose` up to date (a cached pose skips the CPU pose until something reads the vertices). */
+  private ensurePose(g: Gpu) { if (g.wantFrame && g.posedKey !== g.wantKey) this.poseNow(g); }
   private freeModels(e: Entry) {
     if (e.baseGpu) this.freeGpu(e.baseGpu);
     for (const v of e.variants.values()) if (v && v !== e.baseGpu) this.freeGpu(v);
@@ -387,17 +402,25 @@ export class ActorSystem {
       if (fr && gpu.labels.length) {
         const alphaFrame = frameHasAlpha(fr) && !!gpu.mesh.faceSkins;
         if (alphaFrame && !gpu.ap) { const n = gpu.mesh.a.length, base = new Uint8Array(n); if (gpu.mesh.alphas) for (let i = 0; i < n; i++) base[i] = gpu.mesh.alphas[i] & 255; gpu.ap = { base, faceLabels: faceLabelsOf(gpu.mesh), alpha: new Uint8Array(n) }; }
-        poseModel(gpu.mesh, fr, gpu.labels, gpu.pose, alphaFrame ? gpu.ap : undefined);
-        gpu.posedKey = fk;
-        const pos = gpu.pos, corner = gpu.lit.corner;
-        for (let i = 0; i < corner.length; i++) { const v = corner[i], w = i * 3; pos[w] = gpu.pose.x[v]; pos[w + 1] = -gpu.pose.y[v]; pos[w + 2] = -gpu.pose.z[v]; }
+        gpu.wantKey = fk; gpu.wantFrame = fr;
+        if (!alphaFrame && !gpu.alphaLive) {
+          // positions only: each distinct pose is uploaded once, a repeat re-points the VAO at its buffer (render/poseCache.ts)
+          const owner = this.poseOwner(gpu.mesh); // shared by every actor drawing this model (same NPC type / appearance)
+          let buf = cachedPose(owner, fk);
+          if (!buf) { this.poseNow(gpu); buf = storePose(owner, fk, gpu.pos); this.stats.uploads++; }
+          if (!buf) { buf = gpu.posVbo; gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.pos); } // cache full: stream it
+          bindPositions(gl, gpu.vao, buf);
+          continue;
+        }
+        this.poseNow(gpu, alphaFrame ? gpu.ap : undefined);
+        const pos = gpu.pos;
         const alphaChanged = alphaFrame || gpu.alphaLive;
         if (alphaChanged) { // vertex alpha byte (offset 19): 255 = opaque, from the model's transparency byte (0 = opaque)
           const src = alphaFrame ? gpu.ap!.alpha : gpu.ap!.base, fo = gpu.faceOf, d = gpu.data;
           for (let o = 0; o < fo.length; o++) { const tr = src[fo[o]], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) d[(o * 3 + k) * VERTEX_STRIDE + 19] = a; }
           gpu.alphaLive = alphaFrame;
         }
-        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos); bindPositions(gl, gpu.vao, gpu.posVbo);
         if (alphaChanged) { gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.data); }
         this.stats.uploads++;
       }
@@ -435,6 +458,7 @@ export class ActorSystem {
     for (const e of this.entries.values()) {
       const g = e.gpu; if (!e.ready || !g || e.hidden) continue;
       const em = g.mesh.emitters; if (!em) continue;
+      this.ensurePose(g);
       const size = e.models!.size, wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128, ground = this.scene.groundHeight(wx, wz);
       const posed = g.posedKey !== -1, X = posed ? g.pose.x : g.mesh.x, Y = posed ? g.pose.y : g.mesh.y, Z = posed ? g.pose.z : g.mesh.z;
       const c = Math.cos(e.yaw), s = Math.sin(e.yaw), m = g.mesh;
@@ -476,6 +500,7 @@ export class ActorSystem {
   /** Current (posed) model bounds for picking, GL axes, with the placement used by `draw`; false while the model is not ready. */
   pickBody(id: string | number, out: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; pc: number; yaw: number; ox: number; oy: number; oz: number; plane: number }): boolean {
     const e = this.entries.get(id); const g = e?.gpu; if (!e || !e.ready || !g || e.hidden) return false;
+    this.ensurePose(g);
     const key = g.posedKey;
     if (e.pickKey !== key || !e.pickBounds) { e.pickKey = key; e.pickBounds = key >= 0 ? bodyFromVertices(g.pose.x, g.pose.y, g.pose.z) : bodyFromVertices(g.mesh.x, g.mesh.y, g.mesh.z); }
     Object.assign(out, e.pickBounds);
