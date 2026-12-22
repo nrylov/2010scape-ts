@@ -91,7 +91,7 @@ export class RegionStreamer {
    */
   static nearOnly = false;
   /**
-   * Lean mode: squares kept at most: what a player at a square corner sees (radius 24) and what the iPhone was seen to survive (docs/RENDERER.md).
+   * Lean mode: squares kept at most: what a player at a square corner sees (radius 28) and what the iPhone was seen to survive (docs/RENDERER.md).
    * Squares ahead only use free room, made by dropping the farthest squares out of view. (Without the cap a walk accumulated 7.)
    */
   static leanMaxSquares = 4;
@@ -109,11 +109,13 @@ export class RegionStreamer {
     const k = RegionStreamer.LEAD_TILES / h;
     return squareDistance(sx, sy, w.x + this.headX * k, w.y + this.headY * k) <= r;
   }
+  private distance(sq: number) { return squareDistance(sq >> 8, sq & 255, this.src.x, this.src.y); }
   private async topUpNear() {
-    this.trimLean();
-    const w = this.src, dist = (sq: number) => squareDistance(sq >> 8, sq & 255, w.x, w.y), r = this.radius();
-    let room = RegionStreamer.leanMaxSquares - this.known.size - this.claimed.size;
-    const list = [...this.target].filter(sq => !this.known.has(sq) && !this.claimed.has(sq) && this.wanted(sq)).sort((a, b) => dist(a) - dist(b)).filter(sq => room-- > 0 || dist(sq) <= r); // squares in view always load
+    const r = this.radius(), missing = [...this.target].filter(sq => !this.known.has(sq) && !this.claimed.has(sq) && this.wanted(sq)).sort((a, b) => this.distance(a) - this.distance(b));
+    const inView = missing.filter(sq => this.distance(sq) <= r), ahead = missing.slice(inView.length);
+    this.makeRoom(inView.length, sq => this.distance(sq) > r); // in view always loads
+    this.makeRoom(inView.length + ahead.length, sq => this.distance(sq) > r + 6 && !this.wanted(sq)); // ahead only replaces what is well out of view
+    const list = [...inView, ...ahead.slice(0, Math.max(0, RegionStreamer.leanMaxSquares - this.known.size - this.claimed.size - inView.length))];
     if (!list.length || !this.loadInputs) return;
     for (const sq of list) this.claimed.add(sq);
     const token = this.windowToken;
@@ -121,11 +123,10 @@ export class RegionStreamer {
     if (token !== this.windowToken) { this.nearX = this.nearY = 0; return; } // the new window decides; look again on the next step
     this.queueSquares(list.filter(sq => this.target.has(sq)), []); this.pump();
   }
-  /** Lean mode: drops the farthest squares that are neither in view nor ahead, so that the cap holds with one square of room. */
-  private trimLean() {
-    const w = this.src, keep = this.radius() + 6;
-    const far = [...this.known].filter(sq => !this.wanted(sq) && squareDistance(sq >> 8, sq & 255, w.x, w.y) > keep).sort((a, b) => squareDistance(b >> 8, b & 255, w.x, w.y) - squareDistance(a >> 8, a & 255, w.x, w.y));
-    while (this.known.size >= RegionStreamer.leanMaxSquares && far.length) this.drop(far.shift()!);
+  /** Lean mode: drops squares that `may` go, farthest first, until `count` more fit under the cap. */
+  private makeRoom(count: number, may: (sq: number) => boolean) {
+    const far = [...this.known].filter(may).sort((a, b) => this.distance(b) - this.distance(a));
+    while (this.known.size + this.claimed.size + count > RegionStreamer.leanMaxSquares && far.length) this.drop(far.shift()!);
   }
   private drop(sq: number) {
     const data = this.scene.data, sx = sq >> 8, sy = sq & 255, live = this.target.has(sq) ? data.liveEntries(sx, sy) : undefined;
@@ -250,6 +251,7 @@ export class RegionStreamer {
       const [, terrains] = await Promise.all([Promise.all(list.map(sq => data.placements(sq >> 8, sq & 255))), Promise.all(ring.map(sq => data.terrain(sq >> 8, sq & 255)))]);
       ring.forEach((sq, i) => data.terrainSync.set(sq, terrains[i]));
     };
+    if (RegionStreamer.nearOnly) this.makeRoom(near.filter(sq => !this.known.has(sq)).length, sq => this.distance(sq) > this.radius());
     await load(near);
     this.queueSquares(near, changedDyn);
     this.applied = rb; this.pump();

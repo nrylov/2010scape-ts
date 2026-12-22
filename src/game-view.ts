@@ -440,6 +440,7 @@ export class GameView {
     if (!this.loadingEl) {
       const d = this.loadingEl = document.createElement('div');
       Object.assign(d.style, { position: 'absolute', zIndex: '1', pointerEvents: 'none', display: 'none' });
+      d.className = 'world-loading'; d.setAttribute('role', 'status'); d.setAttribute('aria-label', 'Loading - please wait.');
       this.stage.appendChild(d);
       void renderLoadingBox(this.ui.runtime.assets).then(c => { Object.assign(c.style, { position: 'absolute', transformOrigin: '0 0', imageRendering: 'pixelated' }); d.appendChild(c); this.placeLoading(); }).catch(e => console.debug('loading box skipped', (e as Error).message));
     }

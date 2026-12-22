@@ -38,7 +38,7 @@ const [vw, vh] = (process.env.VIEW ?? '1024x768').split('x').map(Number);
 const b = await webkit.launch({ executablePath: `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` });
 const p = await b.newPage({ viewport: { width: vw, height: vh } });
 p.on('pageerror', e => console.log('pageerror', String(e).slice(0, 200)));
-if (process.env.NOGATE) await p.addInitScript(() => { new MutationObserver(() => document.querySelectorAll('div').forEach(d => { if (d.children.length === 2 && (d.textContent ?? '').startsWith('Loading - please wait.')) d.style.setProperty('display', 'none', 'important'); })).observe(document, { childList: true, subtree: true, attributes: true }); });
+if (process.env.NOGATE) await p.addInitScript(() => { new MutationObserver(() => document.querySelectorAll<HTMLElement>('.world-loading').forEach(d => d.style.setProperty('display', 'none', 'important'))).observe(document, { childList: true, subtree: true, attributes: true }); });
 // EXP=noprefetch: A/B switch for the stream's next-square prefetch
 if (process.env.EXP === 'noprefetch') await p.addInitScript(() => { const iv = setInterval(() => { const st = (window as any).__stream; if (st && !st.__x) { st.__x = 1; st.prefetchNext = () => {}; } }, 1); void iv; });
 await p.addInitScript(() => {
@@ -72,8 +72,8 @@ await p.addInitScript(() => {
     requestAnimationFrame(loop);
     const dt = t - last; last = t;
     if (!H.on) return;
-    overlay ??= [...document.querySelectorAll('div')].find(d => d.children.length === 2 && (d.textContent ?? '').startsWith('Loading - please wait.')) as HTMLElement | undefined;
-    const loading = !overlay || getComputedStyle(overlay).display !== 'none';
+    overlay ??= document.querySelector<HTMLElement>('.world-loading') ?? undefined;
+    const loading = !overlay || getComputedStyle(overlay).display !== 'none'; // black, or the last picture held with the box
     const w = (window as any).__session?.world; if (w && w.lastRebuild !== lastRb) { lastRb = w.lastRebuild; if (lastRb) H.rebuilds++; }
     const st = (window as any).__stream;
     const rect = (e?: Element | null) => { if (!e || getComputedStyle(e).display === 'none') return ''; const q = e.getBoundingClientRect(); return q.width ? `${Math.round(q.left)},${Math.round(q.top)},${Math.round(q.width)}x${Math.round(q.height)}` : ''; };

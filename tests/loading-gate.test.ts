@@ -72,6 +72,12 @@ describe('lean square streaming', () => {
     expect(w.stream.stats.evicted).toBeGreaterThan(0);
     for (const sq of w.built) expect(squareDistance(sq >> 8, sq & 255, w.src.x, w.src.y)).toBeLessThan(192);
   });
+  test('the cap holds on a diagonal walk with the phone\'s reach, where a corner needs four squares', async () => {
+    RegionStreamer.nearOnly = true;
+    const w = world(26); w.stream.sync(); await w.stream.settled();
+    for (const [dx, dy] of [[2, 1], [1, 2], [-2, 1], [2, -2]]) for (let i = 0; i < 60; i++) { w.src.x += dx; w.src.y += dy; w.stream.sync(); await Bun.sleep(0); await w.stream.settled(); expect(w.built.size).toBeLessThanOrEqual(4); }
+    expect(w.peak()).toBeLessThanOrEqual(4);
+  });
   test('a square dropped inside the window keeps its changed locs and ground, and is built again on return', async () => {
     RegionStreamer.nearOnly = true;
     const w = world(), start = w.k(48, 50); w.stream.sync(); await w.stream.settled();

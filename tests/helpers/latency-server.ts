@@ -17,7 +17,7 @@ export function serveWithLatency(o: { dist: string; relay: string; port: number;
       if (url.pathname === '/socket') return srv.upgrade(req, { data: { queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
       if (url.pathname === '/config.json') return new Response(await (await fetch(`http://${o.relay}/config.json`)).arrayBuffer(), { headers: { 'content-type': 'application/json' } });
       const file = join(root, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname));
-      if (!file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) return new Response('not found', { status: 404 });
+      if (!file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) return new Response(Bun.file(join(root, 'index.html'))); // like vite preview
       return new Response(Bun.file(file));
     },
     websocket: {
