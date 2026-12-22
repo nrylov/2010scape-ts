@@ -20,7 +20,7 @@ export default {
 | Hook | Called | Notes |
 | --- | --- | --- |
 | `start(ctx)` / `stop()` | on enable / disable | subscriptions made with `ctx.on` end automatically at stop |
-| `onKeyDown/onKeyUp(key)` | window capture, before the game | return `true` to consume; `key.typing` is true while chat/prompt text entry owns the keyboard |
+| `onKeyDown/onKeyUp(key)` | window capture, before the game | return `true` to consume; `key.typing` is true while chat/prompt text entry owns the keyboard, `key.field` while a DOM text field or the developer console does. Escape is offered to plugins before it leaves chat typing |
 | `onMouse(m)` | down/up/move/wheel, before the game | return `true` to consume (game and interfaces never see it). `inScene` = pointer inside the 3D viewport rectangle, `overUi` = an interface or open menu is under it, `tile` = tile under it. Events on the plugin panel are never delivered |
 | `onTick(dt)` | every 20 ms | real elapsed time |
 | `onCameraUpdate(dt)` | every frame, before the built-in camera step | return `true` to claim; use `ctx.setCamera` |
@@ -132,6 +132,34 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 | `ground-items` | off | RuneLite/Scorpia **Ground Items** (`ground-items.ts`, pure rules in `ground-items-rules.ts`): name labels over each pile in the 3D view (world-space overlay, stacked upwards, highest value on top), same item merged per tile, `Name (1.2K) (Value: 6K gp) (HA: 3.6K gp)`, colour: per-item colour > highlight colour > value tier (low/medium/high/insane thresholds + colours, default 20K/100K/1M/10M) > default; hidden list (RuneLite default `Vial, Ashes, Coins, Bones, Bucket, Jug, Seaweed`), highlighted list, both `Name`, item id, `rune*`, `"Exact"`, `Name>10`/`Name<10` and `=#rrggbb` per entry (exact beats wildcard), hide under value (+ keep untradeables), show highlighted only, ownership filter (all/takeable/drops), hide items without a Take option, total stack value line, text outline, hold the hotkey (default Left Alt) to show hidden items in the hidden colour. **Prices**: the item cache `cost` (noted items use their base item); no network, so the "GE guide price" is the store value and high alchemy is 60% of it (`priceSource` highest/store/alch, display both/store/alch/off). **Despawn timers** (pie / seconds / ticks) for items you dropped or looted only: server `zones.dropItem` = private 100 ticks then 300 public (despawn 400 ticks after the drop), pie/text green while private, yellow after; ownership is inferred client-side (an inventory loss of that item within 3 ticks next to you, or a spawn on an NPC's / just-killed NPC's tile), so items first seen on a region load have no timer. **Menu**: Take/option/name coloured like the label (`name`/`option`/`both`, hidden items optional), stack quantity of stackable items; **Shift** (default; or always/off) adds `Highlight`/`Unhighlight` and `Hide`/`Unhide` after Examine of a ground item, editing the lists (adding to one removes from the other). Config is persisted by the plugin config store. Additive API: `DefView` of items now carries `value`, `stackable`, `exchangeable`, `noteId`, `noteTemplate`, `groundOptions` |
 | `shortest-path` | off | Route from the player to a destination over client-side collision (`src/scene/collision.ts`: terrain bit 1, walls shapes 0-3, scenery 9-11 of solid locs, bridge lowering; the server's walking rules), A* with 8-neighbour steps. Destination: 3D-view right-click **Path to here** (Shift by default; menu mode shift/always/off), the world-map marker (double-click the map, server varp 1159), or typed `x,y[,plane]` in the settings. Drawn as tiles in the 3D view (next waypoint highlighted), a line on the minimap and on the world map. **Walk path** sends exactly one ordinary Walk here (packet 39) to the route tile `segment` tiles ahead, inside the loaded scene; nothing walks by itself. Limits: one plane only (no stairs/ladders), no agility shortcuts, teleports, boats or other transport; doors/gates with an `Open` option count as open (option); varbit-driven loc states are taken as the current resolve; squares the client has no loc data for (outside the server's map window and encrypted) only know terrain blocking, so far parts are approximate (drawn fainter) until recomputed nearby; search box at most ~1000 tiles across. Collision/walk access goes through `src/plugins/pathing.ts` (game-view host), not the general API |
 | `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
+| `escape-close` | on | **Interface hotkeys.** See the section below |
+
+## Interface hotkeys (`escape-close.ts`)
+
+One press does one thing. **Escape**, in order: an open right-click menu is closed; while typing (chat line, amount/name/search prompt, a text field, the console) it is left to the game;
+an open closable interface is closed (main modal, bank/shop side panel, chat box dialogue, world map) with the original close-interface packet (42), as a close button does;
+otherwise the inventory tab is opened. Overlays, cutscene screens and Tutorial Island's instruction box are not closable.
+
+Every side tab has a key, rebindable in the sidebar (Backspace = none; Escape can be captured). A key belongs to one tab: binding it unbinds the previous one. Defaults follow OSRS:
+
+| F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | Esc |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Combat | Stats | Quests | Worn equipment | Prayer | Magic | Clan chat | Friends | Ignore | Settings | Emotes | Music | Inventory |
+
+Achievements, Objectives, Notes and Logout (the Exit button's panel) start unbound. Config also has `closeInterfaces` and `openInventory` (both on).
+
+- Tab keys work while typing in chat unless bound to a character key; a character binding also gates chat typing behind Enter (`textKeys`), like WASD.
+- A tab key does nothing while a bank/shop side panel covers the tabs or the world map is up (it is still consumed).
+- **Browser keys.** A bound key is `preventDefault`ed; unbound F-keys keep their browser action (the client no longer blocks F1-F12 itself). The page cannot take keys the OS or
+  browser handles first: on macOS F1-F12 are media/system keys unless Fn is held or "Use F1, F2, etc. as standard function keys" is on, and F11 (Show Desktop) stays with the system
+  while its shortcut is assigned; F12 (developer tools on Windows/Linux) and F11 (full screen) may not be cancelable in every browser; Escape always leaves browser full screen.
+  These are not verified by the tests (synthetic keys bypass browser and OS shortcuts).
+- **Original 623 bindings.** The cache binds F1 inventory, F2 worn, F3 prayer, F4 magic, F5 combat on the stones (CS2 `cc_setopkey`). This client's decoder stores the key code and
+  repeat rate in swapped fields (`widget.ts` `keyBindings`), so those do not fire (and F1 can trigger the camera-arrow binding on 548:4). The plugin consumes its bound keys before
+  the interfaces see them, so nothing is handled twice even once that is fixed; disable the plugin or unbind a key to give it back to the interfaces.
+
+`ctx.interfaces` (`src/plugins/interfaces.ts`): `menuOpen()`, `closeMenu()`, `hasClosable()`, `close()`, `openTab(name)`: only what a click can do. `PluginMeta.textKeys: false`
+(or a getter) tells the host that a key hook claims no characters; `ConfigField.allowEscape` lets a `ui: 'key'` field capture Escape.
 
 ## Host wiring (what was added outside `src/plugins/`)
 
@@ -146,6 +174,9 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 
 `tests/plugins.test.ts`, `plugins-settings.test.ts` (export/import/conflicts), `plugins-lifecycle.test.ts`, `plugins-api.test.ts`, `plugins-samples.test.ts` (unit, `bun test tests/plugins`) and `tests/fog-flow.ts` (WebKit fog modes: `local/fog-*.png`, defaults-identical check, render cpu per mode), `tests/fog.test.ts` (curve/range helpers), `tests/view-distance-flow.ts` (zoom/draw-distance screenshots, picking, wheel gating, fps), `tests/plugins-shift-drop.test.ts` (menu hook ordering, modifiers, items without Drop), `tests/plugins-shift-drop-flow.ts` (WebKit: panel entry, Shift+click drops, plain click wields; `local/shift-drop-*.png`), `tests/plugins-flow.ts`
 (WebKit, live world, screenshots `local/plugins-*.png`; run with `bun tests/plugins-flow.ts`), `tests/plugins-ground-items.test.ts` (formatting, tiers, lists, filters, timers, menu; `bun test tests/plugins-ground-items`) and `tests/plugins-ground-items-flow.ts` (WebKit: drops items, labels/timers/menu, `local/ground-items-*.png`), `tests/plugins-ui.test.ts` (UI hub, tooltips, status timers/boosts, XP stats, ground markers, tile indicators) and `tests/plugins-sidebar-flow.ts` (WebKit: sidebar geometry in fixed/resizable mode, toggles/config, tooltip over a Man and an inventory potion, real antifire + super attack drinks on the scratch server, XP panel, Shift+right-click Mark tile, destination tile, Alt+drag; `local/plugins-sidebar-*.png`) and `tests/plugins-ui-flow.ts` (panel UI on the login screen and in game, screenshots `local/plugins-ui-*.png`).
+
+
+`tests/plugins-escape.test.ts` (interface control and hotkeys) and `tests/plugins-escape-flow.ts` (WebKit: fixed, resizable and mobile frames; `local/escape-*.png`).
 
 ## Known limits
 

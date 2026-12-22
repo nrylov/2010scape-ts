@@ -45,10 +45,12 @@ import { ConsoleView } from './console/consoleView.ts';
 import { fpsMeter } from './ui/fpsMeter.ts';
 import { socialOps, socialHost, socialExtension } from './social/commands.ts';
 
-/** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
- *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
+/** A DOM text field (plugin panel search, sidebar notes...) has the keyboard. */
+const isFormField = (t: EventTarget | null) => /^(input|textarea|select)$/i.test((t as HTMLElement | null)?.tagName ?? '');
 /** Preference getters that feed the renderer (src/render/options.ts). */
 const GRAPHICS_OPTION_KEYS: ReadonlySet<number> = new Set([6111, 6112, 6114, 6115, 6116, 6123, 6124, 6135]);
+/** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
+ *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
 export class GameView {
   readonly ui: Rs623Ui;
   private readonly hud = document.createElement('pre');
@@ -65,7 +67,7 @@ export class GameView {
   private devConsole!: DevConsole;
   private consoleView!: ConsoleView;
   private gateSync() { this.chatGate.sync(); this.ui.input.textBlocked = this.chatGate.placeholder; }
-  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting || this.devConsole.open });
+  private readonly keyInfo = (e: KeyboardEvent): KeyInfo => ({ code: e.code, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, repeat: e.repeat, typing: this.typing || this.prompting || this.devConsole.open || isFormField(e.target), field: this.devConsole.open || isFormField(e.target) });
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (this.ui.canvas.style.display === 'none') return;
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
@@ -75,6 +77,8 @@ export class GameView {
       this.typing = false; this.update(); this.gateSync(); return;
     }
     if (e.code === 'Escape') {
+      // plugins first (close a menu or interface); a consumed Escape keeps the chat line being typed
+      if (this.plugins.keyDown(this.keyInfo(e))) { e.preventDefault(); e.stopImmediatePropagation(); return; }
       // Escape leaves typing mode; with the gate active the unsent text is discarded (the placeholder returns).
       if (this.typing && this.plugins.hasKeyHooks()) { const rt = this.ui.runtime; rt.varcStrings.set(1, ''); void rt.script({ script: 1558, ints: [0] }); }
       this.typing = false; this.gateSync(); return;

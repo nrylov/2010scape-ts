@@ -11,6 +11,7 @@ import type { Login623 } from '../login/Login623.ts';
 import type { SessionFlow } from '../lobby/flow.ts';
 import type { PluginManager } from '../plugins/manager.ts';
 import type { PluginSidebar } from '../plugins/sidebar.ts';
+import { SHOW_SIDE_PANEL } from '../plugins/interfaces.ts';
 import type { Rs623Ui } from '../ui/Rs623Ui.ts';
 import type { PaintHit } from '../ui/painter.ts';
 import { shellButtons, logicalInsets, BUTTON, type Insets } from '../layout/mobile.ts';
@@ -87,6 +88,8 @@ export class MobileShell {
     // a press on an original side stone: the tab opens the side panel; pressing the open tab's stone again closes it (OSRS Mobile)
     const stonePress = (e: MouseEvent) => this.onStonePress(e);
     window.addEventListener('mousedown', stonePress, true); this.offs.push(() => window.removeEventListener('mousedown', stonePress, true));
+    const showPanel = () => this.setPanel(true); // a plugin opened a side tab
+    window.addEventListener(SHOW_SIDE_PANEL, showPanel); this.offs.push(() => window.removeEventListener(SHOW_SIDE_PANEL, showPanel));
     this.poll = window.setInterval(() => this.refresh(), 200);
     this.apply();
   }

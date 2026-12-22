@@ -109,6 +109,9 @@ export class Rs623Ui {
         const t = minimapClickTile({ lx, ly, width: h.w, height: h.h, yaw: snap.yaw, fineX, fineY });
         return { ...t, yaw: snap.yaw, fineX, fineY };
     }
+    private interactions?: InteractionCommands;
+    /** Closes every modal sub interface as the close command (CS2 3103) does; the caller sends the packet. */
+    async closeModals() { await this.interactions?.closeModals(); }
     /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
     membersWorld: () => boolean = () => false;
     /** Options > Number of mouse buttons = one (varp 170, client code 5 -> lg.N, client.java:1608 / vd.java:167): a left click on anything with more than one choice opens the menu. */
@@ -204,7 +207,7 @@ export class Rs623Ui {
             afterWalk: (m, x, y) => this.worldMapEntries(m, x, y),
         };
         this.input = new Rs623Input(host);
-        if (options.gamePackets !== false) this.extensions.push(new InteractionCommands(this.out, () => this.runtime, cache).execute);
+        if (options.gamePackets !== false) this.extensions.push((this.interactions = new InteractionCommands(this.out, () => this.runtime, cache)).execute);
         this.stackedPointer = options.gamePackets === false;
         // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
         // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).
@@ -597,7 +600,8 @@ export class Rs623Ui {
             this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0, ev.repeat);
             this.lastKeyAt = performance.now(); // widget hooks run on the next input step; keep repainting until they settle
             const code = AWT[ev.keyCode] ?? ev.keyCode;
-            if (typed || code === 10 || code === 8 || code === 127 || code === 9 || (ev.keyCode >= 112 && ev.keyCode <= 123)) { ev.stopImmediatePropagation(); ev.preventDefault(); }
+            // F-keys keep their browser action unless a plugin binds them (the interface hotkeys do, and consume them before this).
+            if (typed || code === 10 || code === 8 || code === 127 || code === 9) { ev.stopImmediatePropagation(); ev.preventDefault(); }
         };
         const onKeyUp = (ev: KeyboardEvent) => { this.input.keyUp(AWT[ev.keyCode] ?? ev.keyCode); };
         window.addEventListener("keydown", onKeyDown, true);

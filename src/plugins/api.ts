@@ -1,7 +1,8 @@
 /** Plugin API for the 623 web client (RuneLite-shaped, modelled on Scorpia's plugin host). See docs/PLUGINS.md.
  *  A plugin is a plain object with metadata and optional hook methods; the manager dispatches only to enabled plugins,
  *  isolates their errors and hands each one a private PluginContext in `start`. Everything a plugin can see is a read-only
- *  snapshot or view; the only things it can change are the camera, the right-click menu, its own overlay and its own config. */
+ *  snapshot or view; the only things it can change are the camera, the right-click menu, open interfaces and the side tab (as a click would), its own
+ *  overlay and its own config. */
 
 /** Camera pose in client units: yaw/pitch 0..2047 (2048 = full turn), zoom multiplier (1 = default). */
 export interface CameraState { yaw: number; pitch: number; zoom: number }
@@ -43,7 +44,7 @@ export interface RenderApi {
   reset(): void;
 }
 
-export interface KeyInfo { code: string; key: string; shift: boolean; ctrl: boolean; alt: boolean; repeat: boolean; typing: boolean }
+export interface KeyInfo { code: string; key: string; shift: boolean; ctrl: boolean; alt: boolean; repeat: boolean; typing: boolean; /** A DOM text field or the developer console has the keyboard (chat typing is only `typing`). */ field?: boolean }
 /** Pointer input. x/y are CSS pixels inside the stage; `inScene` is true over the 3D viewport (not over an interface). */
 export interface MouseInfo {
   type: 'down' | 'up' | 'move' | 'wheel'; x: number; y: number; button: number; deltaY: number;
@@ -85,6 +86,8 @@ interface FieldBase {
   key: string; label: string; description?: string;
   /** UI hint: `key` edits a string/select field by capturing a key press (value = KeyboardEvent.code, 'None' = unbound); used for key-conflict warnings. */
   ui?: 'key';
+  /** `ui: 'key'`: Escape can be captured as the binding (otherwise it cancels the capture). */
+  allowEscape?: boolean;
   /** The plugin only reads this value in `start`: the panel shows a "restart the plugin" hint when it is changed while running. */
   restart?: boolean;
 }
@@ -114,6 +117,8 @@ export interface PluginMeta {
   readonly capabilities?: readonly Capability[];
   /** KeyboardEvent.code values the plugin claims with fixed (non-configurable) bindings; the panel warns when two enabled plugins claim the same key. */
   readonly keys?: readonly string[];
+  /** false: the plugin's key hooks never claim text characters, so chat typing need not be gated behind Enter for it. */
+  readonly textKeys?: boolean;
 }
 
 // ---- world views (read-only snapshots, safe to keep) ----
@@ -297,6 +302,21 @@ export interface MenuApi {
   add(entries: MenuEntry[], entry: MenuEntry, index?: number): MenuEntry[];
   idOf(option: string, kind?: MenuKind): string;
 }
+/** Side tabs by their stone's name, in the 623 stone order; 'Exit' is the logout button. */
+export type SideTab = 'Combat Styles' | 'Stats' | 'Quest List' | 'Achievements' | 'Inventory' | 'Worn Equipment' | 'Prayer List' | 'Magic Spellbook'
+  | 'Objectives' | 'Friends List' | 'Ignore List' | 'Clan Chat' | 'Options' | 'Emotes' | 'Music Player' | 'Notes' | 'Exit';
+/** The game's interfaces: only what a player can do with a click (see src/plugins/interfaces.ts). */
+export interface InterfaceApi {
+  /** A right-click menu is open. */
+  menuOpen(): boolean;
+  closeMenu(): void;
+  /** A main modal, side-panel modal, chat box dialogue or the world map is open. */
+  hasClosable(): boolean;
+  /** Closes them as a close button does (the server is told with the close-interface packet). False when nothing was open. */
+  close(): boolean;
+  /** Shows a side tab as clicking its stone does ('Exit': the logout panel). False when it cannot be done (no game frame, side modal up, stone hidden). */
+  openTab(tab: SideTab): boolean;
+}
 export interface UnsafeApi {
   /** Sends a client packet through the session (opcode as in docs/protocol; the body must already be correct). Only present while unsafe packets are enabled. */
   sendPacket(opcode: number, body?: Uint8Array): void;
@@ -319,6 +339,7 @@ export interface PluginContext {
   on<K extends PluginEventName>(event: K, fn: (e: PluginEvents[K]) => void): () => void;
   readonly world: WorldApi;
   readonly widgets: WidgetApi;
+  readonly interfaces: InterfaceApi;
   readonly menu: MenuApi;
   /** Pointer position over the stage (CSS pixels) and the tile under it. */
   mouse(): { x: number; y: number; tile?: { x: number; y: number } };

@@ -3,6 +3,7 @@ import type { MenuDefs } from '../menu/defs.ts';
 import type { SceneRenderer } from '../render/index.ts';
 import type { Rs623Ui } from '../ui/Rs623Ui.ts';
 import type { MouseInfo } from './api.ts';
+import { interfaceControl, SHOW_SIDE_PANEL } from './interfaces.ts';
 import { reorderForPlugins } from './menu-reorder.ts';
 import { menuEntryId, menuKind, targetName } from './menu-api.ts';
 import type { PluginManager } from './manager.ts';
@@ -36,6 +37,7 @@ export class PluginHost {
       staticLocs: function* () { const m = o.scene()?.data.pickLocs; if (m) for (const list of m.values()) for (const l of list) yield l.p; },
       pointer: () => { const p = o.pointer(); return { x: p.x, y: p.y, tile: o.tileAtPointer() }; },
     };
+    services.interfaces = interfaceControl(ui, () => window.dispatchEvent(new Event(SHOW_SIDE_PANEL)));
     plugins.services = services;
     this.rawSend = session.send.bind(session);
     services.sendRaw = (op, body) => this.rawSend(op, body);

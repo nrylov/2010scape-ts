@@ -190,6 +190,11 @@ export class PluginManager {
         return () => { const i = e.subs.indexOf(sub); if (i >= 0) e.subs.splice(i, 1); };
       },
       world: this.world, widgets: this.widgets, menu: menuApi,
+      interfaces: {
+        menuOpen: () => this.services.interfaces?.menuOpen() ?? false, closeMenu: () => this.services.interfaces?.closeMenu(),
+        hasClosable: () => this.services.interfaces?.hasClosable() ?? false, close: () => this.services.interfaces?.close() ?? false,
+        openTab: name => this.services.interfaces?.openTab(name) ?? false,
+      },
       mouse: () => this.services.pointer?.() ?? { x: 0, y: 0 },
       get unsafe() {
         if (!self.policy.unsafePackets || !e.plugin.capabilities?.includes('unsafe-packets')) return undefined;
@@ -263,7 +268,7 @@ export class PluginManager {
     return claimed;
   }
   /** True while an enabled plugin listens to keys (it may claim letters), so chat typing is gated behind Enter (src/console/chatGate.ts). */
-  hasKeyHooks() { return this.entries.some(e => e.running && !!e.plugin.onKeyDown); }
+  hasKeyHooks() { return this.entries.some(e => e.running && !!e.plugin.onKeyDown && e.plugin.textKeys !== false); }
   hasRenderHooks() { return this.entries.some(e => e.running && e.plugin.onRender); }
   render(g: OverlayGraphics, dtMs: number) {
     for (const e of this.active()) if (e.plugin.onRender) { g.ctx.save(); this.safe(e, 'onRender', () => e.plugin.onRender!(g, dtMs)); g.ctx.restore(); }

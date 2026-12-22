@@ -1,3 +1,4 @@
+import type { InterfaceApi } from './api.ts';
 import type { ActorQuery, DefView, GroundItemView, ItemStack, LocalPlayerState, LocView, NpcView, PlayerView, WidgetApi, WidgetQuery, WidgetView, WorldApi } from './api.ts';
 
 /** The subset of ClientWorld the plugin layer reads (structural, so tests can pass plain objects). */
@@ -30,6 +31,7 @@ export interface WidgetSource {
   visible(w: WidgetLike): boolean;
 }
 export interface HostServices {
+  interfaces?: InterfaceApi;
   world?: WorldLike;
   defs?: DefsLike;
   widgets?: WidgetSource;

@@ -74,9 +74,9 @@ test('npc info overlay labels nearby NPCs from their definitions and tracks dama
   expect(texts).toContain('Damage dealt: 10');
   expect(fakeDefs.npc(1)!.name).toBe('Man');
 });
-test('the shipped set: wasd, xp tracker, tooltips and status indicators on; the rest opt-in', () => {
+test('the shipped set: wasd, xp tracker, tooltips, status indicators and escape on; the rest opt-in', () => {
   const m = new PluginManager(); for (const p of builtinPlugins()) m.register(p);
-  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', true], ['npc-info', false], ['fps-meter', false], ['view-distance', false], ['shift-drop', false], ['tooltips', true], ['status-indicators', true], ['tile-indicators', false], ['ground-markers', false], ['ground-items', false], ['shortest-path', false]]);
+  expect(m.list().map(p => [p.id, p.enabled])).toEqual([['wasd-camera', true], ['menu-swapper', false], ['xp-tracker', true], ['npc-info', false], ['fps-meter', false], ['view-distance', false], ['shift-drop', false], ['tooltips', true], ['status-indicators', true], ['tile-indicators', false], ['ground-markers', false], ['ground-items', false], ['shortest-path', false], ['escape-close', true]]);
   for (const p of m.list()) { expect(p.version).toBeTruthy(); expect(p.tags?.length).toBeGreaterThan(0); expect(p.description).toBeTruthy(); }
 });
 

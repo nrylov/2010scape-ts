@@ -271,7 +271,7 @@ export class PluginPanel {
     w.append(ctl); if (isDef === false) w.dataset.changed = '1';
     return w;
   }
-  /** Click, then press a key. Escape cancels, Backspace unbinds (when the field allows 'None'). Warns about keys other plugins use. */
+  /** Click, then press a key. Escape cancels (unless the field takes it), Backspace unbinds (when the field allows 'None'). Warns about keys other plugins use. */
   private keyButton(p: PluginInfo, f: ConfigField, cur: string, apply: (v: string) => void, options?: readonly string[]): HTMLElement {
     const b = el('button', { cls: 'pp-small pp-key', type: 'button', textContent: cur === 'None' || cur === '' ? 'unbound' : keyLabel(cur), title: 'Click, then press a key', aria: { pressed: 'false' } });
     b.setAttribute('data-focus', `k-${p.id}-${f.key}`); b.dataset.key = f.key; b.dataset.cap = '1';
@@ -280,7 +280,7 @@ export class PluginPanel {
       if (this.capture) { this.capture = undefined; this.render(); return; }
       b.setAttribute('aria-pressed', 'true'); b.textContent = 'press a key…'; note.textContent = '';
       this.capture = e => {
-        if (e.code === 'Escape') { this.capture = undefined; this.render(); return; }
+        if (e.code === 'Escape' && !f.allowEscape) { this.capture = undefined; this.render(); return; }
         if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) return;
         const code = e.code === 'Backspace' ? 'None' : e.code;
         if (options && !options.includes(code)) { note.textContent = `${keyLabel(code)} is not available here. Allowed: ${options.map(keyLabel).join(', ')}.`; note.className = 'pp-msg pp-no'; return; }
