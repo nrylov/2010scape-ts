@@ -48,6 +48,8 @@ export interface InputHost {
     frameSize(): { width: number; height: number };
     /** Opens `menu` at the point (a left click whose default entry is op 6-10 behaves as a right click, R10). */
     openMenu?(menu: Rs623Menu, x: number, y: number): void;
+    /** Options > Number of mouse buttons = one (varp 170). */
+    oneButtonMouse?(): boolean;
     /**
      * Entries a content-type component adds in the widget walk right after its own widget entries (client.java:1512-1558: the minimap's
      * Walk here, R58), so components painted above it still end up on top of the menu.
@@ -313,7 +315,7 @@ export class Rs623Input {
             // No drag happened: the click performs the default entry (deferred from the press).
             const menu = this.buildMenu(this.host.menu, x, y);
             const top = menu.top;
-            if (top && top.action % 2000 === MenuOp.IfOpLow && this.host.openMenu) this.host.openMenu(menu, x, y);
+            if (top && (top.action % 2000 === MenuOp.IfOpLow || (this.host.oneButtonMouse?.() && menu.count > 2)) && this.host.openMenu) this.host.openMenu(menu, x, y); // one-button mouse (varp 170): a choice opens the menu
             else if (top) this.perform(top);
             return true;
         }

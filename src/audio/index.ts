@@ -20,7 +20,7 @@ export function installAudio(cache: AudioCache, login?: LoginLike): AudioEngine 
     engine = new AudioEngine(cache);
     if (login) {
         // volumes: the login screen's preference store and the engine stay in step (either side may change them)
-        for (const getter of [6118, 6119, 6120, 6142, 6143]) audio623.applyGetter(getter, login.pref(getter));
+        for (const getter of [6118, 6119, 6120, 6142, 6143, 6117]) audio623.applyGetter(getter, login.pref(getter));
         login.onPreferenceChange = (getter, value) => { audio623.applyGetter(getter, value); };
         audio623.onChange = (setter, value) => { login.setPrefBySetter(setter, value); };
         login.onStateChange = state => engine?.setGameState(state);

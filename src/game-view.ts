@@ -131,6 +131,7 @@ export class GameView {
     media = createMedia({ cache, assets: this.ui.runtime.assets, localIndex: () => session.world.index, appearance: i => (i < 0 || i === session.world.index ? session.world.appearance : session.world.players.get(i)?.appearance), runtime: this.ui.runtime });
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;
+    this.ui.oneButtonMouse = () => this.oneButtonMouse();
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     this.ui.commands.localCombatProvider = () => this.session.world.combat;
@@ -171,7 +172,7 @@ export class GameView {
     this.ui.walkOption = () => this.session.world.misc.walkOption;
     setPathingHost(this.pathing);
     window.addEventListener('mousemove', this.onMouseMove, true);
-    this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(); else if (e.button === 2) this.ui.openSceneMenu(e); });
+    this.sceneCanvas.addEventListener('mousedown', e => { if (e.button === 0) this.leftClickScene(e); else if (e.button === 2) this.ui.openSceneMenu(e); });
     this.sceneCanvas.addEventListener('contextmenu', e => e.preventDefault());
     this.ui.sceneMenu = () => this.sceneEntries();
     this.ui.attachInput(stage);
@@ -259,9 +260,13 @@ export class GameView {
     this.setFlag(tx, ty);
     this.flag!.soft = { at: performance.now(), moved: false, last: `${w.x},${w.y}`, still: 0 };
   }
+  /** Options > Number of mouse buttons (varp 170): 1 = one button. */
+  private oneButtonMouse() { return (this.ui.runtime.varps.get(170) ?? 0) === 1; }
   /** Left click in the 3D view runs the top menu entry (the original's default action). */
-  private leftClickScene() {
-    const top = defaultEntry(finalizeMenu([cancelEntry(), ...(this.sceneEntries() ?? [])]));
+  private leftClickScene(ev?: MouseEvent) {
+    const entries = finalizeMenu([cancelEntry(), ...(this.sceneEntries() ?? [])]);
+    if (ev && this.oneButtonMouse() && entries.length > 2) { this.ui.openSceneMenu(ev); return; } // one-button mouse (varp 170): the left click opens the menu when there is a choice
+    const top = defaultEntry(entries);
     if (top) this.ui.input.perform(top); else this.ui.input.cancelTarget();
   }
 

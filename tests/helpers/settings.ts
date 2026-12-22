@@ -53,7 +53,7 @@ export async function openOptions(p: Page) {
 /** Text dump of the interactive/text widgets painted for the given interface groups (exploration and docs). */
 export async function dump(p: Page, groups: number[]) {
   for (const g of groups) { const hs = await hits(p, g); if (!hs.length) continue; console.log('== interface', g, hs.length);
-    for (const h of hs) if (h.type !== 0 && (h.ops.some(o => o.trim()) || h.text.trim())) console.log('  ', h.c, 't' + h.type, JSON.stringify(h.ops.filter(o => o.trim())), JSON.stringify(h.text).slice(0, 60), Math.round(h.x), Math.round(h.y), Math.round(h.w), Math.round(h.h)); }
+    for (const h of hs) if (h.type !== 0 && (h.ops.some(o => o && String(o).trim()) || h.text.trim())) console.log('  ', h.c, 't' + h.type, JSON.stringify(h.ops.filter(o => o && String(o).trim())), JSON.stringify(h.text).slice(0, 60), Math.round(h.x), Math.round(h.y), Math.round(h.w), Math.round(h.h)); }
 }
 
 /** Opens Options -> Graphics Settings -> Custom (the Custom Graphics Options page, interface 977 inside 742). */

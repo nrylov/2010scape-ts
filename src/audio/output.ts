@@ -24,6 +24,8 @@ export class AudioOutput {
     private timer = 0;
     private tap = new Float32Array(256);
     /** Diagnostics: peak of the PCM handed to WebAudio (16-bit units), frames submitted, analyser peak. */
+    /** Options > Audio > Stereo / Mono (ig.c.p, cs2 6017/6117): mono sends the average of both channels to both ears. */
+    stereo = true;
     peak = 0; frames = 0; chunks = 0; underruns = 0; analyserPeak = 0; error = '';
 
     constructor(private readonly render: Renderer, private readonly doc: Document = document) {
@@ -77,6 +79,7 @@ export class AudioOutput {
             if (((a + 0x800000) & 0xFF000000) !== 0) a = 0x7FFFFF ^ (a >> 31);
             if (((b + 0x800000) & 0xFF000000) !== 0) b = 0x7FFFFF ^ (b >> 31);
             a >>= 8; b >>= 8;
+            if (!this.stereo) a = b = (a + b) >> 1;
             const pa = a < 0 ? -a : a, pb = b < 0 ? -b : b;
             if (pa > peak) peak = pa; if (pb > peak) peak = pb;
             l[i] = a / 32768; r[i] = b / 32768;

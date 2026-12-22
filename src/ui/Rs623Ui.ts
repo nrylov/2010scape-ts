@@ -111,6 +111,8 @@ export class Rs623Ui {
     }
     /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
     membersWorld: () => boolean = () => false;
+    /** Options > Number of mouse buttons = one (varp 170, client code 5 -> lg.N, client.java:1608 / vd.java:167): a left click on anything with more than one choice opens the menu. */
+    oneButtonMouse: () => boolean = () => false;
     displayMode = 1;
     /** Logical size of the interface space: 765x503 for the game frame, the whole stage for the login screens. */
     logicalWidth = FIXED_WIDTH;
@@ -197,6 +199,7 @@ export class Rs623Ui {
             hits: () => this.painter.hits, invalidate: () => { this.dirty = true; },
             frameSize: () => ({ width: this.canvas.width, height: this.canvas.height }),
             openMenu: (m, x, y) => this.openMenuFor(m, x, y),
+            oneButtonMouse: () => this.oneButtonMouse(),
             contentEntries: (m, h, x, y) => this.contentEntries(m, h, x, y),
             afterWalk: (m, x, y) => this.worldMapEntries(m, x, y),
         };
@@ -541,7 +544,7 @@ export class Rs623Ui {
             swallow(ev);
             if (this.input.beginPress(p.x, p.y)) return; // draggable: the default op runs on release
             const m = this.input.buildMenu(this.menu, p.x, p.y), top = m.top;
-            if (top && top.action % 2000 === MenuOp.IfOpLow) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click
+            if (top && (top.action % 2000 === MenuOp.IfOpLow || (this.oneButtonMouse() && m.count > 2))) this.openMenuFor(m, p.x, p.y); // R10: ops 6-10 never run on a left click; one-button mouse: any menu with more than Cancel + one entry opens
             else if (top) this.input.perform(top); else this.input.cancelTarget();
             this.refreshHover(); this.dirty = true;
         };
