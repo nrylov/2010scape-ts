@@ -37,7 +37,9 @@ export const isLayoutFill = () => layoutFill;
  *  (interface size setting: > 1 draws the interface smaller). */
 export function mobileUiDensity(w: number, h: number, size = 1): number {
   const k = w < h && w < 600 ? 534 / w : Math.max(1, 1.25 * 390 / Math.max(390, Math.min(w, h)), 820 / w, 503 / h);
-  return k * (size > 0 ? size : 1);
+  // a larger interface never goes below what fits: 519 px (chatbox) wide upright, 503 px (minimap above the side panel) high otherwise
+  const least = w < h && w < 600 ? 519 / w : 503 / h;
+  return size > 0 && size < 1 ? Math.max(Math.min(k, least), k * size) : k * (size > 0 ? size : 1);
 }
 let uiSize = 1;
 /** Interface size of the mobile gameframe (1 = default; see mobileUiDensity). */
