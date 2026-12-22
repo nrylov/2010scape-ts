@@ -23,6 +23,9 @@ UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's
 (the scratch server creates accounts on first login). Arrow keys or WASD rotate the camera (Enter toggles chat typing,
 Q/E zoom), `?quality=safe` selects the reduced graphics mode. **Ctrl+Shift+F** (or the `fps-meter` plugin, or `?fps=1`) toggles an fps / dropped-frame overlay on the login screen and in game; the choice persists in `rs623-prefs`. **Plugins**: a RuneLite-style sidebar on the right edge (login screen and game; the game is narrowed to fit beside it, in fixed and resizable mode). Its toolbar has the plugin configuration (gear, or **Alt+P**: search, switches, per-plugin settings, key-conflict warnings, export/import, loader) and the panels plugins add (XP Tracker, Ground markers); **Alt+Shift+P** or the `»` button hides it. Shipped: mouse tooltips, status indicators (potion timers, boosted levels), XP tracker, tile indicators, ground markers, WASD camera, view distance, shift-drop, FPS meter and more; Alt+drag moves overlays and info boxes. See docs/PLUGINS.md. `bun tests/demo-flow.ts` runs the same flow in WebKit.
 
+## Cache
+The game cache is downloaded once and kept on the device (OPFS `.2010scape/` in the genuine Jagex store format, IndexedDB fallback, optional disk folder on Chromium; service worker for the bundles). `?clearcache=1`, Ctrl+Shift+K panel. See docs/CACHE.md.
+
 ## Tests and checks
 
 - `bun run check` - typecheck + all unit tests (`tests/*.test.ts`); no stack needed.

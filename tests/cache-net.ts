@@ -12,12 +12,12 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, statSync } from 'node:fs
 import { join } from 'node:path';
 
 export const WEBKIT = process.env.WEBKIT ?? `${homedir()}/Library/Caches/ms-playwright/webkit-2388/pw_run.sh`;
-export interface Net { http: { url: string; bytes: number; status: number }[]; js5: { frames: number; rx: number; tx: number; sockets: number; requests: number }; game: { rx: number; tx: number }; stats?: any }
+export interface Net { http: { url: string; bytes: number; status: number }[]; js5: { frames: number; rx: number; tx: number; sockets: number; requests: number; list: string[] }; game: { rx: number; tx: number }; stats?: any }
 export const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 
 /** Attaches network accounting to `p`; `done()` returns the totals (call after the page settled). */
 export function track(p: Page): () => Net {
-  const net: Net = { http: [], js5: { frames: 0, rx: 0, tx: 0, sockets: 0, requests: 0 }, game: { rx: 0, tx: 0 } };
+  const net: Net = { http: [], js5: { frames: 0, rx: 0, tx: 0, sockets: 0, requests: 0, list: [] }, game: { rx: 0, tx: 0 } };
   const pending: Promise<void>[] = [];
   p.on('requestfinished', req => {
     pending.push((async () => {
@@ -29,7 +29,7 @@ export function track(p: Page): () => Net {
   p.on('websocket', ws => {
     let kind: 'js5' | 'game' | undefined;
     const kindOf = (data: string | Buffer) => { if (kind) return; const b = typeof data === 'string' ? Buffer.from(data) : data; kind = b.length === 5 && b[0] === 15 ? 'js5' : 'game'; if (kind === 'js5') net.js5.sockets++; };
-    ws.on('framesent', f => { kindOf(f.payload); const n = (typeof f.payload === 'string' ? Buffer.byteLength(f.payload) : f.payload.length); if (kind === 'js5') { net.js5.tx += n; if (n === 4) net.js5.requests++; } else net.game.tx += n; });
+    ws.on('framesent', f => { kindOf(f.payload); const n = (typeof f.payload === 'string' ? Buffer.byteLength(f.payload) : f.payload.length); if (kind === 'js5') { net.js5.tx += n; if (n === 4) { net.js5.requests++; const b = Buffer.from(f.payload as Buffer); net.js5.list.push(`${b[1]}:${(b[2] << 8) | b[3]}`); } } else net.game.tx += n; });
     ws.on('framereceived', f => { kindOf(f.payload); const n = (typeof f.payload === 'string' ? Buffer.byteLength(f.payload) : f.payload.length); if (kind === 'js5') { net.js5.rx += n; net.js5.frames++; } else net.game.rx += n; });
   });
   return () => net;
@@ -59,8 +59,13 @@ export async function loadPhase(ctx: BrowserContext, url: string, name: string, 
   await p.waitForFunction(() => document.getElementById('status')?.textContent === 'ready', null, { timeout: 120000 });
   await p.waitForFunction(() => !!(window as any).__login?.ui?.runtime?.settled, null, { timeout: 30000 }).catch(() => {});
   if (opts.world) {
-    const { enterWorld } = await import('./helpers/login.ts');
-    await enterWorld(p, 'c' + Math.floor(Math.random() * 1e6));
+    await p.waitForTimeout(1500); // the login box accepts input a moment after the first frame
+    // the game frame is the widest canvas (tools/official-check.ts: other overlay canvases exist on https pages)
+    const r = await p.evaluate(() => { const cs = [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect()).filter(x => x.width > 400); const x = cs[cs.length - 1]; return { x: x.left, y: x.top, w: x.width, h: x.height }; });
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    await p.mouse.click(cx, cy + 56); await p.keyboard.type('c' + Math.floor(Math.random() * 1e6)); await p.keyboard.press('Tab'); await p.keyboard.type('secret12'); await p.mouse.click(cx, cy + 149);
+    await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 120000 });
+    await p.waitForFunction(() => (window as any).__scene?.stats?.drawCalls > 0, null, { timeout: 120000 });
   }
   await p.waitForTimeout(opts.settleMs ?? 2500); // the store's batched writes (200 ms) and trailing responses
   const net = done();
@@ -85,14 +90,15 @@ if (import.meta.main) {
   const profile = args.includes('--ephemeral') ? undefined : mkdtempSync(join(tmpdir(), 'cache-net-'));
   const opts = mobile
     ? { ignoreHTTPSErrors: true, viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, userAgent: MOBILE_UA }
-    : { ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } };
+    : { ignoreHTTPSErrors: true, viewport: { width: 1024, height: 768 } };
   const b = profile ? undefined : await webkit.launch({ executablePath: WEBKIT });
   const ctx = profile ? await webkit.launchPersistentContext(profile, { executablePath: WEBKIT, ...opts }) : await b!.newContext(opts);
-  const url = base + (base.includes('?') ? '&' : '?') + 'debug' + (mobile ? '&mobile=1' : ''), coldUrl = url + '&clearcache=1';
+  const url = base + (base.includes('?') ? '&' : '?') + 'debug' + (world ? '&directlogin=1' : '') + (mobile ? '&mobile=1' : ''), coldUrl = url + '&clearcache=1';
   const phases: Phase[] = [];
   for (const name of ['cold', 'warm reload', 'warm reload 2']) {
     const ph = await loadPhase(ctx, name === 'cold' ? coldUrl : url, name, { world });
     phases.push(ph); console.log(row(ph));
+    if (args.includes('--js5') && ph.net.js5.requests < 200) console.log('    js5 requests', ph.net.js5.list.join(' '));
     if (args.includes('--urls')) for (const r of ph.net.http) console.log('   ', r.status, fmt(r.bytes).padStart(9), r.url);
   }
   if (args.includes('--json')) console.log(JSON.stringify(phases.map(p => ({ name: p.name, http: p.net.http.length, httpBytes: httpBytes(p.net), js5: p.net.js5, game: p.net.game }))));
