@@ -2,7 +2,7 @@
  *  /config.json (-> relay HTTP) on the same origin. Fixed upstream only. Not a general proxy.
  *  Device diagnostics: POST /__diag (src/debug/remote.ts beacons, <= 16 KB each) appends one JSON line per beacon to LOG_DIR/diag.log, and
  *  page / bundle / socket requests are logged to LOG_DIR/access.log; both are capped at 4 MB (the previous file is kept as .1).
- *  env: WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
+ *  env: LOG_ALL=1 (log every request), WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
 import { existsSync, statSync, appendFileSync, renameSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
 
@@ -11,12 +11,17 @@ const relay = process.env.RELAY ?? '127.0.0.1:8463';
 const mobileDir = resolve(process.env.MOBILE_ASSETS_DIR ?? 'local/mobile-assets');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
-function serveFile(root: string, rel: string, immutable: boolean): Response {
+/** Hashed files under /assets/ never change (immutable, one year); everything else revalidates with a weak ETag (304 = a few hundred bytes). */
+function serveFile(root: string, rel: string, immutable: boolean, req?: Request): Response {
   const file = resolve(join(root, rel));
   if (!file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) return new Response('not found', { status: 404 });
   const type = MIME[extname(file)] ?? 'application/octet-stream';
-  const hashed = immutable && /\/assets\//.test(file);
-  return new Response(Bun.file(file), { headers: { 'content-type': type, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache' } });
+  const hashed = immutable && /\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/.test(file);
+  if (hashed) return new Response(Bun.file(file), { headers: { 'content-type': type, 'cache-control': 'public, max-age=31536000, immutable' } });
+  const st = statSync(file), etag = `W/"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+  const headers = { 'content-type': type, 'cache-control': 'no-cache', etag };
+  if (req?.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers });
+  return new Response(Bun.file(file), { headers });
 }
 
 const logDir = resolve(process.env.LOG_DIR ?? 'local/official/logs');
@@ -31,7 +36,8 @@ function logLine(name: string, line: string) {
 }
 const clientOf = (req: Request, srv: { requestIP(r: Request): { address: string } | null }) => srv.requestIP(req)?.address ?? '?';
 /** page loads, bundles, workers, config and socket upgrades (not every asset) */
-const logged = (p: string) => p === '/' || p.endsWith('.html') || /^\/assets\/(main|scene-worker|index)-[^/]+\.js$/.test(p) || p === '/config.json' || p === '/socket';
+const logAll = process.env.LOG_ALL === '1'; // every request (cache audits)
+const logged = (p: string) => logAll || p === '/' || p.endsWith('.html') || /^\/assets\/(main|scene-worker|index)-[^/]+\.js$/.test(p) || p === '/config.json' || p === '/socket';
 
 interface WsData { up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
 const server = Bun.serve<WsData>({
@@ -49,14 +55,18 @@ const server = Bun.serve<WsData>({
     }
     if (url.pathname === '/socket') return srv.upgrade(req, { data: { queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
     if (url.pathname === '/config.json') {
-      try { return new Response(await (await fetch(`http://${relay}/config.json`)).arrayBuffer(), { headers: { 'content-type': 'application/json', 'cache-control': 'no-cache' } }); }
+      try {
+        const body = await (await fetch(`http://${relay}/config.json`)).arrayBuffer(), etag = `W/"${Bun.hash(new Uint8Array(body)).toString(36)}"`;
+        const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag };
+        return req.headers.get('if-none-match') === etag ? new Response(null, { status: 304, headers }) : new Response(body, { headers });
+      }
       catch { return new Response('relay unavailable', { status: 502 }); }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('method not allowed', { status: 405 });
     let path = decodeURIComponent(url.pathname);
-    if (path.startsWith('/mobile-assets/')) return serveFile(mobileDir, path.slice('/mobile-assets/'.length).split('/').pop() ?? '', false);
+    if (path.startsWith('/mobile-assets/')) return serveFile(mobileDir, path.slice('/mobile-assets/'.length).split('/').pop() ?? '', false, req);
     if (path.endsWith('/')) path += 'index.html';
-    return serveFile(www, path.slice(1), true);
+    return serveFile(www, path.slice(1), true, req);
   },
   websocket: {
     maxPayloadLength: 65536,
