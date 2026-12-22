@@ -63,8 +63,11 @@ export async function openGame(b: Browser, opts: { query?: string; viewport?: { 
 /** Top-left of the visible game frame in page coordinates (last visible canvas = the one the UI is drawn on). */
 export async function frameOrigin(p: Page): Promise<{ x: number; y: number; w: number; h: number }> {
   return p.evaluate(() => {
+    // the interface canvas itself (game view when shown, else the login layer); small plugin / sidebar icon canvases come later in the DOM
+    const w = window as any, vis = (c?: HTMLCanvasElement) => !!c && c.style.display !== 'none' && c.getBoundingClientRect().width > 0;
+    const ui: HTMLCanvasElement | undefined = vis(w.__view?.ui?.canvas) ? w.__view.ui.canvas : vis(w.__login?.ui?.canvas) ? w.__login.ui.canvas : undefined;
     const cs = [...document.querySelectorAll('canvas')].filter(c => c.getBoundingClientRect().width > 0);
-    const r = (cs[cs.length - 1] ?? document.body).getBoundingClientRect();
+    const r = (ui ?? cs[cs.length - 1] ?? document.body).getBoundingClientRect();
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   });
 }
