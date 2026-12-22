@@ -28,12 +28,16 @@ import { SceneRenderer } from './render/index.ts';
 import { RegionStreamer } from './scene/stream.ts';
 import { applyClearParam, diagSummary } from './cache/manage.ts';
 import './cache/panel.ts';
+import { setStorageTransport } from './cache/store.ts';
+import { isWebKit, sharedStorageTransport } from './workers/shared.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
 // The browser's own context menu (image/save-as) must never appear over the game: the client draws its own menus.
 stage.addEventListener('contextmenu', e => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault(); });
 const params = new URLSearchParams(location.search);
+// WebKit: storage and scene work share one worker (src/workers/shared.ts); without scene workers the storage worker is the only one
+if (isWebKit() && !params.has('noworkers') && !/^[02-9]/.test(params.get('workers') ?? '')) setStorageTransport(sharedStorageTransport);
 // Mobile mode (docs/MOBILE-PLAN.md): decided once per page load, before the title screen picks its display mode
 const mobile = mobileActive();
 // low-memory budget (src/render/budget.ts): mobile, or ?lowmem=1|0 for one load

@@ -4,6 +4,7 @@
  * loc meshes), the main thread installs it into its own SceneData exactly where the main-thread build would have written it.
  * Contour specs carry height closures, so they travel as their numbers plus the height plane and get the main thread's heights back.
  */
+import type { StorageIn, StorageOut } from '../cache/storage-wire.ts';
 import type { PublicKey } from '../cache/repository.ts';
 import type { Placement, Terrain } from '../scene/defs.ts';
 import type { LiveLoc, LocDep, LocMesh, SceneData } from '../scene/region.ts';
@@ -53,6 +54,7 @@ export interface WireBuild {
 }
 
 export type ToWorker =
+  | { t: 'storage'; m: StorageIn } // WebKit: this worker also owns the persistent store (src/workers/shared.ts)
   | { t: 'init'; key: PublicKey; nocache: boolean; socket?: string; store: boolean; lowMemory?: boolean; lean?: number }
   | { t: 'raw'; id: number; raw?: Uint8Array; err?: string }
   | { t: 'build'; id: number; client: number; sx: number; sy: number; level: number; state: BuildState }
@@ -65,6 +67,7 @@ export type ToWorker =
   | { t: 'tex'; id: number; tex: number; size: number; flipV?: boolean; brightness: number }
   | { t: 'bunzip'; id: number; payload: Uint8Array; length: number };
 export type FromWorker =
+  | { t: 'storage'; m: StorageOut }
   | { t: 'hello' }
   | { t: 'sget'; id: number; archive: number; group: number; crc: number; version?: number }
   | { t: 'sput'; archive: number; group: number; crc: number; version?: number; raw: Uint8Array }

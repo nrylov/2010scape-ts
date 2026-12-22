@@ -38,6 +38,15 @@ export interface PersistentStore extends GroupStore {
   storage?: unknown;
 }
 
+/** What the store needs of the thread that owns the files: a Worker, or the storage part of the scene worker (src/workers/shared.ts). */
+export interface StorageTransport {
+  postMessage(m: StorageIn, transfer?: Transferable[]): void; terminate(): void;
+  onmessage: ((e: { data: unknown }) => void) | null; onerror: ((e: ErrorEvent) => void) | null;
+}
+let transport = (): StorageTransport => new Worker(new URL('./storage-worker.ts', import.meta.url), { type: 'module' }) as unknown as StorageTransport;
+/** Selects where the storage runs; call before the first store is opened (main.ts). */
+export function setStorageTransport(factory: () => StorageTransport) { transport = factory; }
+
 const supportsOpfs = () => typeof Worker !== 'undefined' && typeof navigator !== 'undefined' && typeof (navigator as any).storage?.getDirectory === 'function';
 let shared: PersistentStore | null | undefined;
 
@@ -55,7 +64,7 @@ export const currentStore = (): PersistentStore | undefined => shared ?? undefin
 
 function createStore(): PersistentStore {
   const stats = { hits: 0, misses: 0, writes: 0, errors: 0 };
-  let worker: Worker | undefined, idb: IdbStore | undefined, backend: BackendName = 'none', reason: string | undefined, locked = false, persisted: boolean | undefined, folderName: string | undefined, folderNeeds = false;
+  let worker: StorageTransport | undefined, idb: IdbStore | undefined, backend: BackendName = 'none', reason: string | undefined, locked = false, persisted: boolean | undefined, folderName: string | undefined, folderNeeds = false;
   let nextId = 0, timeouts = 0; const waits = new Map<number, (m: StorageOut) => void>();
   let wstatus: StorageStatus | undefined;
 
@@ -67,7 +76,7 @@ function createStore(): PersistentStore {
   });
   const startWorker = (init: StorageIn) => new Promise<StorageOut>(resolve => {
     worker?.terminate(); waits.clear();
-    const w = worker = new Worker(new URL('./storage-worker.ts', import.meta.url), { type: 'module' });
+    const w = worker = transport();
     const timer = setTimeout(() => { resolve({ t: 'failed', reason: 'storage worker did not start', locked: false }); }, 12000);
     w.onmessage = e => {
       const m = e.data as StorageOut;
