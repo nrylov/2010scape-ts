@@ -18,6 +18,9 @@ const DEVICES: Record<string, { w: number; h: number; dpr: number; ua: string; s
   'android-landscape': { w: 915, h: 412, dpr: 2.625, ua: ANDROID_UA, safe: '0,24,16,0' },
   'iphone-portrait': { w: 440, h: 956, dpr: 3, ua: IOS_UA, safe: '62,0,34,0' },
   'iphone-landscape': { w: 956, h: 440, dpr: 3, ua: IOS_UA, safe: '0,62,21,62' },
+  // small phones: only the stone rail checks (geometry per interface size, every stone opens its tab)
+  'small-portrait': { w: 375, h: 667, dpr: 2, ua: IOS_UA, safe: '20,0,0,0' },
+  'small-landscape': { w: 667, h: 375, dpr: 2, ua: IOS_UA, safe: '0,0,0,0' },
 };
 
 /** Synthetic touch pointers (WebKit has no multi-touch API in Playwright): pointerdown/move/up with pointerType 'touch'. */
@@ -63,6 +66,7 @@ async function touchLogin(p: Page, name: string, tag: string) {
   await p.waitForFunction(() => !!(window as any).__mobile.frame?.current, null, { timeout: 15000 }).catch(() => {});
   // a loaded machine can take a while for the world: wait for the side-stone icons (746:20..35) and the tab interfaces
   await p.waitForFunction(() => { const ui = (window as any).__view.ui; return ui.runtime.state.attachments.size >= 20 && (ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 746 && (h.widget.id & 0xffff) >= 20 && (h.widget.id & 0xffff) < 36 && h.widget.sprite > 0).length >= 16; }, null, { timeout: 120000 }).catch(() => {});
+  await p.waitForFunction(() => ![...document.querySelectorAll<HTMLElement>('#stage > div, #stage div')].some(d => d.childElementCount === 2 && d.textContent!.startsWith('Loading - please wait') && d.style.display !== 'none'), null, { timeout: 180000 }).catch(() => {}); // the world is built: taps are not lost in a stalled frame
   await wait(p, 3000);
 }
 /** Client point (CSS px) of the centre of the first painted widget matching `pred` (a JS expression over h = PaintHit). */
@@ -96,6 +100,56 @@ async function scan(p: Page, prefix: string, contains: string): Promise<Pt | nul
 }
 const inside = (r: { x: number; y: number; w: number; h: number }, W: number, H: number, ins: { top: number; right: number; bottom: number; left: number }) => r.x >= ins.left && r.y >= ins.top && r.x + r.w <= W - ins.right && r.y + r.h <= H - ins.bottom;
 
+/** Painted stones against the painted minimap/orbs, side panel, chat, shell buttons and safe area; returns the overlaps and the smallest stone (CSS px). */
+const stoneRects = (p: Page) => p.evaluate(() => {
+  const ui = (window as any).__view.ui, m = (window as any).__mobile, B = m.frame.current, ins = m.frame.cfg.insets, k = ui.canvas.getBoundingClientRect().width / ui.canvas.width;
+  type R = [number, number, number, number];
+  const hits = ui.painter.hits as any[];
+  const stones: R[] = hits.filter(h => h.widget.id >>> 16 === 746 && h.widget.childIndex < 0 && h.widget.parent === ((746 << 16) | 18)).map(h => h.clip);
+  const rect = (r: { x: number; y: number; w: number; h: number }): R => [r.x, r.y, r.x + r.w, r.y + r.h];
+  const others: [string, R][] = [];
+  const mm = ui.runtime.state.all().find((w: any) => w.id === ((746 << 16) | 9) && w.childIndex < 0).layout; others.push(['minimap', [mm.x, mm.y, mm.x + mm.width, mm.y + mm.height]]);
+  for (const h of hits) { const g = h.widget.id >>> 16; if (g >= 747 && g <= 750) others.push([`orb ${g}`, h.clip]); else if (g === 751 || g === 752) others.push([`chat ${g}`, h.clip]); }
+  if (B.panelShown) others.push(['panel', rect(B.panel)]);
+  const cr = ui.canvas.getBoundingClientRect();
+  for (const el of document.querySelectorAll<HTMLElement>('.rsm-btn')) if (el.offsetParent !== null || el.style.display !== 'none') { const r = el.getBoundingClientRect(); if (r.width) others.push([el.dataset.hot!, [(r.left - cr.left) / k, (r.top - cr.top) / k, (r.right - cr.left) / k, (r.bottom - cr.top) / k]]); }
+  const meet = (a: R, b: R) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const bad = new Set<string>();
+  for (const s of stones) {
+    for (const [n, o] of others) if (meet(s, o)) bad.add(n);
+    if (s[0] < ins.left || s[1] < ins.top || s[2] > ui.logicalWidth - ins.right || s[3] > ui.logicalHeight - ins.bottom) bad.add('safe area');
+  }
+  if (B.panelShown && meet(rect(B.panel), [mm.x, mm.y, mm.x + mm.width, mm.y + mm.height])) bad.add('panel over minimap');
+  return { n: stones.length, bad: [...bad], w: Math.min(...stones.map(s => (s[2] - s[0]) * k)), h: Math.min(...stones.map(s => (s[3] - s[1]) * k)), cols: B.rail.cols };
+});
+/** Every interface size (More > Interface size cycles Normal, Small, Large): no stone overlaps anything, panel open; prints the stone size. */
+async function stoneSizes(p: Page, dev: string, shot: (s: string) => Promise<unknown>) {
+  await tap(p, (await stone(p, 'Inventory'))!); await wait(p, 600);
+  if (!(await frameInfo(p)).B.panelShown) { await tap(p, (await stone(p, 'Inventory'))!); await wait(p, 600); }
+  check(`${dev}: side panel open for the stone checks`, (await frameInfo(p)).B.panelShown);
+  for (const size of ['Normal', 'Small', 'Large']) {
+    const r = await stoneRects(p);
+    check(`${dev}: ${size}: 16 stones, no overlap with minimap/orbs/panel/chat/buttons/safe area`, r.n === 16 && !r.bad.length, JSON.stringify(r));
+    check(`${dev}: ${size}: stone touch target at least 34 CSS px`, r.w >= 34 && r.h >= 34, `${r.w.toFixed(1)}x${r.h.toFixed(1)} ${r.cols} columns`);
+    await shot(`stones-${size.toLowerCase()}`);
+    await hot(p, 'more'); await p.locator('.rsm-more button', { hasText: 'Interface size' }).tap(); await wait(p, 300); await hot(p, 'more'); await wait(p, 700);
+  }
+}
+const STONES = ['Inventory', 'Stats', 'Worn Equipment', 'Emotes', 'Prayer List', 'Music Player', 'Magic Spellbook', 'Clan Chat', 'Combat Styles', 'Friends List', 'Quest List', 'Ignore List', 'Achievements', 'Options', 'Objectives', 'Notes'];
+/** Each stone opens its own tab (the open-tab highlight, sprite 1836, moves to the tapped stone). */
+async function everyStone(p: Page, dev: string) {
+  const names: string[] = await p.evaluate(() => ((window as any).__view.ui.painter.hits as any[]).filter(h => h.widget.parent === ((746 << 16) | 18)).map(h => h.widget.options[0]));
+  const failed: string[] = [];
+  for (const name of names) {
+    const s = await stone(p, name); if (!s) { failed.push(name); continue; }
+    await tap(p, s); await wait(p, 500);
+    const open: string[] = await p.evaluate(() => ((window as any).__view.ui.painter.hits as any[]).filter(h => h.widget.parent === ((746 << 16) | 18) && h.widget.sprite === 1836).map(h => h.widget.options[0]));
+    if (open.join() !== name) failed.push(`${name} -> ${open.join()}`);
+  }
+  check(`${dev}: each of the ${names.length} stones opens its own tab`, names.length === 16 && !failed.length, JSON.stringify(failed));
+  if (failed.length) console.log('stone names:', JSON.stringify(names));
+}
+
 async function device(b: import('playwright-core').Browser, dev: string) {
   const d = DEVICES[dev], shot = (step: string) => p.screenshot({ path: `${OUT}/${dev}-${step}.png`, scale: 'css' });
   const ctx = await b.newContext({ viewport: { width: d.w, height: d.h }, deviceScaleFactor: d.dpr, userAgent: d.ua, isMobile: true, hasTouch: true });
@@ -111,6 +165,7 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   const px = await p.evaluate(() => (window as any).__view.ui.canvas.getBoundingClientRect().width / (window as any).__view.ui.canvas.width);
   check(`${dev}: interface drawn at a phone size (Scorpia 0.74-0.9 CSS px per interface px)`, px >= 0.7 && px <= 1.01, String(px));
   await shot('idle');
+  if (dev.startsWith('small')) { await stoneSizes(p, dev, shot); await everyStone(p, dev); await ctx.close(); return; }
 
   // side panel: hidden until a stone is tapped; each main tab
   for (const [name, group, step] of [['Inventory', 149, 'inventory'], ['Stats', 320, 'stats'], ['Prayer List', 271, 'prayer'], ['Magic Spellbook', 192, 'magic'], ['Worn Equipment', 387, 'equipment']] as const) {
@@ -202,9 +257,13 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   F = await frameInfo(p);
   check(`${dev}: bank (762) opens with the side panel inventory (763)`, (await groups(p)).includes(762) && (await groups(p)).includes(763));
   await shot('bank');
+  const br = await stoneRects(p);
+  check(`${dev}: bank open: stones overlap nothing (chat, panel, minimap)`, !br.bad.length, JSON.stringify(br));
   const bclose = await point(p, 'h.widget.id >>> 16 === 762 && h.widget.options.some(o => o === "Close")');
   if (bclose) { await tap(p, bclose); await wait(p, 1200); }
   check(`${dev}: bank Close works by touch`, !(await groups(p)).includes(762));
+  await stoneSizes(p, dev, shot);
+  await everyStone(p, dev);
   await ctx.close();
 }
 
@@ -212,4 +271,4 @@ await main(async () => {
   const b = await webkit.launch({ executablePath: WEBKIT, headless: !process.env.HEADED });
   for (const dev of (process.env.DEVICES ?? Object.keys(DEVICES).join(',')).split(',')) await device(b, dev);
   return b;
-}, 1500000);
+}, 2700000);

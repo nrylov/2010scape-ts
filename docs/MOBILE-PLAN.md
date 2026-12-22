@@ -82,12 +82,32 @@ interface px per CSS px = 534 / width upright (< 600 px wide), else `max(1, 1.25
 More > Interface size multiplies it (Large 0.85, Normal 1, Small 1.15). Pixel 7 landscape 915x412: 1117x503 (0.82 CSS px per interface
 px); iPhone 17 Pro Max portrait 440x956: 534x1160 (0.82). The login/lobby screens keep the classic fill (765x503 minimum frame).
 
-**Landscape**: shell buttons (40 px, 44 px pitch) top-left; chat bar then chatbox right of them at the top; stone rail (60x296, two
-columns of 30x37 stones) at the bottom-right corner, column 1 next to the panel = Inventory, Worn Equipment, Prayer, Magic, Combat Styles,
-Stats, Quest List, Objectives, column 2 = Friends, Clan Chat, Ignore, Options, Emotes, Music, Notes, Achievements; side panel left of the
+**Stone rail** (both orientations): the cells are sized in CSS px, independent of More > Interface size: 42 x 42 (`STONE_CSS`) where there
+is room; the background and highlight fill the cell (the tiled open-tab highlight is stretched, `LayoutPresentation.stretch`), the icon is
+scaled about its centre. Two columns of 8 when at least 38 px of height per row is free between the minimap (746:9, 239 x 186) and the rail's
+floor, else 4 x 4 (rows 5-8 become a second pair of columns; landscape phones). In landscape the width may shrink to 34 px so a main modal
+still fits beside the panel; if it cannot, an open modal gets the compact two-column 623-sized rail. In portrait, when a modal does not fit
+between minimap and rail, the chat makes way and, if still needed, the rail turns 4 x 4.
+
+**Stone order** (Scorpia's two columns, OSRS `toplevel_osm` 601:50, read from its phone screenshots; column 1 is next to the panel):
+| row | column 1 (Scorpia -> 623) | column 2 (Scorpia -> 623) |
+| --- | --- | --- |
+| 1 | Inventory | Skills -> Stats |
+| 2 | Worn Equipment | Emotes |
+| 3 | Prayer | Music |
+| 4 | Magic | Chat-channel -> Clan Chat |
+| 5 | Combat -> Combat Styles | Friends |
+| 6 | Character summary/quests -> Quest List | Account management (none) -> Ignore |
+| 7 | collapse button (none) -> Achievements | Settings -> Options |
+| 8 | (none) Objectives | (none) Notes |
+
+**Landscape**: shell buttons (40 px, 44 px pitch) top-left; chat bar then chatbox right of them at the top; stone rail at the
+bottom-right corner under the minimap; side panel left of the
 rail, bottom-aligned; minimap/orbs top-right; split chat below the chat; main modal centred between the buttons and the panel (shrunk to
 the screen height if the scripts made it taller). While a main modal is open the chatbox makes way (it is painted above the modal) unless
 a dialogue lives in it.
+**Interface size** never shrinks the layout below what fits (519 px wide upright, 503 px high otherwise), so Large has little or no
+effect on phones (the chat, minimap and side panel already fill the screen); it still enlarges tablets.
 **Portrait** (Scorpia `mobilePortraitFrame`): chat at the bottom (bar under the chatbox, as in 623), rail and panel right above it, shell
 buttons bottom-left above the chat, minimap top-right, main modal resting on the rail below the minimap (bank shrunk to fit there).
 **Side panel**: kept out of sight until the player's first stone tap of the session (the world starts with Inventory selected; that first
@@ -179,18 +199,19 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
 Implemented: `src/mobile/{frame,hitslop,shell,touch,gestures,keyboard,mode,icons,feedback}.ts`, `src/layout/mobile.ts` (shell buttons,
 logical insets), `mobileUiDensity` in `src/layout/display.ts`, `InterfaceState.setPresentation` (`src/ui/state.ts`) and the painter's
 `presentation.hidden` check. The earlier phase (rails of copied stones, magnified panel/chat copies, docked portrait panel) was removed.
-Verification: `bun test tests/mobile.test.ts` (density, landscape/portrait boxes, stone layers, shell buttons, hit-slop, gestures, keys);
-`bun tests/mobile-flow.ts` (WebKit; emulated Pixel 7 412x915 @2.625 and iPhone 17 Pro Max 440x956 @3, portrait and landscape, simulated
+Verification: `bun test tests/mobile.test.ts` (density, landscape/portrait boxes, stone layers, no stone overlap over 11 screen sizes x 3
+interface sizes,  shell buttons, hit-slop, gestures, keys);
+`bun tests/mobile-flow.ts` (WebKit; also every interface size against painted minimap/orbs/panel/chat/buttons, every stone opening its own
+tab, and two small phones 375x667 / 667x375; emulated Pixel 7 412x915 @2.625 and iPhone 17 Pro Max 440x956 @3, portrait and landscape, simulated
 safe areas): touch login, idle, each main tab (inventory, stats, prayer, magic, equipment) opened and closed by its stone, chat collapse,
 walk, camera drag, pinch, inventory Use (knife on logs -> make-X 905), long-press menu with a tapped row, NPC dialogue, shop (620/621)
-and bank (762/763) opened and closed by touch: 120/120 checks on the four devices (2026-12-21; one iPhone portrait run first missed the
-wandering shop assistant, the flow now rescans). Screenshots `local/mobile-scorpia/<device>-<step>.png` (steps: login, idle, inventory,
-stats, prayer, magic, equipment, chat-collapsed, chat-open, makex, longpress-menu, dialogue, shop, bank). Not verified on a physical phone.
+and bank (762/763) opened and closed by touch: run per device 2026-12-21: 39/39 on the landscape devices,
+32/33 on the two portrait ones (the flow did not find the wandering shop assistant, a known flake, so the shop steps were skipped; both
+passed them in an earlier run of this layout), 13/13 stone checks on each small phone. Not verified on a physical phone.
 
 **Still different from Scorpia** (gaps):
-- No mobile top level in the 623 cache: the frame is composed from 746 by one layout step; the stones keep their 30x37 desktop size
-  (about 25x30 CSS px at the default density; hit-slop helps, Large interface size enlarges everything). Scorpia's OSM stones and round
-  orb buttons are OSRS mobile art and slightly larger.
+- No mobile top level in the 623 cache: the frame is composed from 746 by one layout step; the stones are the 623 art scaled up (42 CSS px
+  cells; Scorpia's are about 32). Scorpia's collapse button and round orb buttons are not reproduced.
 - Modals are moved and, if the scripts made them taller than the free space, shortened; they are never scaled down (Scorpia scales a
   modal isotropically when it does not fit). All 623 main modals fit 512x334 by design, so this has not been needed yet.
 - No per-interface touch fixups (Scorpia `phoneWidgetFixups`: e.g. 44 px dialogue continue bars, make-X quantity buttons) and no taller
