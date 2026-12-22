@@ -131,6 +131,8 @@ export class Rs623Input {
     isDropTarget(w: WidgetInstance) { return ((this.host.runtime.settings(w) >>> 21) & 1) !== 0; }
     /** True when some visible widget wants key events (a 1419 hook), e.g. the chat box. */
     wantsKeys(): boolean { return this.host.hits().some((h) => h.widget.alive && (this.hasHook(h.widget, 1419) || h.widget.keyBindings.size > 0)); }
+    /** True when a visible widget has a key binding for this AWT key, so the browser's own action (F1 help, F5 reload) must not run. */
+    bindsKey(awtCode: number): boolean { const code = JAGEX_KEYS[awtCode]; return !!code && this.host.hits().some((h) => h.widget.alive && [...h.widget.keyBindings.values()].some((b) => b.key === code)); }
     private isUseTarget(w: WidgetInstance) { return ((this.host.runtime.settings(w) >>> 22) & 1) !== 0; }
 
     /** Adds the menu entries of one widget (ag.a:117-157): target, ops 10..6, Use, ops 5..1, Continue. Later = higher. */
@@ -190,6 +192,12 @@ export class Rs623Input {
         const hook = w.listeners.get(1409);
         if (hook && hook[0] !== -1) this.fire({ widget: w, command: 1409, ctx: { operation: op } });
         this.host.out.ifButton(op, w.id, slot, item);
+    }
+    /** A key binding's op (bda.a): the onOp hook always runs, the click is sent only when the server or cache enabled that op. */
+    private keyOperate(w: WidgetInstance, op: number) {
+        const hook = w.listeners.get(1409);
+        if (hook && hook[0] !== -1) this.fire({ widget: w, command: 1409, ctx: { operation: op } });
+        if ((this.host.runtime.settings(w) >>> op) & 1) this.host.out.ifButton(op, w.id, -1, -1);
     }
     /** wa.a + ml.a: the widget becomes the "use" source. */
     selectTarget(w: WidgetInstance) {
@@ -270,12 +278,13 @@ export class Rs623Input {
             if (w.keyBindings.size) {
                 let next = this.bindingNext.get(w); if (!next) this.bindingNext.set(w, next = []);
                 for (const [slot, b] of w.keyBindings) {
-                    if (b.key < 0 || !this.held.has(b.key)) { next[slot] = 0; continue; }
+                    // a tap released before this cycle ran is still in the queue
+                    if (b.key <= 0 || !(this.held.has(b.key) || keys.some((k) => k.code === b.key))) { next[slot] = 0; continue; }
                     if ((next[slot] ?? 0) > this.cycle) continue;
                     const m = b.modifier;
                     if (m !== 0 && (((m & 8) !== 0 && (alt || ctrl || shift)) || ((m & 2) !== 0 && !alt) || ((m & 1) !== 0 && !ctrl) || ((m & 4) !== 0 && !shift))) continue;
-                    next[slot] = this.cycle + (b.rate > 0 ? Math.max(1, b.rate) : 1e9);
-                    if (slot < 10) this.operate(w, slot + 1, -1, -1);
+                    next[slot] = b.rate !== 0 ? this.cycle + b.rate : Infinity; // client.java: rate 0 fires once per press
+                    if (slot < 10) this.keyOperate(w, slot + 1);
                     else if (slot === 10) this.selectTarget(w);
                 }
             }

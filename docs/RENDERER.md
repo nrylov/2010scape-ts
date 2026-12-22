@@ -234,10 +234,12 @@ diag counters add `pcHit` / `pcMiss` / `pcEvict` / `pcKB`.
 
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
-- Material animation (animU/animV, fountain scroll) and material blanch/brightness per layer are not applied; overlay opcode 14/13 (depth/underwater colour) unused.
-- Actors: no face priorities (possible z-fighting between layered clothing), no interleaved/masked animations (e.g. attack while walking), no equipment animation offsets, actor normals are from the rest pose, no head icons/hit splats/names, projectiles/spot animations missing, NPC multi-form transforms not resolved.
-- Locs: animated locs (seq) are drawn in rest pose; contour types 2-5 ignored; multi-state locs and live loc changes: see W07 above; neighbour squares' large objects overhanging into a square are drawn by the owning square only.
-- Minimap: no map-scene icons (trees, etc.), no dots; black where terrain is not loaded.
+- Actors: no face priorities (possible z-fighting between layered clothing), no interleaved animations (an action is not shown while the
+  actor moves), no turn / walk-back / sidestep sequences (only idle, walk, run), actor normals are from the rest pose.
+- Minimap: empty in instanced regions.
+- Neighbour squares' large objects overhanging into a square are drawn by the owning square only.
+- Material animation, blanch and brightness, animated locs, contour types, multi-state and live locs, NPC multi-forms, projectiles and spot
+  animations, hit splats, head icons and minimap icons / dots are implemented. Full ranked list: docs/PARITY-STATUS.md.
 - Performance numbers are from headless WebKit on an Apple GPU (1280x800, gl.finish + readPixels): ~1-2 ms/frame high and safe with 3x3 squares (~2.4M vertices, 2 visible batches); load ~2.7 s for 9 squares including texture generation. No phone/low-end measurements; no real 60 fps claim beyond this machine.
 
 - Fog options (2026-12-20, `render/fog.ts`, plugin `view-distance`): uniforms `u_fogCurve` (0 linear = original, 1 smoothstep, 2 exponential) and `u_fogSmooth` (water keeps the original pulled-in band only when 0); `ViewSettings.fogOptions` (mode original/smooth/edge, start/edge %, end tiles, colour, extend) feeds `fogRange`, whose defaults reproduce the original ramp exactly. Actors/effects share the world program; particles take `curve` in their fog argument. Custom colour changes the clear (sky) colour with the fog colour. Not done: per-square fade-in at the loaded-scene edge (hide it with the fog end <= ~52 tiles).

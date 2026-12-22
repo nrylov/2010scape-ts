@@ -600,8 +600,8 @@ export class Rs623Ui {
             this.input.keyDown(AWT[ev.keyCode] ?? ev.keyCode, typed, 0, ev.repeat);
             this.lastKeyAt = performance.now(); // widget hooks run on the next input step; keep repainting until they settle
             const code = AWT[ev.keyCode] ?? ev.keyCode;
-            // F-keys keep their browser action unless a plugin binds them (the interface hotkeys do, and consume them before this).
-            if (typed || code === 10 || code === 8 || code === 127 || code === 9) { ev.stopImmediatePropagation(); ev.preventDefault(); }
+            // A key the interface plugins bind never gets here; other F-keys keep their browser action unless a widget binds them.
+            if (typed || code === 10 || code === 8 || code === 127 || code === 9 || this.input.bindsKey(code)) { ev.stopImmediatePropagation(); ev.preventDefault(); }
         };
         const onKeyUp = (ev: KeyboardEvent) => { this.input.keyUp(AWT[ev.keyCode] ?? ev.keyCode); };
         window.addEventListener("keydown", onKeyDown, true);

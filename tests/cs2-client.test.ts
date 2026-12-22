@@ -95,7 +95,7 @@ describe('seam commands keep the exact stack effect and are counted', () => {
     expect(st2.ints).toEqual([42]); expect(calls).toEqual([[5215, [3, 4]]]);
   });
   test('every spec is classified for the audit and unknown opcodes are not claimed', async () => {
-    for (const op of CLIENT_SPECS.keys()) expect(clientCoverage(op)).toBe(SOCIAL_OPS.has(op) ? 'real' : 'seam'); // W13 answers the social ops
+    for (const op of CLIENT_SPECS.keys()) expect(clientCoverage(op)).toBe(SOCIAL_OPS.has(op) || (op >= 3903 && op <= 3913) ? 'real' : 'seam'); // social and Grand Exchange ops are answered
     expect(clientCoverage(9999)).toBeUndefined();
     expect(await new ClientCommands().execute(9999, false, stack().s)).toBe(false);
   });

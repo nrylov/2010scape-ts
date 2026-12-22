@@ -25,6 +25,8 @@ export class WidgetCommands {
     const args = (count: number) => { const values = Array<number>(count); for (let i = count - 1; i >= 0; i--) values[i] = pop(); return values; };
     const text = () => { const value = stack.popString(); if (value === null) throw new Error('Null widget text'); return value; };
     if (opcode === 5424) { this.state.graphicsSprites = args(11); this.state.graphicsRevision++; return true; }
+    // ot.java 202 / 203: draw a component after / before the other components of its interface
+    if (opcode === 202 || opcode === 203) { this.state.restack(await this.state.require(pop()), opcode === 202); return true; }
     if (opcode === 100) {
       const [id, type, child] = args(3), parent = await this.state.require(id);
       this.state.select(this.state.create(parent, type, child), secondary); this.state.relayout(); return true;
@@ -145,9 +147,10 @@ export class WidgetCommands {
       case 1309: { const [index,cursor] = args(2); if (index >= 1 && index <= 10) widget.cursors.set(index - 1,cursor); break; }
       case 1310: widget.pauseText = text(); break; case 1311: widget.pauseCursor = pop(); break;
       case 1312: case 1313: {
-        const [slot,modifier,rate] = opcode === 1312 ? args(3) : [11,...args(2)];
+        // ot.java 1312 / 1313: (slot, key code, modifier); the repeat rate only comes from the cache
+        const [slot,key,modifier] = opcode === 1312 ? args(3) : [11,...args(2)];
         if (slot < 1 || slot > 11) throw new Error('Invalid widget keyboard slot');
-        widget.keyBindings.set(slot - 1,{key:widget.keyBindings.get(slot - 1)?.key ?? 0,modifier:modifier << 24 >> 24,rate:rate << 24 >> 24}); break;
+        widget.keyBindings.set(slot - 1,{key:key << 24 >> 24,modifier:modifier << 24 >> 24,rate:widget.keyBindings.get(slot - 1)?.rate ?? 0}); break;
       }
       case 1314: widget.mouseOverCursor = pop(); break;
       case 1499: widget.listeners.clear(); widget.listenerTriggers.clear(); break;

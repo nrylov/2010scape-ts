@@ -1,0 +1,76 @@
+# Parity status against the regular revision-623 client
+
+Checked 2026-12-22 against the current code and a private scratch stack (ports 59700-59732, Playwright WebKit).
+It replaces the gap lists in `PARITY-PLAN.md` section 0 and `RENDERER.md`, which predate most of the work.
+
+Evidence key: **live** = seen in the scratch client; **flow** = a `tests/*-flow.ts` run; **code** = read in the source
+only. Nothing here is a pixel comparison with the original client, and no phone was used.
+Size: S <= 1 day of agent work, M = 2-4, L = 5+.
+
+## Open, ranked by player impact
+
+| # | Item | Status | Size | Evidence |
+| --- | --- | --- | --- | --- |
+| 1 | Character design / makeover preview does not follow the choices (gender, style, colour) | VERIFIED MISSING | M | live: `::tutorialdesign`, "Female" selected, preview and style cards stay male. CS2 403 / 404 / 410 / 411 have no backing state. Whether Confirm saves correctly was not checked |
+| 2 | Attack, emote and other action animations are not shown while the actor is moving (no interleaved animations) | VERIFIED MISSING | M | code: `render/actors/index.ts` plays an action only when `!moving`; `anim.ts` skips sequence opcode 3 |
+| 3 | Minimap is black in instanced regions (player house; other instances share the path) | VERIFIED MISSING | S-M | live: `::house`, minimap empty, `minimapTiles` has no entry although the scene renders. Instanced walls are also skipped (`scene/minimap.ts` tests the server's key list) |
+| 4 | No ambient sounds: looping / random loc sounds, NPC idle sounds | VERIFIED MISSING | M | code: `scene/defs.ts` skips loc opcodes 78 / 79; NPC `sounds` / `soundRange` are decoded and unused |
+| 5 | Actors turn, walk backwards and sidestep with the forward walk or idle sequence | VERIFIED MISSING | M | code: the BAS decoder keeps only idle, walk and run (`render/actors/anim.ts`) |
+| 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
+| 7 | Actor face priorities | VERIFIED MISSING | M | code: none in `render/actors`; how often layered clothing visibly differs was not measured |
+| 8 | Graphics options that do nothing: ground decoration, idle animations, flickering lights, character shadows | VERIFIED MISSING | S each (shadows M) | `SETTINGS.md` rows |
+| 9 | CS2 camera operations (look-at, angle getters, reset: 5504-5512) | PARTIAL | S-M | code: server camera packets work (`src/camera`); the script-side operations do nothing |
+| 10 | External links and script-sent requests (5421 open URL, 5400, 3107, 3109) | PARTIAL | S | code: stack effect only; which buttons this breaks was not traced |
+| 11 | Particles: no scene collision or drag; detail counter not applied | PARTIAL | M | `RENDERER.md` "Particles"; spot-animation and actor emitters do work (`effects/index.ts`) |
+| 12 | Scenery and terrain differences from the original: some tree shadows, grass contrast, a mound by the Draynor road, um-shore tiles | PARTIAL | M | `RENDERER.md`, earlier side-by-side; not re-measured |
+| 13 | Server opcodes 33, 60, 102 | VERIFIED MISSING | S | `coverage/packets.md`; skipped safely, the server does not send them |
+
+## Fixed in this pass
+
+| Item | Before | Evidence now |
+| --- | --- | --- |
+| Built-in key bindings (F1-F5 side tabs, arrow bindings) | The decoder read the 12-bit repeat rate as the key code, and CS2 1312 / 1313 stored (key, modifier) as (modifier, rate) | unit tests `tests/key-bindings.test.ts`; live: with the hotkeys plugin off, F1 sends the stone click; with it on the plugin consumes the key first (one click). As in the client, a binding sends a click only for an enabled op. A bound F-key no longer also runs the browser's action |
+| Grand Exchange offers showed as six empty slots | Packet 36 was stored but CS2 3903-3913 answered 0 and `onStockTransmit` never ran | unit test; live: injected buy and sell offers draw with item, price and progress. A real offer placed through the server was not exercised |
+| Selected card hidden under its neighbours (character design) | CS2 202 / 203 did nothing | unit test; live |
+
+## Works (checked)
+
+| Area | Evidence |
+| --- | --- |
+| Title, login, lobby, world entry, logout, display modes (fixed / resizable) | flows `login-boot`, `core-login`, `lobby-flow`, `layout-modes` |
+| Walking, right-click menus, chat, a fight, examine, console | flows `movement`, `menu-flow`, `chat-gating`, `fight-double`, `examine-flow`, `console-flow` |
+| Dialogue (continue, options, number / space keys), make-X, bank, shop, equip, item drag | `interaction-flow` checks pass on a good run (see "Test reliability") |
+| Spell and item selection outline | `spell-select-flow` except one stale coordinate; the highlighted component is the one clicked |
+| Autocast, projectiles / spot animations, journal, make-X | flows `autocast-flow`, `effects-flow`, `journal-flow`, `makex-flow` |
+| Friends / private messages, chat UI | flows `social-flow`, `social-ui` |
+| World map (open, close, elements, marker, minimap walk, compass) | `worldmap-flow` (run on a copy with the scratch port; the marker double-click failed once in three runs) |
+| Music and interface / game sounds | flow `audio-flow` |
+| Instanced regions render (player house, building mode); live loc changes | live; `scene/dynamic.ts` |
+| Animated textures and water scroll, animated locs, loc contour types 1-5, roofs, planes | code: `render/shaders.ts`, `effects/locs.ts`, `scene/contour.ts` |
+| NPC multi-forms, sequence hand overrides, hit splats, head icons, overhead chat | code |
+| Minimap map-scene icons, function icons, dots, flag, hints (normal regions) | live: icons and dots in Lumbridge / Varrock |
+| Smithing, bank, shop, spellbooks, quest list, Grand Exchange overview open and draw | live |
+
+## Not checked
+
+Player-to-player trade, duel and assist; clan chat join / talk / kick; placing and collecting a real Grand Exchange
+offer; each skilling animation; quest journal contents beyond `journal-flow`; phones and touch (see `MOBILE-PLAN.md`);
+audio by ear. A world right-click menu appeared once over the open character design window; not reproduced or compared.
+
+## CS2 coverage note
+
+`coverage/cs2-missing.md` (regenerated) lists 80 "seam-only" opcodes, but the list overstates the gap: the audio
+operations (3200-3209) and part of the world-map family (52xx) are answered at runtime and still classified as
+seam-only by `clientCoverage`. The visible gaps among the rest are rows 1, 6, 9 and 10 above. The remainder
+(3324-3343, 4600, 6140-6406, 6800, 70xx) are queries answered with the client's "no result" value; their screens were
+not traced.
+
+## Test reliability
+
+On 2026-12-22 these flows did not pass cleanly, both on a build from before this pass and after it:
+
+- `interaction-flow`: the dialogue steps fail on some runs (NPC click misses) and pass on others; the drop / take step
+  after equipping failed on the one full run.
+- `ground-item-flow`: "diagonal 6 NE: picked up" failed; cause not diagnosed (only run on the old build).
+- `spell-select-flow`: the fixed click position now lands on Confuse (component 26), the flow expects component 25.
+- `worldmap-flow` and `interfaces-audit-lib.ts` hardcode port 59331.

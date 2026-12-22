@@ -23,7 +23,7 @@ import { UI_MISC_OPS } from '../game/handlers/misc';
 import { applyExtraUiPacket } from './packetExtras';
 
 const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.IfSetPosition,ServerOp.RunClientScript,
-  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill,...UI_MISC_OPS]);
+  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill,ServerOp.GrandExchangeSlot,...UI_MISC_OPS]);
 const sentinel = (value: number) => value === 65535 ? -1 : value;
 export interface NativeInterfaceOptions {
   game: InterfaceGameQueries;
@@ -266,7 +266,7 @@ export class NativeInterfaces {
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
-        for (const command of [1407,1414,1415,1422,1428,1429,1418,1420,1421]) {
+        for (const command of [1407,1414,1415,1422,1425,1428,1429,1418,1420,1421]) {
           if (!widget.listeners.get(command)) continue;
           const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
           const triggers = widget.listenerTriggers.get(command);
@@ -356,6 +356,8 @@ export class NativeInterfaces {
         case ServerOp.Skill: { this.mark(1415,r.u8()); r.take(r.remaining); break; }
         // run energy and weight are the client's "misc" stat changes: widgets with an onMiscTransmit (1422) hook re-run (settings run-energy %, orbs)
         case ServerOp.RunEnergy: case ServerOp.Weight: { this.mark(1422,0); r.take(r.remaining); break; }
+        // the offer itself is kept by ClientWorld; widgets with an onStockTransmit (1425) hook re-read it
+        case ServerOp.GrandExchangeSlot: { this.mark(1425,0); r.take(r.remaining); break; }
         default: await applyExtraUiPacket({ state: this.state, closeGroup: group => this.closeGroup(group), counter, eventParams: this.eventParams }, opcode, body); r.take(r.remaining); break;
       }
       if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);

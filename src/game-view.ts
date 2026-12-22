@@ -37,6 +37,7 @@ import { EffectSystem } from './effects/index.ts';
 import { HintArrows, TILE_OFFSET as HINT_TILE_OFFSET } from './effects/hintarrow.ts';
 import { setPathingHost, pathingHost, drawnPath, type PathingHost } from './plugins/pathing.ts';
 import type { LocCollision } from './scene/collision.ts';
+import { exchangeHost } from './interaction/exchange.ts';
 import { SocialClient } from './social/client.ts';
 import type { MiscPacket } from './game/handlers/misc.ts';
 import { ChatGate } from './console/chatGate.ts';
@@ -151,7 +152,7 @@ export class GameView {
       setFilters: (pub, priv, trade) => { const f = this.ui.commands.chatFilters; this.ui.commands.chatFilters = { publicChat: pub ?? f.publicChat, privateChat: priv ?? f.privateChat, trade: trade ?? f.trade }; },
     });
     const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
-    this.ui.commands.client.host = socialHost(socialTable, this.ui.commands.client.host);
+    this.ui.commands.client.host = exchangeHost(() => this.session.world.grandExchangeOffers, socialHost(socialTable, this.ui.commands.client.host));
     this.ui.extensions.push(socialExtension(socialTable));
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     this.layout();
