@@ -154,7 +154,9 @@ export class NativeInterfaces {
   }
   script(invocation: ScriptInvocation) { return this.enqueue(() => this.run(invocation)); }
   private async hook(widget: WidgetInstance, command: number, event: Partial<WidgetEventContext> = {}, depth = 0) {
-    const hook = widget.listeners.get(command);
+    await this.invoke(widget,widget.listeners.get(command),event,depth);
+  }
+  private async invoke(widget: WidgetInstance, hook: ReturnType<WidgetInstance['listeners']['get']>, event: Partial<WidgetEventContext> = {}, depth = 0) {
     if (!widget.alive || !hook || hook[0] === -1) return;
     const invocation = widgetInvocation(hook,{mouseX:0,mouseY:0,operation:0,source:{id:widget.id,child:widget.childIndex},target:null,keyCode:0,keyChar:0,opBase:widget.opBase,...event});
     this.state.primary = this.state.secondary = widget;
@@ -263,8 +265,15 @@ export class NativeInterfaces {
         for (const widget of this.state.all().filter(w => w.id >>> 16 === this.state.top).flatMap(w => this.descendants(w))) await this.hook(widget,1424);
       }
       while (this.deferredClose.length) { const widget = this.deferredClose.shift()!; await this.hook(widget,1423); }
+      // The original queues every widget's hooks first (client.java component loop), with the arguments of that moment, then runs all
+      // timers (cea.c) before any transmit hook (uba.u). A transmit script that removes a timer (968 ending the level-up flash) thus
+      // still lets the already queued run (969) restore the widget.
+      const timers: [WidgetInstance, NonNullable<ReturnType<WidgetInstance['listeners']['get']>>][] = [];
+      const transmits: [WidgetInstance, number][] = [];
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
+        const timer = widget.listeners.get(1408);
+        if (timer) timers.push([widget,timer]);
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
         for (const command of [1407,1414,1415,1422,1425,1428,1429,1418,1420,1421]) {
           if (!widget.listeners.get(command)) continue;
@@ -273,10 +282,11 @@ export class NativeInterfaces {
           let fire = cursor === undefined || cursor < log.base || end - cursor > 32;
           if (!fire && cursor !== undefined && cursor < end) fire = !triggers || log.ids.slice(cursor - log.base).some(id => triggers.includes(id));
           cursors.set(command,end);
-          if (fire) await this.hook(widget,command);
+          if (fire) transmits.push([widget,command]);
         }
-        await this.hook(widget,1408);
       }
+      for (const [widget,timer] of timers) await this.invoke(widget,timer);
+      for (const [widget,command] of transmits) await this.hook(widget,command);
       this.state.relayout(); this.options.onChange?.();
     }).finally(() => { this.tickPending = false; });
   }
