@@ -22,6 +22,22 @@ survives closing terminals/Claude sessions and crashes, and starts at login. It 
 A LaunchAgent lives in the user's GUI session: it does not run while the Mac is logged out (needs a root LaunchDaemon, deliberately not installed).
 The server code is `local/server-src` (shared scratch checkout); restart after changing it.
 
+## Install as an app (PWA)
+- `public/manifest.webmanifest` (start `/`: phones and tablets get mobile mode by detection, desktops the desktop client; More → Mobile mode overrides),
+  `display` standalone with `display_override` fullscreen (Android immersive), any orientation.
+- Icons are an original compass rose drawn by `tools/pwa-icons.ts` and rendered at build time (`/icons/*`, `/apple-touch-icon.png`); no image is committed.
+- Install: Chrome / Edge (desktop) from the address bar or the sidebar's ⤓ button; Android Chrome from More → Install app or the browser menu;
+  iOS Safari Share → Add to Home Screen. A home-screen icon added before this manifest keeps its old settings: remove and add it again.
+- **The device must trust the CA first.** With a certificate warning (even after "proceed anyway") the service worker does not register and Chromium
+  offers no install. Android: Settings → Security → Encryption & credentials → Install a certificate → CA certificate, with `~/.lan-tls/ca.pem`
+  (public certificate only, never `ca.key`). macOS: add it to Keychain Access and set "Always Trust"; Windows: import into Trusted Root
+  Certification Authorities. iOS: install the profile, then enable it under General → About → Certificate Trust Settings.
+- Updates: the page, `sw.js`, manifest and icons are served `no-cache`; the service worker asks the network first for the page, so a deploy shows on
+  the next start (on a link slower than 3 s: the start after).
+- Check: `WWW_DIR=<served dir> SPKI=<leaf key hash> bun tests/pwa-flow.ts https://localhost:PORT/` (cached Playwright Chromium), `tests/pwa.test.ts`.
+  Not verified on real devices: the install itself, the installed window/fullscreen and safe areas, and whether Android builds a full WebAPK or a
+  plain home-screen shortcut for a LAN address with a locally signed certificate.
+
 ## Device diagnostics
 `local/official/logs/diag.log`: one JSON line per beacon from mobile clients (`src/debug/remote.ts`; `sid` = one page load, `k` = load /
 prev-crumb / phase / sample / error / rejection / webglcontextlost / worker-fail / pagehide / visibility). `access.log`: page, bundle, worker,

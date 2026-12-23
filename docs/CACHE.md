@@ -11,7 +11,7 @@ local storage. Only the signed master table, groups whose reference-table CRC/ve
 | same | **a folder the user picked** (File System Access API, Chromium desktop only, "Use a folder on disk" in the cache panel) | same file layout, so the folder is visible in Finder (e.g. `~/.2010scape`); handle kept in IndexedDB `2010scape-cache-meta`, permission re-requested after a browser restart (one click) |
 | same | **IndexedDB** `2010scape-js5` (`src/cache/idb-store.ts`) | fallback where OPFS is unavailable or fails (Safari/Firefox Private Browsing ...) |
 | generated material textures | IndexedDB `2010scape-derived`, tied to the build's chunk hash | unchanged (`src/cache/derived.ts`) |
-| the client itself: hashed `/assets/*` bundles + workers, `/mobile-assets/*`, page/manifest/config.json fallback | **Cache Storage** `rs623-assets-v1`, `rs623-shell-v1` via the service worker `public/sw.js` | hashed names are immutable: cache first, never revalidated; page and `config.json` are network first (3 s) |
+| the client itself: hashed `/assets/*` bundles + workers, `/mobile-assets/*`, page/manifest/config.json fallback | **Cache Storage** `rs623-assets-v1`, `rs623-shell-v2` via the service worker `public/sw.js` | hashed names are immutable: cache first, never revalidated; page and `config.json` are network first (3 s) |
 
 **A browser cannot write to `~/.2010scape` (or any real folder) silently.** OPFS files are real files but live inside the browser profile
 (on macOS under `~/Library/WebKit/<app>/WebsiteData/...` or the Chrome profile; on iOS/Android in the app sandbox), not in the home directory.

@@ -23,6 +23,7 @@ import { overlaySprites } from '../cache/overlaySprites.ts';
 import { PackFeedback } from './feedback.ts';
 import { storeChoice, storedChoice, type MobileChoice } from './mode.ts';
 import { MobileFrame, TOP, C } from './frame.ts';
+import { installer } from '../pwa/install.ts';
 import { resolveHitSlop, type SlopRect } from './hitslop.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
@@ -270,6 +271,9 @@ export class MobileShell {
     item(`Mobile mode: ${cur} (applies on reload)`, () => storeChoice(next[cur]));
     item('Cache storage…', () => { m.classList.remove('open'); toggleCachePanel(true); });
     item('Reset layout', () => { this.stageKey = ''; this.apply(true); });
+    const install = installer.state();
+    if (install === 'prompt') item('Install app', () => { m.classList.remove('open'); void installer.prompt(); });
+    else if (install === 'ios') { const hint = document.createElement('span'); hint.textContent = 'Install: Safari Share → Add to Home Screen'; m.append(hint); }
     item('Close', () => m.classList.remove('open'));
   }
   /** Icon row (OSRS Mobile style): fullscreen, settings and logout; settings opens the original Options tab, logout the original Exit panel. */
@@ -297,7 +301,7 @@ export class MobileShell {
   private placeMore() {
     const b = this.hot.get('more')!.getBoundingClientRect(), m = this.more.style;
     m.left = `${Math.min(innerWidth - 240, b.right + 6)}px`;
-    if (b.top < innerHeight / 2) { m.top = `${b.top}px`; m.bottom = ''; } else { m.bottom = `${Math.max(6, innerHeight - b.bottom)}px`; m.top = ''; }
+    if (b.top < innerHeight / 2) { m.top = `${Math.max(6, Math.min(b.top, innerHeight - this.more.offsetHeight - 6))}px`; m.bottom = ''; } else { m.bottom = `${Math.max(6, innerHeight - b.bottom)}px`; m.top = ''; }
   }
 
   private refresh() {

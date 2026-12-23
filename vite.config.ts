@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, basename } from 'node:path';
 import { homedir } from 'node:os';
+import { pwaIcons } from './tools/pwa-icons.ts';
 const relay = `127.0.0.1:${process.env.RELAY_PORT ?? 59320}`;
 
 /** Dev-only: serves the map XTEA keys (never committed, never in the build) for the renderer harness page. */
@@ -34,7 +35,7 @@ function mobileAssets(): Plugin {
 
 const proxy = { '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` };
 export default defineConfig({
-  plugins: [devKeys(), mobileAssets()],
+  plugins: [devKeys(), mobileAssets(), pwaIcons()],
   server: { host: '127.0.0.1', port: Number(process.env.WEB_PORT ?? 59330), proxy: {
     '/socket': { target: `ws://${relay}`, ws: true }, '/config.json': `http://${relay}` } },
   preview: { host: process.env.PREVIEW_HOST ?? '127.0.0.1', port: Number(process.env.PREVIEW_PORT ?? 59331), proxy },

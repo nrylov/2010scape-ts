@@ -2,6 +2,7 @@ import type { PluginManager } from './manager.ts';
 import { PluginPanel } from './panel.ts';
 import type { PanelItem } from './ui-hub.ts';
 import { overlaySprites } from '../cache/overlaySprites.ts';
+import { installer } from '../pwa/install.ts';
 
 /** Toolbar strip and panel widths (CSS px). RuneLite: a ~25 px navigation strip and a 225 px plugin panel. */
 export const TOOLBAR_W = 30, PANEL_W = 250;
@@ -17,7 +18,7 @@ const CSS = `
 .rsb-tools button:hover,.rsb-tools button[aria-pressed=true]{background:#4a4033;color:#ff981f}
 .rsb-tools button[aria-pressed=true]:before{content:'';position:absolute;left:0;top:3px;bottom:3px;width:2px;background:#ff981f}
 .rsb-tools canvas{image-rendering:pixelated;max-width:24px;max-height:24px}
-.rsb-tools .rsb-grow{flex:1}
+.rsb-tools .rsb-grow{flex:1}.rsb-tools button[hidden]{display:none}
 .rsb-head{padding:6px 8px;background:#2f281e;border-bottom:2px solid #1c150c;color:#ff981f;font-weight:bold;font-size:13px;display:flex;align-items:center;text-shadow:1px 1px #000}
 .rsb-head span{flex:1}.rsb-head button{background:none;border:0;color:#ff981f;font-size:18px;cursor:pointer;line-height:1;padding:0 4px}
 .rsb-body{flex:1;overflow:auto;padding:6px 8px;text-shadow:1px 1px #000;min-height:0}
@@ -30,7 +31,7 @@ const CSS = `
 .rsb.rsb-drawer.rsb-drawer-open{display:flex}
 .rsb-drawer .rsb-content{width:min(${PANEL_W}px,calc(100vw - 64px))}
 .rsb-drawer .rsb-tools{width:52px}.rsb-drawer .rsb-tools button{width:48px;height:48px;font-size:16px}
-.rsb-drawer .rsb-tab,.rsb-drawer .rsb-hide{display:none}
+.rsb-drawer .rsb-tab,.rsb-drawer .rsb-hide,.rsb-drawer .rsb-install{display:none}
 `;
 interface State { hidden: boolean; active: string }
 
@@ -70,7 +71,10 @@ export class PluginSidebar {
     const grow = document.createElement('div'); grow.className = 'rsb-grow';
     const hide = document.createElement('button'); hide.type = 'button'; hide.textContent = '»'; hide.title = 'Hide the sidebar (Alt+Shift+P)'; hide.className = 'rsb-hide'; hide.onclick = () => this.setHidden(true);
     this.hideButton = hide;
-    this.tools.append(grow, hide);
+    // shown only while the browser offers installation (Chrome / Edge); the mobile drawer has the entry in More instead
+    const install = document.createElement('button'); install.type = 'button'; install.textContent = '⤓'; install.title = 'Install app'; install.setAttribute('aria-label', 'Install app'); install.className = 'rsb-install'; install.onclick = () => void installer.prompt();
+    const showInstall = () => { install.hidden = installer.state() !== 'prompt'; }; showInstall(); this.offs.push(installer.onChange(showInstall));
+    this.tools.append(grow, install, hide);
     this.offs.push(overlaySprites.onChange(() => this.packTools())); this.packTools();
     this.offs.push(plugins.ui.onChange(w => { if (w === 'panels') this.syncPanels(); }));
     plugins.ui.openPanel = key => this.activate(key);
