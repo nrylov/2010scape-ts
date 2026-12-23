@@ -153,8 +153,8 @@ idle timer of its own, so with the plugin off the server alone decides. Mouse mo
   `expireSessions`.
 - Time is wall clock and is also checked on every server packet, so throttled background timers do not stretch it. The session sends an
   overdue keep-alive on packet arrival for the same reason. iOS (and some Android browsers) suspend a backgrounded page and its socket:
-  nothing runs, the server drops the silent connection after 60 s and removes the character 60 s later (the silence counts towards
-  that grace, so in practice at about 60 s), whatever this setting says.
+  nothing runs and the server removes the character about 60 s after the connection goes silent or closes (later if in combat), whatever
+  this setting says. A return within that time reconnects.
 
 ## Interface hotkeys (`escape-close.ts`)
 
