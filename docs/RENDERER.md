@@ -74,7 +74,7 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   colour/texture to neighbouring underlay edge/corner vertices; one base + one blend material per triangle. Scenery shadows (cu/ki/ji.S):
   shadow-casting locs (not op 88) rasterised along the sun at 16 texels/tile, alpha 68 / 17 per covered neighbour, linear, plane 0 ground.
   `tests/fidelity.ts` captures ours vs the reference client (title scene x3, spawn) plus renderer poses (courtyard, tree).
-- Actors: players (kits, worn items, colour palettes, NPC disguises) and NPCs; idle/walk/run from the BAS set (archive 2 group 32), server animation masks, 623 frame/base/seq decoding, movement interpolated over the 600 ms tick, facing from movement or `faceDirection` (RS 0..2047, 0 = south).
+- Actors: players (kits, worn items, colour palettes, NPC disguises) and NPCs; all stand / walk / run / crawl / turn / back / sidestep sequences of the BAS set (archive 2 group 32), server animation masks merged over them, 623 frame/base/seq decoding. Paths, speed, turning and sequence timing run in the client's 20 ms cycles (`render/actors/motion.ts`) and are interpolated for display. A pose that merges an action with the walk cycle is streamed, never put in the pose cache (it hardly ever repeats).
 - Minimap: underlay/overlay colours at light 96 with the 0.95 minimap palette, overlay shapes, wall lines.
 - Picking: ray vs terrain height field (bisection), inverse of the last frame's view-projection.
 
@@ -234,8 +234,7 @@ diag counters add `pcHit` / `pcMiss` / `pcEvict` / `pcKB`.
 
 ## Known gaps / unverified
 - Compared against the reference client by eye + region stats only (no pose-matched capture: the original has no pose API). The title scene (`loadRegion`, ground level only) still shows roofless huts; the login UI currently paints the static artwork over the 3D title canvas (W11).
-- Actors: no face priorities (possible z-fighting between layered clothing), no interleaved animations (an action is not shown while the
-  actor moves), no turn / walk-back / sidestep sequences (only idle, walk, run), actor normals are from the rest pose.
+- Actors: no face priorities (possible z-fighting between layered clothing), no lean or ground tilt, no tweening, actor normals are from the rest pose.
 - Minimap: empty in instanced regions.
 - Neighbour squares' large objects overhanging into a square are drawn by the owning square only.
 - Material animation, blanch and brightness, animated locs, contour types, multi-state and live locs, NPC multi-forms, projectiles and spot

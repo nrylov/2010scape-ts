@@ -11,9 +11,8 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | # | Item | Status | Size | Evidence |
 | --- | --- | --- | --- | --- |
-| 2 | Attack, emote and other action animations are not shown while the actor is moving (no interleaved animations) | VERIFIED MISSING | M | code: `render/actors/index.ts` plays an action only when `!moving`; `anim.ts` skips sequence opcode 3 |
 | 4 | No ambient sounds: looping / random loc sounds, NPC idle sounds | VERIFIED MISSING | M | code: `scene/defs.ts` skips loc opcodes 78 / 79; NPC `sounds` / `soundRange` are decoded and unused |
-| 5 | Actors turn, walk backwards and sidestep with the forward walk or idle sequence | VERIFIED MISSING | M | code: the BAS decoder keeps only idle, walk and run (`render/actors/anim.ts`) |
+| 5 | Actor details left over from the movement port: lean while turning, ground tilt, per-body-part turning / animations, tweened frames, spot animations that hold an actor still, client route around a blocked corner in a two-tile run step | VERIFIED MISSING | S each | code: listed in `render/actors/motion.ts`; found while porting |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
 | 7 | Actor face priorities | VERIFIED MISSING | M | code: none in `render/actors`; how often layered clothing visibly differs was not measured |
 | 8 | Graphics options that do nothing: ground decoration, idle animations, flickering lights, character shadows | VERIFIED MISSING | S each (shadows M) | `SETTINGS.md` rows |
@@ -31,6 +30,9 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | Minimap in instanced regions (player house) | Tiles were only built from level-0 meshes (the house is on level 1) and walls were skipped (server key test) | unit test `tests/stream-minimap.test.ts`; live WebKit `::house`: all four squares have tiles. Other instances not checked |
 | Built-in key bindings (F1-F5 side tabs, arrow bindings) | The decoder read the 12-bit repeat rate as the key code, and CS2 1312 / 1313 stored (key, modifier) as (modifier, rate) | unit tests `tests/key-bindings.test.ts`; live: with the hotkeys plugin off, F1 sends the stone click; with it on the plugin consumes the key first (one click). As in the client, a binding sends a click only for an enabled op. A bound F-key no longer also runs the browser's action |
 | Grand Exchange offers showed as six empty slots | Packet 36 was stored but CS2 3903-3913 answered 0 and `onStockTransmit` never ran | unit test; live: injected buy and sell offers draw with item, price and progress. A real offer placed through the server was not exercised |
+| Attack and other action animations show while the actor moves | An action played only while standing; sequence opcode 3 was skipped | per-cycle port of the client (`render/actors/motion.ts`): interleave mask, priority, walk / stand precedence. Unit tests `tests/actor-motion.test.ts`; live WebKit `tests/moving-anim-flow.ts`: punch over the walk for the player, goblin attack over its walk |
+| Turning, walking backwards and sidestepping | Only stand, walk and run were read from the render animation | same tests; live WebKit: an NPC with an injected path facing the player plays 820 / 822 / 821. Run / crawl variants by unit test only |
+| NPCs frozen mid-step after walking (Ilona 9640 in The Blood Pact, giant rats, Lumbridge Sage, about 200 more) | Their render animation lists weighted stand sequences (opcode 52), which were ignored, so the last walk frame stayed | unit test; live WebKit before / after with an injected NPC 9640. The cutscene itself was not replayed |
 | Selected card hidden under its neighbours (character design) | CS2 202 / 203 did nothing | unit test; live |
 
 ## Works (checked)
