@@ -137,6 +137,24 @@ The panel's "Backup & install" tab (URL, pasted source or a `.js` file read as a
 | `shortest-path` | off | Route from the player to a destination over client-side collision (`src/scene/collision.ts`: terrain bit 1, walls shapes 0-3, scenery 9-11 of solid locs, bridge lowering; the server's walking rules), A* with 8-neighbour steps. Destination: 3D-view right-click **Path to here** (Shift by default; menu mode shift/always/off), the world-map marker (double-click the map, server varp 1159), or typed `x,y[,plane]` in the settings. Drawn as tiles in the 3D view (next waypoint highlighted), a line on the minimap and on the world map. **Walk path** sends exactly one ordinary Walk here (packet 39) to the route tile `segment` tiles ahead, inside the loaded scene; nothing walks by itself. Limits: one plane only (no stairs/ladders), no agility shortcuts, teleports, boats or other transport; doors/gates with an `Open` option count as open (option); varbit-driven loc states are taken as the current resolve; squares the client has no loc data for (outside the server's map window and encrypted) only know terrain blocking, so far parts are approximate (drawn fainter) until recomputed nearby; search box at most ~1000 tiles across. Collision/walk access goes through `src/plugins/pathing.ts` (game-view host), not the general API |
 | `fps-meter` | off | overlay with fps, frame ms, worst frame and dropped frames over 5 s; enabling the plugin = showing it. Same state as **Ctrl+Shift+F** (works on the login screen too) and `?fps=1` (forces on, not persisted). Persisted as `fps` in `rs623-prefs`. Implemented in `src/ui/fpsMeter.ts`; costs only a keydown listener while off |
 | `escape-close` | on | **Interface hotkeys.** See the section below |
+| `idle-logout` | off | **Idle logout time** (`idle-logout.ts`): `minutes` 0..30; 0 (default) = original. See the section below |
+
+## Idle logout (`idle-logout.ts`)
+
+Where idle logout lives: the **server** (engine `world.ts`). After 1500 cycles (15 min) without a non-passive packet it sends LogoutToLobby
+(45); after 100 cycles (60 s) without any packet it closes the connection. Keep-alives (83, every 5 s) are passive. This client has no
+idle timer of its own, so with the plugin off the server alone decides. Mouse movement and camera rotation send nothing that counts.
+
+- 1..14 minutes: the plugin presses Exit to Lobby (182:6) after that long without key, pointer, wheel or touch input. In combat the
+  server refuses and it asks again every 10 s while still idle.
+- 15: same time as the server. 16..30: the plugin sends `idletimeout <minutes>` once per login, and `idletimeout 15` when lowered or
+  disabled. **The server does not have this command yet** (it answers "Unknown command: idletimeout" and logs out at 15). Needed there:
+  a command for every player, clamped to 1..30, stored on the live player (not the save), used instead of `IDLE_LOGOUT_TICKS` in
+  `expireSessions`.
+- Time is wall clock and is also checked on every server packet, so throttled background timers do not stretch it. The session sends an
+  overdue keep-alive on packet arrival for the same reason. iOS (and some Android browsers) suspend a backgrounded page and its socket:
+  nothing runs, the server drops the silent connection after 60 s and removes the character 60 s later (the silence counts towards
+  that grace, so in practice at about 60 s), whatever this setting says.
 
 ## Interface hotkeys (`escape-close.ts`)
 

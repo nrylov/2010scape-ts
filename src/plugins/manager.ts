@@ -194,6 +194,7 @@ export class PluginManager {
         menuOpen: () => this.services.interfaces?.menuOpen() ?? false, closeMenu: () => this.services.interfaces?.closeMenu(),
         hasClosable: () => this.services.interfaces?.hasClosable() ?? false, close: () => this.services.interfaces?.close() ?? false,
         openTab: name => this.services.interfaces?.openTab(name) ?? false,
+        logout: () => this.services.interfaces?.logout() ?? false, requestIdleLimit: minutes => this.services.interfaces?.requestIdleLimit(minutes) ?? false,
       },
       mouse: () => this.services.pointer?.() ?? { x: 0, y: 0 },
       get unsafe() {

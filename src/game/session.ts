@@ -39,6 +39,8 @@ function base37(name: string): bigint {
   return v;
 }
 
+const KEEPALIVE_MS = 5000;
+
 /**
  * A revision-623 game session speaking the same bytes as the original client
  * (client classes wa, ii, dc): handshake 14, game login 16, ISAAC framing.
@@ -69,6 +71,7 @@ export class Session {
   private listeners = new Set<() => void>();
   private packetListeners = new Set<(op: number, body: Uint8Array) => void>();
   private keepalive?: ReturnType<typeof setInterval>;
+  private lastKeepAlive = 0;
   private loginTimeout?: ReturnType<typeof setTimeout>;
   private credentials: Credentials | null;
   readonly ready: Promise<void>;
@@ -179,11 +182,19 @@ export class Session {
     this.resuming = false;
     this.resolveLoginReady();
     this.resolveResumed?.();
-    this.keepalive = setInterval(() => this.send(ClientOp.KeepAlive), 5000);
+    this.lastKeepAlive = Date.now();
+    this.keepalive = setInterval(() => this.sendKeepAlive(), KEEPALIVE_MS);
     this.notify();
   }
 
+  private sendKeepAlive() {
+    this.lastKeepAlive = Date.now();
+    this.send(ClientOp.KeepAlive);
+  }
+
   private frames() {
+    // A hidden tab may run timers only once a minute, which is the server's silence limit; its packets still wake us every cycle.
+    if (Date.now() - this.lastKeepAlive >= KEEPALIVE_MS) this.sendKeepAlive();
     for (;;) {
       if (this.opcode < 0) {
         if (this.buffer.length < 1) return;

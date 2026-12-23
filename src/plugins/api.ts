@@ -330,6 +330,10 @@ export interface InterfaceApi {
   close(): boolean;
   /** Shows a side tab as clicking its stone does ('Exit': the logout panel). False when it cannot be done (no game frame, side modal up, stone hidden). */
   openTab(tab: SideTab): boolean;
+  /** "Exit to Lobby" on the logout panel. The server may refuse (in combat). False outside the game. */
+  logout(): boolean;
+  /** Asks the server for this player's idle-logout time in minutes (the `idletimeout` command; a server without it answers "Unknown command"). */
+  requestIdleLimit(minutes: number): boolean;
 }
 export interface UnsafeApi {
   /** Sends a client packet through the session (opcode as in docs/protocol; the body must already be correct). Only present while unsafe packets are enabled. */

@@ -9,6 +9,8 @@ const FIXED = 548, RESIZABLE = 746, WORLD_MAP = 755;
 const SIDE_SLOTS: readonly number[] = [(FIXED << 16) | 194, (RESIZABLE << 16) | 83];
 /** Tutorial Island's instruction box sits in the chat box as a modal but is not the player's to dismiss. */
 const PERSISTENT: ReadonlySet<number> = new Set([372]);
+/** Button 182:6 of the logout panel: "Exit to Lobby". */
+const EXIT_TO_LOBBY = (182 << 16) | 6;
 /** The 16 stones in native order (two rows of eight). Fixed stones are 548:126..133 and 96..103, resizable 746:36..51; the tab hosts
  *  they switch are 548:199.. and 746:86.. in the same order (the server's gameframe slots). */
 const TABS: readonly SideTab[] = ['Combat Styles', 'Stats', 'Quest List', 'Achievements', 'Inventory', 'Worn Equipment', 'Prayer List', 'Magic Spellbook',
@@ -26,7 +28,10 @@ export function interfaceControl(ui: InterfaceUi, showSidePanel: () => void = ()
     if (state().top === WORLD_MAP || sideOverlay()) return true;
     return [...state().attachments].some(([parent, group]) => state().attachmentTypes.get(parent) === 0 && !PERSISTENT.has(group));
   };
+  const inGame = () => ui.isActive && (state().top === FIXED || state().top === RESIZABLE || state().top === WORLD_MAP);
   return {
+    logout: () => { if (!inGame()) return false; ui.out.ifButton(1, EXIT_TO_LOBBY); return true; },
+    requestIdleLimit: minutes => { if (!ui.isActive) return false; ui.out.command(`idletimeout ${Math.round(minutes)}`); return true; },
     menuOpen: () => ui.menu.open,
     closeMenu: () => { if (!ui.menu.open) return; ui.menu.close(); ui.repaint(); },
     hasClosable,
