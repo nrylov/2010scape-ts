@@ -34,6 +34,11 @@ export interface WidgetInstance extends WidgetDefinition {
   /** Click action of a component the host added to the title screen; it has no script of its own. */
   hostAction?: () => void;
 }
+/** A widget a press can act on by itself: a host action, a press/release/op listener or a named option. Hover hooks do not count. */
+export function isPressable(w: Pick<WidgetInstance, 'hostAction' | 'listeners' | 'options'>): boolean {
+  const l = w.listeners;
+  return !!(w.hostAction || l.get(1400) || l.get(1401) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
+}
 export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, WidgetDefinition>>; }
 /**
  * Presentation step (mobile gameframe, src/mobile/frame.ts): runs after the native layout of every widget and may move/resize the

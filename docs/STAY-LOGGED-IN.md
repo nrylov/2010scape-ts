@@ -36,4 +36,4 @@ password. The protocol and the server rules are in the server repository, docs/p
 - If the server cannot be reached, "Forget me" clears the device but the token stays valid until it expires (30 days unused).
 - Clearing the site data signs the device out without revoking the token.
 
-Tests: `tests/remembered-login.test.ts`, `bun tests/remember-login-flow.ts [--mobile]` (needs a server with the extension).
+Tests: `tests/remembered-login.test.ts`, `bun tests/remember-login-flow.ts [--mobile [--portrait]]` (needs a server with the extension).

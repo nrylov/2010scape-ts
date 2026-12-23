@@ -4,7 +4,8 @@ import { resolveMobile } from '../src/mobile/mode.ts';
 import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
 import { computeLayout, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
 import { frameBoxes, railCell, RAIL, MINIMAP_W, MINIMAP_H, MobileFrame, type FrameConfig, type Box } from '../src/mobile/frame.ts';
-import { resolveHitSlop } from '../src/mobile/hitslop.ts';
+import { resolveHitSlop, snapToHits } from '../src/mobile/hitslop.ts';
+import { isPressable } from '../src/ui/state.ts';
 import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
 
@@ -208,4 +209,27 @@ test('a touch outside an open menu only dismisses it', () => {
   expect(types(g.down(1, 5, 5, 0, 'dismiss'))).toEqual(['hover']);
   expect(g.move(1, 50, 50, 10)).toEqual([]);
   expect(types(g.up(1, 50, 50, 20))).toEqual(['end']);
+});
+
+describe('hit slop on the login box (portrait phone)', () => {
+  // painted rectangles of 596 at 390x844 CSS px (765x1655 logical)
+  const hit = (x0: number, y0: number, x1: number, y1: number, listeners: number[] = [], hostAction?: () => void) =>
+    ({ w: x1 - x0, h: y1 - y0, clip: [x0, y0, x1, y1] as const, widget: { listeners: new Map(listeners.map(l => [l, [1]])), options: [' '], hostAction } });
+  const box = hit(293, 945, 309, 961, [], () => {}), label = hit(314, 943, 404, 963, [], () => {});
+  const logIn = hit(293, 965, 473, 996, [1403, 1404, 1400]), password = hit(275, 911, 493, 938, [1404, 1412, 1400]);
+  const hover = hit(455, 946, 500, 960, [1403, 1404]), background = hit(0, 0, 765, 1655, [1400]);
+  const snap = (x: number, y: number) => snapToHits(x, y, [background, password, box, label, hover, logIn], h => isPressable(h.widget), 765 * 1655, 765 / 390);
+  test('Log In and the fields keep every tap inside their bounds', () => {
+    for (const r of [logIn, password, box, label]) {
+      const [x0, y0, x1, y1] = r.clip;
+      for (const x of [x0, (x0 + x1) >> 1, x1 - 1]) for (const y of [y0, (y0 + y1) >> 1, y1 - 1]) expect([x, y, snap(x, y)]).toEqual([x, y, null]);
+    }
+  });
+  test('a near miss goes to the nearest target', () => {
+    expect(snap(301, 964)).toEqual({ x: 301, y: 980 }); // 1 px above Log In, 3 px below the checkbox
+    expect(snap(301, 962)).toEqual({ x: 301, y: 953 }); // the other way round
+    expect(snap(280, 953)).toEqual({ x: 301, y: 953 }); // left of the checkbox
+    expect(snap(380, 1002)).toEqual({ x: 380, y: 980 }); // below Log In
+    expect(snap(380, 1100)).toBeNull();
+  });
 });

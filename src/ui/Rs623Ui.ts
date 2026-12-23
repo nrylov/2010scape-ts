@@ -7,7 +7,7 @@ import type { ScriptCache } from "./script";
 import { Writer, Reader } from "./binary";
 import { NativeInterfaces } from "./runtime";
 import type { InterfaceGameQueries } from "./queries";
-import type { WidgetInstance } from "./state";
+import { isPressable, type WidgetInstance } from "./state";
 import { Painter, type PaintHit } from "./painter";
 import { ServerOp } from "./protocol";
 import { isAccountedFor } from "../game/shared/opcodes";
@@ -395,7 +395,6 @@ export class Rs623Ui {
     /** Hover is tracked on widgets with enter/leave listeners; a full-screen widget that only listens for the held
      * pointer (1412, e.g. the login screen background) must not hide the widgets drawn above it. */
     private hoverable(w: WidgetInstance) { return this.interactive(w) && (!!w.listeners.get(1403) || !!w.listeners.get(1404) || !w.listeners.get(1412)); }
-    private pressable(w: WidgetInstance) { const l = w.listeners; return !!(w.hostAction || l.get(1400) || l.get(1401) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== "")); }
     private interactive(w: WidgetInstance) {
         const l = w.listeners;
         return !!(w.hostAction || l.get(1400) || l.get(1401) || l.get(1403) || l.get(1404) || l.get(1412) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
@@ -651,7 +650,7 @@ export class Rs623Ui {
                 else { this.input.release(p.x, p.y); if (this.input.drag?.active) this.input.endPress(p.x, p.y); else this.input.cancelDrag(); }
             }
             const over = this.pointerOverUi(p.x, p.y);
-            const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => this.pressable(w)) ?? this.hit(p.x, p.y);
+            const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => isPressable(w)) ?? this.hit(p.x, p.y);
             if (kind === "move") {
                 const w = h?.widget ?? null;
                 if (w !== this.hovered) {
