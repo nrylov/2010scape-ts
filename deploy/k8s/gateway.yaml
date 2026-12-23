@@ -1,0 +1,61 @@
+# Own Envoy (data plane created by the Envoy Gateway controller already running in the cluster). Port 8470 becomes a LoadBalancer Service,
+# which OrbStack publishes on every interface of the Mac. Nothing here touches the other projects' Gateways.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: 2010scape-ts-client
+  labels: { app.kubernetes.io/part-of: 2010scape-ts-client }
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: 2010scape-ts-client
+  namespace: 2010scape-webclient
+  labels: { app.kubernetes.io/part-of: 2010scape-ts-client }
+spec:
+  gatewayClassName: 2010scape-ts-client
+  listeners:
+    - name: https
+      port: 8470
+      protocol: HTTPS
+      tls: { mode: Terminate, certificateRefs: [{ kind: Secret, name: 2010scape-ts-client-tls }] }
+      allowedRoutes: { namespaces: { from: Same } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: 2010scape-ts-client
+  namespace: 2010scape-webclient
+  labels: { app.kubernetes.io/part-of: 2010scape-ts-client }
+spec:
+  parentRefs: [{ name: 2010scape-ts-client, sectionName: https }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      timeouts: { request: 0s } # game sockets stay open for hours
+      backendRefs: [{ name: 2010scape-ts-client, port: 443 }]
+---
+# The pod serves HTTPS itself (tools/official-proxy.ts has no plain mode): Envoy re-encrypts and verifies it.
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: 2010scape-ts-client
+  namespace: 2010scape-webclient
+  labels: { app.kubernetes.io/part-of: 2010scape-ts-client }
+spec:
+  targetRefs: [{ group: "", kind: Service, name: 2010scape-ts-client }]
+  validation:
+    hostname: 2010scape-ts-client.2010scape-webclient.svc
+    caCertificateRefs: [{ group: "", kind: ConfigMap, name: 2010scape-ts-client-ca }]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: 2010scape-ts-client
+  namespace: 2010scape-webclient
+  labels: { app.kubernetes.io/part-of: 2010scape-ts-client }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: 2010scape-ts-client }]
+  tls: { minVersion: "1.2" }
+  timeout: { http: { requestHeadersReceivedTimeout: 10s, streamIdleTimeout: 1h } } # cache sockets can be quiet for longer than the default 5 minutes
