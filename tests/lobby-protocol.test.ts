@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Session } from '../src/game/session.ts';
+import { clientAddress, proxyPreface, trustedPeers } from '../tools/client-address.ts';
 import { Writer } from '../src/game/shared/binary.ts';
 import { LobbyClient, LoginRefused, parseLobbyDetails } from '../src/lobby/lobbyClient.ts';
 import { WorldListState } from '../src/lobby/worldList.ts';
@@ -97,6 +102,18 @@ describe('lobby login refusals', () => {
     const e = await pending.then(() => undefined, (x) => x as LoginRefused);
     expect([e?.code, e?.extra]).toEqual([21, 240]);
   });
+  test('9 and 16 keep their code, also when 9 is the whole answer to the handshake', async () => {
+    const sock = new FakeSocket();
+    const lobby = LobbyClient.connect({ url: 'ws://x', username: 'tester', password: 'pw', key, timeoutMs: 500, socketFactory: () => sock as unknown as WebSocket });
+    sock.onopen!(); sock.serve(9); sock.close();
+    expect((await lobby.then(() => undefined, (x) => x as LoginRefused))?.code).toBe(9);
+    for (const answers of [[[9]], [[0, 1, 2, 3, 4, 5, 6, 7, 8], [16]]]) {
+      const world = new Session({ send() {}, close() {} }, { username: 'tester', password: 'pw' }, key);
+      for (const a of answers) world.receive(Uint8Array.from(a));
+      await expect(world.loginReady).rejects.toThrow();
+      expect(world.responseCode).toBe(answers.at(-1)![0]);
+    }
+  });
   test('a silent server is a connect failure (-5), not a hang', async () => {
     const sock = new FakeSocket();
     const e = await LobbyClient.connect({ url: 'ws://x', username: 'tester', password: 'pw', key, timeoutMs: 50, socketFactory: () => sock as unknown as WebSocket }).then(() => undefined, (x) => x as LoginRefused);
@@ -138,4 +155,69 @@ describe('system update countdown (3317)', () => {
     systemUpdate.set(4, true); expect(systemUpdate.cycles).toBe(10);
     systemUpdate.clear(); systemUpdate.tick(); expect(systemUpdate.cycles).toBe(0);
   });
+});
+
+describe('client address for the login limits', () => {
+  test('only the last entry of a trusted peer counts', () => {
+    const none = trustedPeers(undefined, 'none'), lan = trustedPeers('10.0.0.0/8, fd00::/8', 'none'), loopback = trustedPeers(undefined, 'loopback');
+    expect(clientAddress('203.0.113.1', '198.51.100.1', none)).toBe('203.0.113.1');
+    expect(clientAddress('::ffff:203.0.113.1', null, lan)).toBe('203.0.113.1');
+    expect(clientAddress('10.0.0.2', '198.51.100.66, 203.0.113.1', lan)).toBe('203.0.113.1'); // the browser wrote the first
+    expect(clientAddress('10.0.0.2', '198.51.100.66, 10.0.0.1', lan)).toBeUndefined(); // behind a NAT: unknown, not the forged one
+    for (const bad of [null, '', 'unknown', '1.2.3.4:99']) expect(clientAddress('127.0.0.1', bad, loopback)).toBeUndefined();
+    expect(clientAddress('::1', '2001:db8::1', loopback)).toBe('2001:db8::1');
+    for (const bad of ['10.0.0.0/0', '10.0.0.0/33', 'x']) expect(() => trustedPeers(bad, 'none')).toThrow('TRUSTED_PROXY_CIDRS');
+  });
+  test('PROXY v2 bytes', () => {
+    const hex = (b: Uint8Array) => Buffer.from(b).toString('hex'), head = '0d0a0d0a000d0a515549540a';
+    expect(hex(proxyPreface(undefined, 'k'))).toBe(head + '20000000');
+    expect(hex(proxyPreface('203.0.113.1'))).toBe(head + '2111000ccb007101' + '00'.repeat(8));
+    expect(hex(proxyPreface('2001:db8::1', 'ab'))).toBe(head + '21210029' + '20010db8000000000000000000000001' + '00'.repeat(20) + 'e000026162');
+  });
+  test('a server that refuses the connection costs that socket only; the relay keeps running', async () => {
+    const port = 59700 - 2 * (1 + Math.floor(Math.random() * 4)), relay = Bun.spawn(['bun', 'tools/relay.ts'], { env: { ...process.env, TARGET: `127.0.0.1:${port}`, RELAY_PORT: String(port + 1) }, stdout: 'pipe', stderr: 'ignore' });
+    const dial = () => new Promise<string>(done => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port + 1}/socket`);
+      ws.onopen = () => ws.send(Uint8Array.of(14, 0));
+      ws.onmessage = () => { done('answer'); ws.close(); };
+      ws.onclose = () => done('closed');
+    });
+    let game: { stop(force?: boolean): void } | undefined;
+    try {
+      await (relay.stdout as ReadableStream<Uint8Array>).getReader().read();
+      expect(await Promise.all([dial(), dial()])).toEqual(['closed', 'closed']);
+      expect(relay.exitCode).toBeNull();
+      game = Bun.listen({ hostname: '127.0.0.1', port, socket: { data(s) { s.write(Uint8Array.of(9)); } } });
+      expect(await dial()).toBe('answer');
+    } finally { relay.kill(); game?.stop(true); }
+  }, 10000);
+  test('browser -> HTTPS proxy -> relay -> server: a forged header does not get through', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'client-address-')), base = 59620 + Math.floor(Math.random() * 20) * 4, received: Buffer[] = [];
+    const run = (cmd: string[], env: Record<string, string>) => Bun.spawn(cmd, { env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'ignore' });
+    expect(await run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', join(dir, 'k'), '-out', join(dir, 'c')], {}).exited).toBe(0);
+    const game = Bun.listen({ hostname: '127.0.0.1', port: base, socket: { data(s, d) { received.push(Buffer.from(d)); s.write(Uint8Array.of(9)); } } });
+    const procs: ReturnType<typeof run>[] = [];
+    const listening = async (p: ReturnType<typeof run>) => { procs.push(p); await (p.stdout as ReadableStream<Uint8Array>).getReader().read(); };
+    /** What the server gets when a browser at 127.0.0.1 sends `forwarded`; `front`: the peers the proxy trusts. */
+    const through = async (port: number, front: string | undefined, forwarded: string) => {
+      await listening(run(['bun', 'tools/official-proxy.ts'], { PORT: String(port), RELAY: `127.0.0.1:${base + 1}`, TLS_CERT: join(dir, 'c'), TLS_KEY: join(dir, 'k'), LOG_DIR: dir, ...(front ? { TRUSTED_PROXY_CIDRS: front } : {}) }));
+      received.length = 0;
+      const answer = await new Promise<Uint8Array>((ok, fail) => {
+        const ws = new WebSocket(`wss://127.0.0.1:${port}/socket`, { headers: { 'x-forwarded-for': forwarded }, tls: { rejectUnauthorized: false } } as never);
+        ws.binaryType = 'arraybuffer';
+        ws.onopen = () => ws.send(Uint8Array.of(14, 0));
+        ws.onmessage = e => { ok(new Uint8Array(e.data as ArrayBuffer)); };
+        ws.onerror = () => fail(new Error('socket failed'));
+      });
+      expect(answer[0]).toBe(9);
+      await Bun.sleep(50);
+      return Buffer.concat(received).toString('hex');
+    };
+    try {
+      await listening(run(['bun', 'tools/relay.ts'], { TARGET: `127.0.0.1:${base}`, RELAY_PORT: String(base + 1), PROXY_PROTOCOL: '1', PROXY_SECRET: 'ab' }));
+      const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+      expect(await through(base + 2, undefined, '198.51.100.66')).toBe(hex(proxyPreface(undefined)) + '0e00'); // nobody may name a client: loopback itself, unknown
+      expect(await through(base + 3, '127.0.0.1', '198.51.100.66, 203.0.113.1')).toBe(hex(proxyPreface('203.0.113.1', 'ab')) + '0e00');
+    } finally { for (const p of procs) p.kill(); game.stop(true); rmSync(dir, { recursive: true, force: true }); }
+  }, 20000);
 });

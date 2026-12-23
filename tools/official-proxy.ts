@@ -2,9 +2,12 @@
  *  /config.json (-> relay HTTP) on the same origin. Fixed upstream only. Not a general proxy.
  *  Device diagnostics: POST /__diag (src/debug/remote.ts beacons, <= 16 KB each) appends one JSON line per beacon to LOG_DIR/diag.log, and
  *  page / bundle / socket requests are logged to LOG_DIR/access.log; both are capped at 4 MB (the previous file is kept as .1).
+ *  The relay gets the client's address in X-Forwarded-For. A value from outside is replaced, unless the peer is in TRUSTED_PROXY_CIDRS (default none):
+ *  list the load balancer there when one is in front, and its last entry is used (tools/client-address.ts).
  *  env: LOG_ALL=1 (log every request), WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
 import { existsSync, statSync, appendFileSync, renameSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
+import { clientAddress, trustedPeers } from './client-address.ts';
 
 const www = resolve(process.env.WWW_DIR ?? 'local/official/www');
 const relay = process.env.RELAY ?? '127.0.0.1:8463';
@@ -34,12 +37,15 @@ function logLine(name: string, line: string) {
     appendFileSync(f, line + '\n');
   } catch { /* logging must never break serving */ }
 }
-const clientOf = (req: Request, srv: { requestIP(r: Request): { address: string } | null }) => srv.requestIP(req)?.address ?? '?';
+const trusted = trustedPeers(process.env.TRUSTED_PROXY_CIDRS, 'none');
+type Peers = { requestIP(r: Request): { address: string } | null };
+const addressOf = (req: Request, srv: Peers) => clientAddress(srv.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trusted);
+const clientOf = (req: Request, srv: Peers) => addressOf(req, srv) ?? srv.requestIP(req)?.address ?? '?';
 /** page loads, bundles, workers, config and socket upgrades (not every asset) */
 const logAll = process.env.LOG_ALL === '1'; // every request (cache audits)
 const logged = (p: string) => logAll || p === '/' || p.endsWith('.html') || /^\/assets\/(main|scene-worker|index)-[^/]+\.js$/.test(p) || p === '/config.json' || p === '/socket';
 
-interface WsData { up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
+interface WsData { client?: string; up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
 const server = Bun.serve<WsData>({
   hostname: '0.0.0.0',
   port: Number(process.env.PORT ?? 8460),
@@ -53,7 +59,7 @@ const server = Bun.serve<WsData>({
       logLine('diag.log', `{"ts":"${new Date().toISOString()}","ip":"${clientOf(req, srv)}","d":${(() => { try { JSON.parse(body); return body; } catch { return JSON.stringify(body); } })()}}`);
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     }
-    if (url.pathname === '/socket') return srv.upgrade(req, { data: { queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
+    if (url.pathname === '/socket') return srv.upgrade(req, { data: { client: addressOf(req, srv), queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
     if (url.pathname === '/config.json') {
       try {
         const body = await (await fetch(`http://${relay}/config.json`)).arrayBuffer(), etag = `W/"${Bun.hash(new Uint8Array(body)).toString(36)}"`;
@@ -71,7 +77,7 @@ const server = Bun.serve<WsData>({
   websocket: {
     maxPayloadLength: 65536,
     open(ws) {
-      const up = new WebSocket(`ws://${relay}/socket`);
+      const up = new WebSocket(`ws://${relay}/socket`, { headers: ws.data.client ? { 'x-forwarded-for': ws.data.client } : {} } as Bun.WebSocketOptions as never);
       up.binaryType = 'arraybuffer';
       ws.data.up = up;
       up.onopen = () => { for (const q of ws.data.queue) up.send(q); ws.data.queue.length = 0; };

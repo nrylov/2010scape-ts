@@ -1,5 +1,9 @@
 /** WebSocket -> TCP byte relay for the 623 server. Fixed target only (no arbitrary destinations).
+ *  PROXY_PROTOCOL=1 starts every connection with the client's address (tools/client-address.ts). Only for a server that lists this relay in its
+ *  TRUSTED_PROXY_CIDRS: any other one closes the connection. PROXY_SECRET must equal the server's, if that has one. TRUSTED_PROXY_CIDRS here: the
+ *  peers whose X-Forwarded-For counts (default loopback: the HTTPS proxy or Vite on this host).
  *  env: TARGET=host:port (required), RSA_JSON=path (public JS5 key is served at /config.json), RELAY_PORT (default 59320) */
+import { clientAddress, proxyPreface, trustedPeers } from './client-address.ts';
 const [host, port] = (process.env.TARGET ?? '').split(':');
 if (!host || !port) throw new Error('Set TARGET=host:port');
 const rsa = process.env.RSA_JSON ? JSON.parse(await Bun.file(process.env.RSA_JSON).text()) : undefined;
@@ -11,8 +15,10 @@ if (process.env.XTEA_PATH) {
     if ((sx >= 36 && sx <= 38 && sy >= 68 && sy <= 70) || (sx >= 51 && sx <= 56 && sy >= 55 && sy <= 60)) titleKeys[e.mapsquare] = e.key;
   }
 }
+const named = process.env.PROXY_PROTOCOL === '1', secret = process.env.PROXY_SECRET || undefined;
+const trusted = trustedPeers(process.env.TRUSTED_PROXY_CIDRS, 'loopback');
 const MAX_MESSAGE = 65536;
-interface Data { tcp?: Awaited<ReturnType<typeof Bun.connect>>; queue: Uint8Array[]; bytes: number }
+interface Data { client?: string; tcp?: Awaited<ReturnType<typeof Bun.connect>>; queue: Uint8Array[]; bytes: number }
 const server = Bun.serve<Data>({
   hostname: '127.0.0.1',
   port: Number(process.env.RELAY_PORT ?? 59320),
@@ -21,20 +27,27 @@ const server = Bun.serve<Data>({
     if (url.pathname === '/config.json') {
       return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, titleKeys, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
     }
-    if (url.pathname === '/socket' && srv.upgrade(req, { data: { queue: [], bytes: 0 } })) return;
+    if (url.pathname === '/socket' && srv.upgrade(req, { data: { client: clientAddress(srv.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trusted), queue: [], bytes: 0 } })) return;
     return new Response('not found', { status: 404 });
   },
   websocket: {
     maxPayloadLength: MAX_MESSAGE,
     async open(ws) {
-      ws.data.tcp = await Bun.connect({
+      // A server that is restarting may leave the connection hanging for minutes instead of refusing it.
+      const patience = setTimeout(() => { console.warn(`no answer from ${host}:${port}`); ws.close(); }, 10_000);
+      const tcp = await Bun.connect({
         hostname: host, port: Number(port),
         socket: {
           data(_, d) { ws.sendBinary(new Uint8Array(d)); },
           close() { ws.close(); }, error() { ws.close(); },
         },
-      });
-      for (const q of ws.data.queue) ws.data.tcp.write(q);
+      }).catch((e: Error) => { console.warn(`cannot reach ${host}:${port}: ${e.message}`); }); // an unhandled rejection would end the process and every session
+      clearTimeout(patience);
+      if (!tcp) { ws.close(); return; }
+      if (ws.readyState !== WebSocket.OPEN) { tcp.end(); return; } // gone while we were connecting
+      if (named) tcp.write(proxyPreface(ws.data.client, secret));
+      ws.data.tcp = tcp;
+      for (const q of ws.data.queue) tcp.write(q);
       ws.data.queue.length = 0;
     },
     message(ws, msg) {
@@ -45,5 +58,5 @@ const server = Bun.serve<Data>({
     close(ws) { ws.data.tcp?.end(); },
   },
 });
-console.log(`relay on 127.0.0.1:${server.port} -> ${host}:${port}`);
+console.log(`relay on 127.0.0.1:${server.port} -> ${host}:${port}${named ? ', sends client addresses' : ''}`);
 export {};

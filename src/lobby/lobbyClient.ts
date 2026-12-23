@@ -125,9 +125,11 @@ export class LobbyClient {
 
     private process() {
         if (this.stage === "handshake") {
+            // A refusal (9: too many connections) is this one byte; only 0 is followed by the challenge (client wa.a state 3).
+            if (this.buffer.length < 1) return;
+            if (this.buffer[0] !== 0) throw new LoginRefused(this.buffer[0]);
             if (this.buffer.length < 9) return;
-            const status = this.take(1)[0];
-            if (status !== 0) throw new LoginRefused(status);
+            this.take(1);
             const challenge = new Reader(this.take(8));
             this.seeds[2] = challenge.i32(); this.seeds[3] = challenge.i32();
             this.out = new Isaac(this.seeds);

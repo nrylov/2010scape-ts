@@ -29,7 +29,7 @@ export class CacheStream {
     let offset = 0;
     if (this.handshaking) {
       if (!next.length) return;
-      if (next[0] !== 0) throw new Error(`Cache handshake rejected (${next[0]})`);
+      if (next[0] !== 0) throw new Error(next[0] === 7 || next[0] === 9 ? 'Too many connections from your address' : `Cache handshake rejected (${next[0]})`);
       // 623 sends 26 progress counters; 634 sends 27.
       if (next.length < 105) return;
       const view = new DataView(next.buffer, next.byteOffset, next.byteLength);

@@ -110,9 +110,11 @@ export class Session {
 
   private process() {
     if (this.stage === 'handshake') {
+      // A refusal (9: too many connections) is this one byte; only 0 is followed by the challenge (client wa.a state 3).
+      if (this.buffer.length < 1) return;
+      if (this.buffer[0] !== 0) { this.responseCode = this.buffer[0]; throw new Error(`Handshake rejected (${this.responseCode})`); }
       if (this.buffer.length < 9) return;
-      const status = this.take(1)[0];
-      if (status !== 0) throw new Error(`Handshake rejected (${status})`);
+      this.take(1);
       const challenge = new Reader(this.take(8));
       this.seeds[2] = challenge.i32(); this.seeds[3] = challenge.i32();
       this.outCipher = new Isaac(this.seeds);
@@ -140,11 +142,11 @@ export class Session {
           this.responseExtra = this.buffer[1];
           this.responseCode = code;
           this.take(2);
-          throw new Error(code === 21 ? 'Too many login attempts; wait before trying again.' : 'This account is locked.');
+          throw new Error(code === 21 ? 'You have only just left another world. Your profile will be transferred shortly.' : 'This account is locked.');
         }
         if (code !== 2) {
           this.responseCode = code;
-          const messages: Record<number, string> = { 3: 'Invalid username or password.', 4: 'This account has been disabled.', 5: 'Your account is already logged in. Please try again shortly.', 6: 'This world requires a different client revision.', 7: 'This world is full. Please try again shortly.', 8: 'The login server is unavailable.', 9: 'Too many connections. Please try again shortly.', 10: 'Your login session expired. Please try again.', 13: 'The server could not complete your login.', 14: 'This world is being updated.', 16: 'Too many login attempts. Please try again shortly.' };
+          const messages: Record<number, string> = { 3: 'Invalid username or password.', 4: 'This account has been disabled.', 5: 'Your account is already logged in. Please try again shortly.', 6: 'This world requires a different client revision.', 7: 'This world is full. Please try again shortly.', 8: 'The login server is unavailable.', 9: 'Login limit exceeded: too many connections from your address.', 10: 'Your login session expired. Please try again.', 13: 'The server could not complete your login.', 14: 'This world is being updated.', 16: 'Too many incorrect logins from your address. Please wait 5 minutes before trying again.' };
           throw new Error(messages[code] ?? `Login rejected (response ${code})`);
         }
         if (this.reconnect || this.resuming) throw new Error('Reconnect received a normal login response');

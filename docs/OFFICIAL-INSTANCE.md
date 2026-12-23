@@ -44,6 +44,23 @@ prev-crumb / phase / sample / error / rejection / webglcontextlost / worker-fail
 config and socket requests with client IP and user agent. Both are capped at 4 MB (previous file kept as `.1`). Read the last session of a
 device: `grep '"ip":"192.168.50.X"' local/official/logs/diag.log | tail -40`.
 
+## Client addresses and login limits
+The server limits incorrect logins and connections per address and answers with the original messages 16 and 9 (rules and settings: "Login limits" in
+the server's docs/protocol-623.md). The address travels browser -> proxy -> relay -> server; only these hops can set it (`tools/client-address.ts`):
+
+| Hop | Takes the address from | Setting |
+| --- | --- | --- |
+| `official-proxy.ts` | its socket; from the **last** `X-Forwarded-For` entry only if the peer is a listed load balancer | `TRUSTED_PROXY_CIDRS` (default none) |
+| `relay.ts` | the header the proxy (or Vite) on loopback sets | `TRUSTED_PROXY_CIDRS` (default loopback) |
+| server | the relay's PROXY v2 preface | relay: `PROXY_PROTOCOL=1`, `PROXY_SECRET`; server: `TRUSTED_PROXY_CIDRS`, `PROXY_SECRET` |
+
+- Update the server first: one that does not know the preface, or does not trust the relay, closes every connection of a relay with
+  `PROXY_PROTOCOL=1`. `official.sh` and `demo.sh` set it when `local/server-src` has `packages/server/src/proxy-protocol.ts`.
+- With a load balancer in front (Envoy), list its addresses in the proxy's `TRUSTED_PROXY_CIDRS`. It must append the peer it sees to
+  `X-Forwarded-For`. If that entry is itself in the range (OrbStack's NAT address), the client is unknown and the server only limits per account.
+- A browser on the Mac itself is loopback and counts as unknown too.
+- Check: `BASE=... bun tests/login-limit-flow.ts`.
+
 ## TLS
 - **Proxy:** `tools/official-proxy.ts` (Bun HTTPS + WSS): serves `local/official/www`, proxies `/socket` (WSS -> relay WS) and `/config.json` to the fixed relay,
   `/mobile-assets/` from `local/mobile-assets`. Chosen over Envoy: Envoy is not installed, and a ~70-line same-runtime proxy has no extra install, config or
