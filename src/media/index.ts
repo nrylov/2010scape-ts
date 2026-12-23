@@ -31,5 +31,5 @@ export function createMedia(o: MediaOptions) {
         renderToCanvas: (id, count, opt) => icons.icon(id, count, opt.quantityMode, opt.outline ?? 0, opt.shadow ?? 0),
         bind(cb) { repaint = cb; },
     };
-    return { items, models, icons, defs };
+    return { actors, items, models, icons, defs };
 }

@@ -35,10 +35,12 @@ const tkey = (level: number, sx: number, sy: number) => (level << 16) | (sx << 8
 export interface StreamStats { window: number[]; built: number; evicted: number; rebuilt: number; composed: number; failed: number; maxTaskMs: number; lastBuildMs: number; queue: number; sqLoaded: number; lastEvent: string; }
 
 export class RegionStreamer {
-  /** called when a square gets its first mesh / is removed (minimap, picking) */
+  /** called when a level of a square gets its first mesh (or is meshed again after a recompose) / when a square is removed or recomposed (minimap, picking) */
   onSquare?: (sx: number, sy: number, what: 'loaded' | 'removed') => void;
   readonly stats: StreamStats = { window: [], built: 0, evicted: 0, rebuilt: 0, composed: 0, failed: 0, maxTaskMs: 0, lastBuildMs: 0, queue: 0, sqLoaded: 0, lastEvent: '' };
   private target = new Set<number>();
+  /** (level, square) keys of recomposed instanced squares whose next mesh must be reported again */
+  private recomposed = new Set<number>();
   private seen?: StreamRebuild;
   private queue = new Map<number, Task>();
   private running = false;
@@ -197,6 +199,7 @@ export class RegionStreamer {
       this.onSquare?.(sq >> 8, sq & 255, 'removed');
     }
     this.target = target;
+    for (const sq of changedDyn) if (this.known.has(sq)) this.onSquare?.(sq >> 8, sq & 255, 'removed'); // same square, new contents
     // inputs of the new squares: loc files, terrain of the squares and their one-square ring (blending, heights)
     const need = new Set<number>(); for (const sq of squares) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) need.add((((sq >> 8) + dx) << 8) | ((sq & 255) + dy));
     const sources = new Set<number>();
@@ -226,7 +229,7 @@ export class RegionStreamer {
     for (const sq of squares) {
       for (let level = 0; level < 4; level++) {
         const replace = changedDyn.includes(sq) && scene.hasSquare(sq >> 8, sq & 255, level);
-        if (replace) { this.forced.add(tkey(level, sq >> 8, sq & 255)); this.enqueue({ kind: 'rebuild', sx: sq >> 8, sy: sq & 255, level }); }
+        if (replace) { this.forced.add(tkey(level, sq >> 8, sq & 255)); this.recomposed.add(tkey(level, sq >> 8, sq & 255)); this.enqueue({ kind: 'rebuild', sx: sq >> 8, sy: sq & 255, level }); }
         else if (!scene.hasSquare(sq >> 8, sq & 255, level) && !this.attempted.has(tkey(level, sq >> 8, sq & 255))) this.enqueue({ kind: 'build', sx: sq >> 8, sy: sq & 255, level });
       }
       this.known.add(sq);
@@ -315,7 +318,9 @@ export class RegionStreamer {
       const ok = await this.scene.buildLevel(t.sx, t.sy, t.level, t.kind === 'rebuild');
       if (!this.target.has(sq)) { this.scene.removeSquare(t.sx, t.sy); return; } // left the window while meshing
       if (t.kind === 'rebuild') this.stats.rebuilt++; else this.stats.built++;
-      if (t.level === 0 && !had && ok) this.onSquare?.(t.sx, t.sy, 'loaded');
+      const again = this.recomposed.delete(key);
+      // any level: instanced regions (player house: plane 1) leave level 0 empty
+      if (ok && (!had || again)) this.onSquare?.(t.sx, t.sy, 'loaded');
     } catch (e) {
       this.stats.failed++; console.error(`square ${t.sx}_${t.sy} level ${t.level} failed`, e);
     }

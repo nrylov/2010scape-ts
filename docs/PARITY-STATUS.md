@@ -11,9 +11,7 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | # | Item | Status | Size | Evidence |
 | --- | --- | --- | --- | --- |
-| 1 | Character design / makeover preview does not follow the choices (gender, style, colour) | VERIFIED MISSING | M | live: `::tutorialdesign`, "Female" selected, preview and style cards stay male. CS2 403 / 404 / 410 / 411 have no backing state. Whether Confirm saves correctly was not checked |
 | 2 | Attack, emote and other action animations are not shown while the actor is moving (no interleaved animations) | VERIFIED MISSING | M | code: `render/actors/index.ts` plays an action only when `!moving`; `anim.ts` skips sequence opcode 3 |
-| 3 | Minimap is black in instanced regions (player house; other instances share the path) | VERIFIED MISSING | S-M | live: `::house`, minimap empty, `minimapTiles` has no entry although the scene renders. Instanced walls are also skipped (`scene/minimap.ts` tests the server's key list) |
 | 4 | No ambient sounds: looping / random loc sounds, NPC idle sounds | VERIFIED MISSING | M | code: `scene/defs.ts` skips loc opcodes 78 / 79; NPC `sounds` / `soundRange` are decoded and unused |
 | 5 | Actors turn, walk backwards and sidestep with the forward walk or idle sequence | VERIFIED MISSING | M | code: the BAS decoder keeps only idle, walk and run (`render/actors/anim.ts`) |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
@@ -29,6 +27,8 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | Item | Before | Evidence now |
 | --- | --- | --- |
+| Character design / makeover preview follows gender, style, colour and hair | CS2 403 / 404 / 410 / 411 had no backing state; female identity kits above 255 were not drawn | unit tests `tests/appearance-edit.test.ts`; live WebKit `::tutorialdesign`: preview and cards change. Confirm saves the female appearance. Server bug (2010scape, not fixed here): `creation.ts` maps style buttons to 18..37 but the cards are components 17..36, so the server saves a different style than previewed (Warrior is saved as Adventurer) |
+| Minimap in instanced regions (player house) | Tiles were only built from level-0 meshes (the house is on level 1) and walls were skipped (server key test) | unit test `tests/stream-minimap.test.ts`; live WebKit `::house`: all four squares have tiles. Other instances not checked |
 | Built-in key bindings (F1-F5 side tabs, arrow bindings) | The decoder read the 12-bit repeat rate as the key code, and CS2 1312 / 1313 stored (key, modifier) as (modifier, rate) | unit tests `tests/key-bindings.test.ts`; live: with the hotkeys plugin off, F1 sends the stone click; with it on the plugin consumes the key first (one click). As in the client, a binding sends a click only for an enabled op. A bound F-key no longer also runs the browser's action |
 | Grand Exchange offers showed as six empty slots | Packet 36 was stored but CS2 3903-3913 answered 0 and `onStockTransmit` never ran | unit test; live: injected buy and sell offers draw with item, price and progress. A real offer placed through the server was not exercised |
 | Selected card hidden under its neighbours (character design) | CS2 202 / 203 did nothing | unit test; live |
@@ -55,7 +55,8 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 Player-to-player trade, duel and assist; clan chat join / talk / kick; placing and collecting a real Grand Exchange
 offer; each skilling animation; quest journal contents beyond `journal-flow`; phones and touch (see `MOBILE-PLAN.md`);
-audio by ear. A world right-click menu appeared once over the open character design window; not reproduced or compared.
+audio by ear. A world right-click menu once seen over the character design window was not reproduced: with the window open no point of the frame
+reaches the scene (checked every 8 px). A menu already open when a window appears was not compared with the original.
 
 ## CS2 coverage note
 

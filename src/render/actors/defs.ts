@@ -55,7 +55,7 @@ export class ActorModels {
     for (let slot = 0; slot < parsed.slots.length; slot++) {
       const value = parsed.slots[slot];
       if (!value) continue;
-      if (value >= 256 && value < 512) {
+      if (value >= 256 && value < 0x8000) { // client rda: every value below 32768 is kit value - 256 (female kits pass 512)
         const kit = await this.kit(value - 256);
         try {
           const kit = await this.kit(value - 256);
@@ -114,6 +114,12 @@ export class ActorModels {
   private item(id: number): Promise<ItemDefinition> {
     if (!validId(id, 65_535)) return Promise.reject(new RangeError('Item ID must be an integer from 0 to 65535'));
     return cached(this.items, id, async () => parseItem(await this.cacheFile(19, id >>> 8, id & 0xff, `item ${id}`)));
+  }
+
+  /** Appearance index of an item (inverse of the wire value - 0x8000), or -1 when it is not wearable. */
+  wearableIndex(id: number): Promise<number> {
+    this.wearableIds ??= this.loadWearableIds();
+    return this.wearableIds.then(ids => ids.indexOf(id), error => { this.wearableIds = undefined; throw error; });
   }
 
   private wearableId(index: number): Promise<number> {

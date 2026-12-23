@@ -38,6 +38,7 @@ import { HintArrows, TILE_OFFSET as HINT_TILE_OFFSET } from './effects/hintarrow
 import { setPathingHost, pathingHost, drawnPath, type PathingHost } from './plugins/pathing.ts';
 import type { LocCollision } from './scene/collision.ts';
 import { exchangeHost } from './interaction/exchange.ts';
+import { appearanceHost } from './ui/appearanceHost.ts';
 import { SocialClient } from './social/client.ts';
 import type { MiscPacket } from './game/handlers/misc.ts';
 import { ChatGate } from './console/chatGate.ts';
@@ -142,6 +143,7 @@ export class GameView {
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
     this.ui.commands.localCombatProvider = () => this.session.world.combat;
+    this.ui.commands.localFemaleProvider = () => !!((this.session.world.appearance?.[0] ?? 0) & 1);
     this.ui.onConsoleMessage = text => this.devConsole.print(text);
     this.chatGate = new ChatGate(this.ui.runtime, () => plugins.hasKeyHooks() && !this.typing && !this.prompting, () => this.ui.repaint());
     // W13 social state: friends/ignore/clan/PM packets, chat-line records and CS2 3600-3633 / 5009 / 5015.
@@ -152,7 +154,7 @@ export class GameView {
       setFilters: (pub, priv, trade) => { const f = this.ui.commands.chatFilters; this.ui.commands.chatFilters = { publicChat: pub ?? f.publicChat, privateChat: priv ?? f.privateChat, trade: trade ?? f.trade }; },
     });
     const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
-    this.ui.commands.client.host = exchangeHost(() => this.session.world.grandExchangeOffers, socialHost(socialTable, this.ui.commands.client.host));
+    this.ui.commands.client.host = appearanceHost(session.world, id => media!.actors.wearableIndex(id), () => this.ui.repaint(), exchangeHost(() => this.session.world.grandExchangeOffers, socialHost(socialTable, this.ui.commands.client.host)));
     this.ui.extensions.push(socialExtension(socialTable));
     Object.assign(this.ui.canvas.style, { display: 'none', imageRendering: 'auto', transformOrigin: '0 0', zIndex: '2' });
     this.layout();
@@ -280,6 +282,8 @@ export class GameView {
   // ---- minimap: top-down tiles rendered by the scene renderer, one canvas per 64x64 map square ----
   private minimapTiles = new Map<number, { baseX: number; baseY: number; size: number; url: string; canvas: HTMLCanvasElement }>();
   private minimapBusy = new Set<number>();
+  /** squares whose tile must be drawn again once the running draw finishes */
+  private minimapDirty = new Set<number>();
   private async buildMinimap(centerSx: number, centerSy: number) {
     const scene = this.scene; if (!scene) return;
     for (let sx = centerSx - 1; sx <= centerSx + 1; sx++) for (let sy = centerSy - 1; sy <= centerSy + 1; sy++) {
@@ -479,10 +483,17 @@ export class GameView {
   private minimapPlane = 0;
   /** Minimap tile of one streamed square (drawn for the player's plane; rebuilt when the plane changes). */
   private async buildMinimapSquare(sx: number, sy: number) {
-    const scene = this.scene, key = (sx << 8) | sy; if (!scene || this.minimapTiles.has(key) || this.minimapBusy.has(key)) return;
+    const scene = this.scene, key = (sx << 8) | sy; if (!scene) return;
+    if (this.minimapBusy.has(key)) { this.minimapDirty.add(key); return; }
     this.minimapBusy.add(key);
-    try { const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4); if (scene.hasSquare(sx, sy)) { this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); this.minimapIcons.set(key, await scene.mapIcons(sx, sy)); this.minimapIconRev++; } }
-    catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
+    try {
+      do {
+        this.minimapDirty.delete(key);
+        const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4), icons = await scene.mapIcons(sx, sy);
+        if (!scene.loadedSquares().includes(key)) break;
+        this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); this.minimapIcons.set(key, icons); this.minimapIconRev++;
+      } while (this.minimapDirty.has(key));
+    } catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
     this.minimapBusy.delete(key);
   }
   /** Keeps the renderer's loaded squares in step with the server's region window (see RegionStreamer); also follows plane changes. */
