@@ -31,7 +31,7 @@ by `bun tools/gen-packet-coverage.ts`; tests in `tests/packets-misc.test.ts` pin
 | 2 | FriendsUpdate | u16 len | handled | social | yes | var-short friend entries |
 | 3 | IfSetScrollPos | 8 | handled | ui | no | addLe16 y, inverse32 hash, addLe16 counter (widget state 12) |
 | 4 | Message | u8 len | handled | social | yes | smart type, i32, flags, names, text |
-| 5 | SystemUpdate | 2 | handled | lobby | yes | u16 ticks (x30; x2.5 on timed worlds) |
+| 5 | SystemUpdate | 2 | handled | lobby | yes | u16 (world: 600 ms ticks, x30 cycles; lobby: 50 ms, x2.5) |
 | 6 | StopVoiceSounds | 0 | handled | world/misc+audio | no | empty: clears queued type-3 (voice) sounds |
 | 7 | RunEnergy | 1 | handled | world+ui | yes | u8 |
 | 8 | IfSetColour | 8 | handled | ui | yes | le16 rgb555, le16 counter, inverse32 hash |

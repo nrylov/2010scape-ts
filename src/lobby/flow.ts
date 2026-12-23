@@ -57,8 +57,8 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         LobbyClient.revoke({ url: o.url, username, token, key: o.key }).catch((e) => console.warn("[login] the server did not confirm the sign-out:", (e as Error).message));
     });
     login.remember.host = { saved: () => account.saved.get()?.username, forget: () => account.forget() };
-    // The 20 ms client clock: system-update countdown.
-    setInterval(() => systemUpdate.tick(), 20);
+    // System-update countdown: the world's text is redrawn by the misc transmit hook; the lobby's script has its own timer.
+    setInterval(() => { if (systemUpdate.tick()) active?.view.ui.runtime.markTransmit(1422); }, 100);
 
     /** The game frame's interfaces, scripts, sprites and fonts are fetched while the player is in the lobby (or while a direct login is answered). */
     const preloadGame = () => { const p = new UiPreloader(o.cache); (window as any).__uiPreload = p; void p.gameFrame(); };
@@ -88,6 +88,10 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             lobby = client;
             login.session.worlds = client.worlds;
             login.session.requestWorldList = () => client.requestWorldList();
+            systemUpdate.clear();
+            client.onSystemUpdate = (value) => systemUpdate.set(value, true);
+            client.onPacket = (op, body) => void login.ui.runtime.packet(op, body).catch((e) => console.warn(`[lobby] packet ${op}:`, e));
+            client.onLogout = () => { if (lobby === client) void toLogin(); };
             client.onClose = () => { if (lobby === client) void toLogin({ code: COULD_NOT_CONNECT }); };
             await login.showLobby(client.details);
             crumbPhase('lobby');

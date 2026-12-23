@@ -19,6 +19,7 @@ case "${1:-}" in
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>20</integer>
+  <key>ExitTimeOut</key><integer>60</integer>
   <key>StandardOutPath</key><string>$ROOT/local/official/logs/super.log</string>
   <key>StandardErrorPath</key><string>$ROOT/local/official/logs/super.log</string>
 </dict></plist>

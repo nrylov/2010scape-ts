@@ -1,6 +1,7 @@
 #!/bin/bash
 # Persistent "official" instance of the TS client: HTTPS (local development CA) + WSS relay + isolated scratch 623 server.
 # usage: tools/official.sh start|stop|restart|status|logs [server|relay|proxy|super]|deploy|cert|run
+# stop and restart first show the players "System update in: 0:30" and log them out (at once when nobody is connected; UPDATE_SECONDS=n).
 # See docs/OFFICIAL-INSTANCE.md. Never touches the owner's ports/worlds; everything lives under ignored local/official/.
 set -u
 cd "$(dirname "$0")/.."
@@ -13,6 +14,9 @@ CA_KEY=${OFFICIAL_CA_KEY:-$HOME/.lan-tls/ca.key}                # signing key st
 LABEL=com.2010scape-web.official
 export PATH="/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:$PATH"
 mkdir -p "$O"/{data,lp,tls,www,logs,pids}
+. tools/system-update.sh
+export CONTROL_SOCKET=$O/control.sock                          # operator commands of our server (packages/server/src/control.ts)
+in_server() { (cd "$ROOT/local/server-src" && env PORT=$GAME_PORT HTTP_PORT=$HTTP_PORT "$@"); }
 
 lan_ips() { ifconfig | awk '/inet /{print $2}' | grep -v '^127\.' | sort -u; }
 ts_names() { command -v tailscale >/dev/null 2>&1 || return 0; tailscale status --json 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin)["Self"]["DNSName"].rstrip(".");print(d);print(d.split(".")[0])' 2>/dev/null || true; }
@@ -72,10 +76,12 @@ cmd_run() { # foreground supervisor (what launchd runs); no build
   (cd local/server-src && exec env TRUSTED_PROXY_CIDRS=127.0.0.1 LOCAL_PATH=$O/lp DATA_PATH=$O/data CACHE_PATH=$SRC/local/cache XTEA_PATH=$SRC/local/assets/623keys.json HOST=127.0.0.1 PORT=$GAME_PORT HTTP_PORT=$HTTP_PORT WORLD_ID=$WORLD_ID bun packages/server/src/main.ts) >> "$O/logs/server.log" 2>&1 & echo $! > "$O/pids/server.pid"
   env XTEA_PATH=$SRC/local/assets/623keys.json PROXY_PROTOCOL=$named TARGET=127.0.0.1:$GAME_PORT RSA_JSON=$O/data/rsa.json RELAY_PORT=$RELAY_PORT bun tools/relay.ts >> "$O/logs/relay.log" 2>&1 & echo $! > "$O/pids/relay.pid"
   env PORT=$HTTPS_PORT WWW_DIR=$O/www RELAY=127.0.0.1:$RELAY_PORT TLS_CERT=$O/tls/leaf-chain.crt TLS_KEY=$O/tls/leaf.key bun tools/official-proxy.ts >> "$O/logs/proxy.log" 2>&1 & echo $! > "$O/pids/proxy.pid"
-  trap 'for n in proxy relay server; do kill "$(pid_of $n)" 2>/dev/null; done; rm -f "$O/pids/super.pid"; exit 0' TERM INT
+  # The server counts down on SIGTERM; relay and proxy carry the players' connections until it is gone.
+  trap 'kill "$(pid_of server)" 2>/dev/null; while alive server; do sleep 0.5; done; for n in proxy relay; do kill "$(pid_of $n)" 2>/dev/null; done; rm -f "$O/pids/super.pid"; exit 0' TERM INT
   while alive server && alive relay && alive proxy; do sleep 3; done
   echo "a component died; exiting so the supervisor (launchd) restarts the stack"
-  for n in proxy relay server; do kill "$(pid_of $n)" 2>/dev/null; done; rm -f "$O/pids/super.pid"; exit 1
+  kill "$(pid_of server)" 2>/dev/null; while alive server; do sleep 0.5; done   # saves; counts down if the relay and proxy still carry players
+  for n in proxy relay; do kill "$(pid_of $n)" 2>/dev/null; done; rm -f "$O/pids/super.pid"; exit 1
 }
 
 agent_plist() { echo "$HOME/Library/LaunchAgents/$LABEL.plist"; }
@@ -83,7 +89,7 @@ agent_loaded() { launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; }
 
 cmd_start() {
   alive super && { echo "already running"; cmd_status; return 0; }
-  cmd_deploy || return 1
+  [ "${1:-}" = built ] || cmd_deploy || return 1
   cmd_cert || return 1
   if [ -f "$(agent_plist)" ]; then
     agent_loaded || launchctl bootstrap "gui/$(id -u)" "$(agent_plist)"
@@ -91,14 +97,16 @@ cmd_start() {
   else
     nohup "$0" run >> "$O/logs/super.log" 2>&1 &
   fi
-  for _ in $(seq 1 40); do curl -sk --max-time 2 "https://127.0.0.1:$HTTPS_PORT/config.json" >/dev/null 2>&1 && break; sleep 1; done
+  for _ in $(seq 1 40); do curl -sk --max-time 2 "https://127.0.0.1:$HTTPS_PORT/config.json" >/dev/null 2>&1 && curl -sf --max-time 2 "http://127.0.0.1:$HTTP_PORT/readyz" >/dev/null 2>&1 && break; sleep 1; done
   cmd_status
 }
 cmd_stop() {
+  # Before launchd is involved: it kills a job ExitTimeOut seconds after SIGTERM.
+  if alive server && port_busy $GAME_PORT; then system_update start in_server || { echo "not stopped"; return 1; }; fi
   agent_loaded && launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null   # unloads for this session; the plist (if installed) reloads at next login
   local p; p=$(pid_of super); [ -n "$p" ] && kill "$p" 2>/dev/null
-  sleep 1
-  for n in proxy relay server; do alive $n && kill "$(pid_of $n)" 2>/dev/null; done
+  for _ in $(seq 1 90); do alive super || alive server || break; sleep 0.5; done
+  for n in server relay proxy; do alive $n && kill "$(pid_of $n)" 2>/dev/null; done
   echo stopped
 }
 cmd_status() {
@@ -112,7 +120,7 @@ cmd_status() {
 cmd_logs() { local f=${1:-server}; [ "$f" = super ] || [ -f "$O/logs/$f.log" ] || { echo "unknown log $f"; return 1; }; tail -n 80 -f "$O/logs/$f.log"; }
 
 case "${1:-}" in
-  start) cmd_start;; stop) cmd_stop;; restart) cmd_stop; sleep 1; cmd_start;;
+  start) cmd_start;; stop) cmd_stop;; restart) cmd_deploy && cmd_stop && sleep 1 && cmd_start built;;   # build first: a broken build must not cost the players their session
   status) cmd_status;; logs) shift; cmd_logs "$@";; deploy) cmd_deploy;; cert) shift; cmd_cert "$@";; run) cmd_run;;
   *) echo "usage: $0 start|stop|restart|status|logs [server|relay|proxy|super]|deploy|cert [--force]|run"; exit 2;;
 esac

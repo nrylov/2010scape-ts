@@ -200,7 +200,7 @@ and are not listed separately.
 | 3314 | src/ui/queries.ts:31-38 | inventory slot amount (other container) | no |
 | 3315 | src/ui/queries.ts:31-38 | inventory slot total (other container) | no |
 | 3316 | src/ui/queries.ts:50 | player rights | no |
-| 3317 | src/ui/hostCommands.ts:136 | system-update countdown, always 0 | yes |
+| 3317 | src/ui/hostCommands.ts:136 | system-update countdown (cycles left) | yes |
 | 3318 | src/ui/queries.ts:51 | world id | no |
 | 3321 | src/ui/queries.ts:52 | run energy | no |
 | 3322 | src/ui/queries.ts:53 | carried weight | no |

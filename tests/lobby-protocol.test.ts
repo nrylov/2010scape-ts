@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Session } from '../src/game/session.ts';
 import { clientAddress, proxyPreface, trustedPeers } from '../tools/client-address.ts';
 import { Writer } from '../src/game/shared/binary.ts';
+import { Isaac } from '../src/game/shared/crypto.ts';
 import { LobbyClient, LoginRefused, parseLobbyDetails } from '../src/lobby/lobbyClient.ts';
 import { WorldListState } from '../src/lobby/worldList.ts';
 import { systemUpdate } from '../src/lobby/systemUpdate.ts';
@@ -150,10 +151,36 @@ describe('login session responses', () => {
 
 describe('system update countdown (3317)', () => {
   test('world ticks are 30 client cycles, the lobby scales by 2.5, and it counts down', () => {
-    systemUpdate.set(10); expect(systemUpdate.cycles).toBe(300);
-    systemUpdate.tick(); expect(systemUpdate.cycles).toBe(299);
-    systemUpdate.set(4, true); expect(systemUpdate.cycles).toBe(10);
-    systemUpdate.clear(); systemUpdate.tick(); expect(systemUpdate.cycles).toBe(0);
+    systemUpdate.set(10, false, 1000); expect(systemUpdate.left(1000)).toBe(300);
+    expect(systemUpdate.left(1020)).toBe(299);
+    systemUpdate.set(4, true, 1000); expect(systemUpdate.left(1000)).toBe(10);
+    // 30 seconds as the server sends them, and a hidden tab whose timers slept meanwhile
+    for (const [value, lobby] of [[50, false], [600, true]] as const) { systemUpdate.set(value, lobby, 0); expect(systemUpdate.left(0)).toBe(1500); expect(systemUpdate.left(20_000)).toBe(500); }
+    expect(systemUpdate.left(60_000)).toBe(1); // stays at 0:00 until the server ends the session
+    systemUpdate.clear(); expect(systemUpdate.left(60_000)).toBe(0);
+  });
+  test('reports each second once, the cancellation too', () => {
+    systemUpdate.set(5, false, 0);
+    const changes: number[] = [];
+    for (let t = 0; t <= 4000; t += 100) if (systemUpdate.tick(t)) changes.push(Math.floor(systemUpdate.left(t) / 50));
+    expect(changes).toEqual([3, 2, 1, 0]);
+    systemUpdate.set(0, false, 4000); expect(systemUpdate.tick(4000)).toBe(true); expect(systemUpdate.tick(4100)).toBe(false);
+  });
+  test('the lobby connection hands over the countdown, and a server logout is not a lost connection', async () => {
+    const key = { modulus: 'f'.repeat(256), exponent: '10001' }, events: string[] = [];
+    let ws: any;
+    const connecting = LobbyClient.connect({ url: 'ws://x', key, username: 'zezima', password: 'x', socketFactory: () => (ws = { readyState: 1, send() {}, close() { this.onclose?.(); } }) as any });
+    const feed = (bytes: Uint8Array) => ws.onmessage({ data: bytes.slice().buffer });
+    ws.onopen(); feed(new Uint8Array(9));
+    const details = detailsBlock();
+    feed(Uint8Array.of(2, details.length, ...details));
+    const client = await connecting;
+    client.onSystemUpdate = v => events.push(`update ${v}`); client.onLogout = () => events.push('logout'); client.onClose = () => events.push('lost');
+    const cipher = new Isaac((client as any).seeds.map((s: number) => (s + 50) | 0));
+    const frame = (op: number, ...body: number[]) => Uint8Array.of((op + cipher.next()) & 255, ...body);
+    feed(frame(5, 2, 88)); feed(frame(19));
+    expect(events).toEqual(['update 600', 'logout']);
+    expect(client.closed).toBe(true);
   });
 });
 

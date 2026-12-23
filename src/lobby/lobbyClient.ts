@@ -64,6 +64,12 @@ export class LobbyClient {
     closed = false;
     onClose?: (reason: string) => void;
     onWorldList?: () => void;
+    /** SystemUpdate 5: the raw u16, 50 ms units in the lobby. */
+    onSystemUpdate?: (value: number) => void;
+    /** Any other packet (interface scripts and texts). */
+    onPacket?: (opcode: number, body: Uint8Array) => void;
+    /** Logout 19: the server ended the lobby session on purpose; `onClose` does not follow. */
+    onLogout?: () => void;
     private socket!: WebSocket;
     private buffer = new Uint8Array(0);
     private stage: "handshake" | "response" | "length" | "details" | "frames" = "handshake";
@@ -187,6 +193,9 @@ export class LobbyClient {
             const op = this.opcode, body = this.take(this.size);
             this.opcode = -1; this.size = -1;
             if (op === ServerOp.WorldList) { if (this.worlds.apply(body)) this.onWorldList?.(); }
+            else if (op === ServerOp.SystemUpdate) this.onSystemUpdate?.((body[0] << 8) | body[1]);
+            else if (op === ServerOp.Logout) { const left = this.onLogout; if (left) this.onClose = undefined; this.shutdown("logged out by the server"); left?.(); return; }
+            else this.onPacket?.(op, body);
         }
     }
 

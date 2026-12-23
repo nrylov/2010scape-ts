@@ -12,7 +12,10 @@ Orchestration lives in `src/lobby/flow.ts`; `src/main.ts` only installs it.
 - Connection loss (socket closes while playing, no Logout packet): `Session.suspend()`, boxed "Connection lost. Please wait - attempting to
   reestablish." (top-left, like client state 13), type-18 retries every 2 s for 75 s on a fresh socket (`Session.reconnectWith`, response 15
   re-initialises the player list in place so the GameView survives). A real refusal (13, 3, 5 ...) or the deadline ends on the title screen.
-- SystemUpdate 5 -> `systemUpdate` countdown read by CS2 `3317` (world: 30 cycles per tick; lobby: x2.5 as in `ii`).
+- SystemUpdate 5 -> `systemUpdate` countdown read by CS2 `3317` (world: 30 cycles per tick; lobby: x2.5 as in `ii`). The cache scripts draw it: 89
+  "System update in: 0:30" in yellow above the chat box (754:5, run by the misc transmit hook 1422), 1870 in a box below the lobby window (906:10).
+  At 0:00 the server sends Logout 19, in the lobby too: login screen, no reconnect. A login meanwhile gets 14, "The server is being updated".
+  Test: `tests/system-update-flow.ts`.
 - Tests: `bun test tests/lobby-protocol.test.ts`; WebKit `tests/lobby-flow.ts`, `tests/lobby-errors.ts`, `tests/lobby-reconnect-fail.ts`.
 
 Known gaps: one world only (the relay has a single fixed target, so world switching selects the listed world but cannot change host);

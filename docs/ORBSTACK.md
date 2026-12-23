@@ -13,7 +13,14 @@ deploy/k8s/redeploy.sh deploy <ref>    # another commit
 deploy/k8s/redeploy.sh status | check
 deploy/k8s/redeploy.sh cert            # re-issue the leaf if a name/address is new or < 30 days remain (--force: always)
 ```
-A rollout closes the open game sockets of the old pod; clients reconnect. Hashed bundles of earlier deployments stay in the image for 30 days, so
+A rollout closes the open game sockets of the old pod (its relay holds them). `redeploy.sh` therefore builds and checks everything first, then shows the
+players "System update in: 0:30", waits until all are logged out and saved, rolls, and opens the logins again (`tools/system-update.sh`, through
+`kubectl exec` in the game pod). Nobody connected: no wait. Nothing to roll out: no countdown. It reaches everybody on that world, also players of the
+regular webclient. `UPDATE_SECONDS=60` changes the time. A game server without `packages/server/src/system-update-cli.ts` cannot count down: the script
+then stops if somebody is in the world, unless `WITHOUT_COUNTDOWN=1`. The game server's own rollout: `scripts/deploy/roll-game.ts` in the server
+repository, never a bare `kubectl set image`.
+
+Hashed bundles of earlier deployments stay in the image for 30 days, so
 open pages keep working. Roll back with `kubectl -n 2010scape-webclient rollout undo deploy/2010scape-ts-client` (three images are kept).
 
 ## How it is built

@@ -17,6 +17,12 @@ tools/official.sh status | stop | restart | logs [server|relay|proxy|super]
 tools/official-launchd.sh install|uninstall|status   # LaunchAgent com.2010scape-web.official
 bun tools/official-check.ts https://192.168.50.100:8460/ ignore   # WebKit login -> world check
 ```
+`stop` and `restart` first show the players "System update in: 0:30" (world and lobby), then log them out and save; at once when nobody is connected.
+`restart` builds before that. `UPDATE_SECONDS=n` changes the time; `WITHOUT_COUNTDOWN=1` is needed when the running server is too old for a countdown and
+has players. `deploy` (static files) interrupts nobody. The commands go over `local/official/control.sock` (mode 0600). SIGTERM to the agent counts
+down too; launchd kills a job after its `ExitTimeOut`, so an agent installed before 2026-12-23 (20 s) needs `official.sh stop`, then `official-launchd.sh uninstall` and `install`,
+once (60 s). Manual use: `cd local/server-src && CONTROL_SOCKET=../official/control.sock bun packages/server/src/system-update-cli.ts status`.
+
 `start`/`stop` go through the LaunchAgent when it is installed. The agent runs `tools/official.sh run` (no build) with `KeepAlive`, so the stack
 survives closing terminals/Claude sessions and crashes, and starts at login. It is isolated to this instance (own label, ports and directory).
 A LaunchAgent lives in the user's GUI session: it does not run while the Mac is logged out (needs a root LaunchDaemon, deliberately not installed).

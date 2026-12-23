@@ -302,8 +302,8 @@ export class NativeInterfaces {
   }
   /** A chat message arrived: widgets with an onChatTransmit (1418) hook run on the next tick. */
   markChat() { this.mark(1418,0); }
-  /** W13: friend list (nca.e, hook 1420) or clan channel (cr.h, hook 1421) changed: widgets with those transmit hooks run on the next tick. */
-  markTransmit(command: 1420 | 1421) { this.mark(command,0); }
+  /** W13: friend list (nca.e, hook 1420) or clan channel (cr.h, hook 1421) or a misc value (ku.g, hook 1422) changed: widgets with those transmit hooks run on the next tick. */
+  markTransmit(command: 1420 | 1421 | 1422) { this.mark(command,0); }
   handles(opcode: number) { return PACKETS.has(opcode); }
   packet(opcode: number, bytes: Uint8Array): Promise<boolean> {
     if (!this.handles(opcode)) return Promise.resolve(false);

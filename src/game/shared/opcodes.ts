@@ -19,7 +19,7 @@ const ROWS: [number, string, OpcodeStatus, string, boolean, string][] = [
   [2, 'FriendsUpdate', 'handled', social, true, 'var-short friend entries'],
   [3, 'IfSetScrollPos', 'handled', ui, false, 'addLe16 y, inverse32 hash, addLe16 counter (widget state 12)'],
   [4, 'Message', 'handled', social, true, 'smart type, i32, flags, names, text'],
-  [5, 'SystemUpdate', 'handled', lobby, true, 'u16 ticks (x30; x2.5 on timed worlds)'],
+  [5, 'SystemUpdate', 'handled', lobby, true, 'u16 (world: 600 ms ticks, x30 cycles; lobby: 50 ms, x2.5)'],
   [6, 'StopVoiceSounds', 'handled', `${misc}+${aud}`, false, 'empty: clears queued type-3 (voice) sounds'],
   [7, 'RunEnergy', 'handled', `${w}+${ui}`, true, 'u8'],
   [8, 'IfSetColour', 'handled', ui, true, 'le16 rgb555, le16 counter, inverse32 hash'],

@@ -1,5 +1,7 @@
 #!/bin/bash
 # Build the TS client from a commit and (re)deploy it to OrbStack Kubernetes. Only ever touches the 2010scape-ts-client objects. docs/ORBSTACK.md
+# A rollout ends every session of this client (the pod's relay holds the sockets), so the players first see "System update in: 0:30"
+# (tools/system-update.sh; it reaches everybody on the game server). UPDATE_SECONDS=n, WITHOUT_COUNTDOWN=1.
 # usage: deploy/k8s/redeploy.sh [deploy [git-ref]] | cert [--force] | status | check
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -8,6 +10,8 @@ W=$ROOT/local/k8s                                       # ignored: build context
 CA_CERT=${CA_CERT:-$HOME/.lan-tls/ca.pem} CA_KEY=${CA_KEY:-$HOME/.lan-tls/ca.key}  # the CA key is only read here to sign; it never enters the cluster
 K="kubectl --context ${KUBE_CONTEXT:-orbstack} -n $NS"
 D="docker --context ${DOCKER_CTX:-orbstack}"
+. tools/system-update.sh
+in_game() { $K exec deploy/2010scape-game -c game -- "$@"; }
 umask 077; mkdir -p "$W/tls" "$W/www"
 
 ts_name() { command -v tailscale >/dev/null && tailscale status --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true; }
@@ -34,9 +38,19 @@ push_cert() { # leaf key + public chain, and the public CA certificate for Envoy
   $K label --overwrite secret/$APP-tls configmap/$APP-ca app.kubernetes.io/part-of=$APP >/dev/null
 }
 apply() { # image
-  sed -e "s|__IMAGE__|$1|" -e "s|__TLS_SHA__|$(shasum -a 256 "$W/tls/tls.crt" | cut -c1-16)|" deploy/k8s/app.yaml | $K apply -f -
+  local m=$W/app.yaml rc=0
+  sed -e "s|__IMAGE__|$1|" -e "s|__TLS_SHA__|$(shasum -a 256 "$W/tls/tls.crt" | cut -c1-16)|" deploy/k8s/app.yaml > "$m"
+  $K apply --dry-run=server -f "$m" -f deploy/k8s/gateway.yaml >/dev/null    # a manifest the cluster refuses must not cost the players their session
+  $K diff -f "$m" -f deploy/k8s/gateway.yaml >/dev/null 2>&1 || rc=$?
+  if [ $rc = 0 ]; then echo "nothing to roll out"; return; fi
+  if [ -n "$($K get pod -l app.kubernetes.io/name=$APP -o name 2>/dev/null)" ]; then
+    trap 'system_update cancel in_game || true' EXIT                         # whatever happens next, logins open again
+    system_update start in_game
+  fi
+  $K apply -f "$m"
   $K apply -f deploy/k8s/gateway.yaml
   $K rollout status deploy/$APP --timeout=120s
+  system_update cancel in_game; trap - EXIT
 }
 current_image() { $K get deploy $APP -o jsonpath='{.spec.template.spec.containers[0].image}'; }
 
@@ -75,5 +89,5 @@ case "${1:-deploy}" in
   cert) cert "${2:-}"; push_cert; apply "$(current_image)"; check;;
   status) $K get deploy,pod,svc -l app.kubernetes.io/part-of=$APP -o wide; $K get gateway,httproute,backendtlspolicy,clienttrafficpolicy -l app.kubernetes.io/part-of=$APP; openssl x509 -in "$W/tls/leaf.crt" -noout -enddate;;
   check) check;;
-  *) sed -n 3p "$0"; exit 2;;
+  *) grep -m1 "^# usage" "$0"; exit 2;;
 esac

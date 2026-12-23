@@ -67,6 +67,7 @@ export class Rs623Ui {
     private tickTimer = 0;
     private unsubscribe?: () => void;
     private cycle = 0;
+    private secondSeen = 0;
     private lastPacketAt = 0;
     readonly out: Rs623Outgoing;
     readonly menu = new Rs623Menu();
@@ -229,11 +230,13 @@ export class Rs623Ui {
         this.tickTimer = window.setInterval(() => {
             // The original client cycle is 20 ms; the host tick runs every 30 ms, so derive the clock (op 3300) from time
             // or every cycle-based script (text caret blink, 40-cycle period) would run 1.5x slow.
-            this.cycle = Math.floor(performance.now() / 20);
+            const cycle = Math.floor(performance.now() / 20), second = cycle - cycle % 50;
             // Server-opened groups run their onLoads inside the packet (runtime.loadedNow, like qj.a -> ot.c); transmit listeners
             // run on the next cycle. Only skip a tick while a network frame is still being applied.
             const quiet = performance.now() - this.lastPacketAt;
-            if (quiet < 20) return;
+            if (quiet < 20) { this.cycle = cycle; return; }
+            // Scripts that wait for a whole second (3300 % 50 = 0: the lobby's update countdown) must see it although a tick may step over it.
+            this.cycle = this.secondSeen < second ? (this.secondSeen = second) : cycle;
             this.runtime.tick().catch((e) => this.noteError(e));
         }, 30);
     }
