@@ -69,6 +69,10 @@ export class InterfaceState {
   graphicsSprites: readonly number[] = [];
   graphicsRevision = 0;
   presentation: LayoutPresentation | null = null;
+  /** A component CS2 cc_dragpickup asked to be grabbed (offset from its corner); the input cycle takes it. */
+  dragPickup: { widget: WidgetInstance; x: number; y: number } | null = null;
+  /** The static component with this packed id if its interface is loaded. */
+  peek(id: number): WidgetInstance | null { return this.groups.get(id >>> 16)?.get(id & 65535) ?? null; }
   setPresentation(p: LayoutPresentation | null) { this.presentation = p; this.relayout(); }
   constructor(private readonly definitions: WidgetGroups) {}
   get generation() { return this.epoch; }
@@ -216,6 +220,6 @@ export class InterfaceState {
   reset() {
     this.epoch++;
     for (const widget of this.all()) this.invalidate(widget);
-    this.groups.clear(); this.pending.clear(); this.attachments.clear(); this.attachmentTypes.clear(); this.primary = this.secondary = null; this.top = -1; this.graphicsSprites = []; this.graphicsRevision++;
+    this.groups.clear(); this.pending.clear(); this.attachments.clear(); this.attachmentTypes.clear(); this.primary = this.secondary = null; this.top = -1; this.dragPickup = null; this.graphicsSprites = []; this.graphicsRevision++;
   }
 }

@@ -214,7 +214,7 @@ export class Rs623Ui {
         if (!this.stackedPointer) {
             this.inputTimer = window.setInterval(() => { try { this.input.step(); this.worldMapHoverCycle(); } catch (e) { this.noteError(e); } }, 20);
             this.unsubscribe = rs623Bus.subscribe((op, data) => { void this.packet(op, data); });
-        }
+        } else this.inputTimer = window.setInterval(() => { try { this.input.dragCycle(); } catch (e) { this.noteError(e); } }, 20);
         let lastAnim = 0;
         const loop = (t: number) => {
             if (this.paused) { this.raf = 0; return; } // hidden layer (the login UI while in the world): no frame loop at all
@@ -581,6 +581,7 @@ export class Rs623Ui {
             if (handled) { this.input.wheelBy(we.deltaY); swallow(ev); }
         };
         const onLeave = () => { this.input.leave(); this.hoverText = undefined; this.dirty = true; };
+        const offDrag = this.watchDrag(target);
         const onContext = (ev: Event) => { const p = this.toLogical(ev as MouseEvent); if (this.menu.open || this.pointerOverUi(p.x, p.y)) swallow(ev); };
         target.addEventListener("mousemove", onMove, true);
         target.addEventListener("mousedown", onDown, true);
@@ -608,6 +609,7 @@ export class Rs623Ui {
         window.addEventListener("keyup", onKeyUp, true);
         window.addEventListener("blur", () => this.input.blur());
         this.detachInput = () => {
+            offDrag();
             target.removeEventListener("mousemove", onMove, true); target.removeEventListener("mousedown", onDown, true);
             target.removeEventListener("mouseup", onUp, true); target.removeEventListener("mouseleave", onLeave, true);
             target.removeEventListener("wheel", onWheel, true); target.removeEventListener("contextmenu", onContext, true);
@@ -615,6 +617,15 @@ export class Rs623Ui {
         };
     }
     private detachInput?: () => void;
+
+    /** A held drag (scrollbar thumb, item) keeps following and ends when the pointer leaves the stage. */
+    private watchDrag(target: HTMLElement): () => void {
+        const outside = (ev: Event) => !!this.input.drag && !target.contains(ev.target as Node);
+        const move = (ev: MouseEvent) => { if (outside(ev)) { const p = this.toLogical(ev); this.input.move(p.x, p.y); } };
+        const up = (ev: MouseEvent) => { if (ev.button === 0 && outside(ev)) { const p = this.toLogical(ev); this.input.release(p.x, p.y); this.input.endPress(p.x, p.y); this.dirty = true; } };
+        window.addEventListener("mousemove", move, true); window.addEventListener("mouseup", up, true);
+        return () => { window.removeEventListener("mousemove", move, true); window.removeEventListener("mouseup", up, true); };
+    }
 
     /**
      * Login / lobby layer pointer input (stacked pointer mode): hover goes to the topmost hoverable widget, held-pointer
@@ -631,6 +642,11 @@ export class Rs623Ui {
                 this.hovered = null; return;
             }
             const p = this.toLogical(me); this.pointer.x = p.x; this.pointer.y = p.y;
+            if (kind === "move") this.input.move(p.x, p.y);
+            else if (me.button === 0) { // scrollbar thumbs (world list); default ops stay with loginOperate below
+                if (kind === "down") { this.input.pointer.down = true; this.input.beginPress(p.x, p.y); } // no press(): nothing walks the queue here
+                else { this.input.release(p.x, p.y); if (this.input.drag?.active) this.input.endPress(p.x, p.y); else this.input.cancelDrag(); }
+            }
             const over = this.pointerOverUi(p.x, p.y);
             const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => this.pressable(w)) ?? this.hit(p.x, p.y);
             if (kind === "move") {
@@ -668,11 +684,13 @@ export class Rs623Ui {
             }
         };
         const onMove = handle("move"), onDown = handle("down"), onUp = handle("up"), onLeave = handle("leave");
+        const offDrag = this.watchDrag(target);
         target.addEventListener("mousemove", onMove, true);
         target.addEventListener("mousedown", onDown, true);
         target.addEventListener("mouseup", onUp, true);
         target.addEventListener("mouseleave", onLeave, true);
         this.detachInput = () => {
+            offDrag();
             target.removeEventListener("mousemove", onMove, true); target.removeEventListener("mousedown", onDown, true);
             target.removeEventListener("mouseup", onUp, true); target.removeEventListener("mouseleave", onLeave, true);
         };
@@ -688,7 +706,7 @@ export class Rs623Ui {
         const d = this.input.drag;
         if (d?.active && d.source.itemId >= 0) {
             const icon = this.icons.icon(d.source.itemId, d.source.itemCount, d.source.itemCountMode);
-            if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, d.x - (icon.width >> 1), d.y - (icon.height >> 1)); }
+            if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, d.x + ((d.w - icon.width) >> 1), d.y + ((d.h - icon.height) >> 1)); }
         }
         if (!font) return;
         const draw = (c: CanvasRenderingContext2D, f: any, t: string, x: number, b: number, st: any) => this.painter.drawLine(c, f, t, x, b, st);

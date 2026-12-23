@@ -114,6 +114,7 @@ export class MobileShell {
         if (!ui.eventOverUi({ clientX: x, clientY: y } as MouseEvent)) return 'scene';
         if (this.prefs.drag) return 'ui';
         const p = this.logical(ui, x, y);
+        if (ui.input.overScriptDragArea(p.x, p.y)) return 'ui'; // scrollbar thumb / track: drag, not flick
         const scroll = ui.painter.hits.some(h => p.x >= h.clip[0] && p.y >= h.clip[1] && p.x < h.clip[2] && p.y < h.clip[3] && (h.widget.listeners.get(1417)?.[0] ?? -1) !== -1);
         return scroll ? 'scroll' : 'ui';
       },

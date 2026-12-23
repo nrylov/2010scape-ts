@@ -50,6 +50,12 @@ export class WidgetCommands {
       }
       return true;
     }
+    // ot.java 3108 (x, y, component) / 3109 (x, y; active widget): pick the component up at that offset (ae.a)
+    if (opcode === 3108 || opcode === 3109) {
+      const id = opcode === 3108 ? pop() : -1, [x, y] = args(2);
+      this.state.dragPickup = { widget: id === -1 && opcode === 3109 ? this.state.active(secondary) : await this.state.require(id), x, y };
+      return true;
+    }
     const original = opcode;
     let explicit = false;
     if (opcode >= 2000 && opcode < 2500) { opcode -= 1000; explicit = true; }

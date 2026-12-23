@@ -35,7 +35,16 @@ interface Pending { widget: WidgetInstance; command: number; ctx: { mouseX?: num
 
 /** Selected item/spell component (R70): `cursor` = pe.j (target cursor), `leaveCursor` = hba.b (default cursor of every entry while active). */
 export interface TargetSource { hash: number; slot: number; item: number; verb: string; name: string; mask: number; widget: WidgetInstance; cursor: number; leaveCursor: number }
-export interface DragState { source: WidgetInstance; startX: number; startY: number; frames: number; active: boolean; x: number; y: number }
+/**
+ * A pending or running drag (client fields mba.n / gk.R / ju.c / mf.c / rg.g / ida.w). `startX/Y` is the grab point, `offX/Y` its offset
+ * inside the widget, `wx/wy/w/h` the widget's laid-out box, `x/y` where it is dragged to (screen, clamped into the drag parent) and
+ * `relX/Y` the same point in the parent's scrolled coordinates, which is what the onDrag / onDragComplete hooks receive.
+ */
+export interface DragState {
+    source: WidgetInstance; parent: WidgetInstance | null;
+    startX: number; startY: number; offX: number; offY: number; frames: number; active: boolean;
+    wx: number; wy: number; w: number; h: number; x: number; y: number; relX: number; relY: number;
+}
 
 export interface InputHost {
     readonly runtime: NativeInterfaces;
@@ -82,7 +91,8 @@ export class Rs623Input {
 
     // ---------------------------------------------------------------- DOM ingestion
     move(x: number, y: number) { this.pointer.x = x; this.pointer.y = y; this.pointer.inside = true; }
-    leave() { this.pointer.inside = false; this.pointer.down = false; }
+    /** A drag outlives the pointer leaving the stage: the host reports the release from the window. */
+    leave() { this.pointer.inside = false; if (!this.drag) this.pointer.down = false; }
     press(x: number, y: number) { this.move(x, y); this.pointer.down = true; this.pressQueue.push({ x, y }); }
     release(x: number, y: number) { this.move(x, y); this.pointer.down = false; }
     wheelBy(delta: number) { this.wheel += delta > 0 ? 1 : -1; }
@@ -107,7 +117,7 @@ export class Rs623Input {
         this.host.out.keys(batch);
     }
     keyUp(awtCode: number) { const code = JAGEX_KEYS[awtCode]; if (code) this.held.delete(code); }
-    blur() { this.held.clear(); this.pointer.down = false; }
+    blur() { this.held.clear(); this.pointer.down = false; this.drag = null; }
     isHeld(jagexCode: number) { return this.held.has(jagexCode); }
     get modifiers() { return (this.held.has(JK.Ctrl) ? 1 : 0) | (this.held.has(JK.Alt) ? 2 : 0) | (this.held.has(JK.Shift) ? 4 : 0); }
 
@@ -228,13 +238,16 @@ export class Rs623Input {
         if (this.target && !this.target.widget.alive) this.cancelTarget(); // client.java:1764: the selected component is gone (interface closed) -> qd.a
         const hits = this.host.hits();
         const menuOpen = this.host.menu.open;
-        const dragging = !!this.drag?.active;
+        // client.java: while a component is picked up (mba.n != null), moving or not, nothing gets click / held / over (wheel still does).
+        this.takePickup();
+        const dragging = !!this.drag;
         const press = this.pressQueue.shift();
         this.pressQueue.length = 0;
         const wheel = this.wheel; this.wheel = 0;
         const { x, y } = this.pointer;
         const events: Pending[] = [];
-        const pointerLive = this.pointer.inside && !menuOpen && !dragging;
+        const wheelLive = this.pointer.inside && !menuOpen;
+        const pointerLive = wheelLive && !dragging;
         for (const h of hits) {
             const w = h.widget;
             if (!w.alive) continue;
@@ -251,7 +264,7 @@ export class Rs623Input {
             const st = this.state(w);
             const ctx = { mouseX: x - h.x, mouseY: y - h.y };
             const held = inside && this.pointer.down;
-            if (inside && wheel !== 0 && this.hasHook(w, 1417)) events.push({ widget: w, command: 1417, ctx: { mouseX: ctx.mouseX, mouseY: wheel } });
+            if (wheel !== 0 && wheelLive && this.inside(h) && this.hasHook(w, 1417)) events.push({ widget: w, command: 1417, ctx: { mouseX: ctx.mouseX, mouseY: wheel } });
             if (!st.armed && clicked) { st.armed = true; if (this.hasHook(w, 1400)) events.push({ widget: w, command: 1400, ctx: { mouseX: press!.x - h.x, mouseY: press!.y - h.y } }); }
             if (st.armed && held && this.hasHook(w, 1411)) events.push({ widget: w, command: 1411, ctx });
             if (st.armed && !held && !this.pointer.down) { st.armed = false; if (this.hasHook(w, 1402)) events.push({ widget: w, command: 1402, ctx }); }
@@ -292,46 +305,102 @@ export class Rs623Input {
         }
     }
 
-    // ---------------------------------------------------------------- drag and drop (rm.a / vo.a)
-    /** Called on left press: starts tracking a drag when the widget under the pointer is a drag source. */
-    beginPress(x: number, y: number): WidgetInstance | null {
-        const hits = this.hitsAt(x, y);
-        for (let i = hits.length - 1; i >= 0; i--) {
-            const w = hits[i].widget;
-            if (this.dragDepth(w) > 0 && w.type !== 0) { this.drag = { source: w, startX: x, startY: y, frames: 0, active: false, x, y }; return w; }
+    // ---------------------------------------------------------------- drag and drop (ae.a / rm.a / vo.a)
+    private widgetById(id: number) { return this.host.runtime.state?.peek(id) ?? null; }
+    /**
+     * gfa.a: the component a widget is dragged inside, or null when it cannot be dragged. A server/cache drag depth names the n-th
+     * ancestor (client.c, inventory items); otherwise it is the component CS2 cc_setdraggable stored (scrollbar thumbs, sliders).
+     */
+    private dragArea(w: WidgetInstance): WidgetInstance | null {
+        let p: WidgetInstance | null = w;
+        for (let n = this.dragDepth(w); n > 0 && p; n--) {
+            const id: number = p.childIndex >= 0 ? p.id : p.parent; // dynamic children carry their owner's id
+            p = id === -1 || id === undefined ? null : this.widgetById(id);
         }
-        return null;
+        return p && p !== w ? p : w.dragParent ?? null;
     }
+    private hitOf(w: WidgetInstance) { return this.host.hits().find((h) => h.widget === w); }
+    /** ae.a: picks a component up, grabbed `offX/offY` pixels from its top-left corner. */
+    private pickUp(source: WidgetInstance, offX: number, offY: number): boolean {
+        const parent = this.dragArea(source), box = this.hitOf(source);
+        if ((!parent && this.dragDepth(source) === 0) || !box) return false;
+        const sx = box.x + offX, sy = box.y + offY;
+        this.drag = { source, parent, startX: sx, startY: sy, offX, offY, frames: 0, active: false, wx: box.x, wy: box.y, w: box.w ?? 0, h: box.h ?? 0, x: box.x, y: box.y, relX: 0, relY: 0 };
+        return true;
+    }
+    /** CS2 cc_dragpickup (3108 / 3109): a press on a scrollbar track grabs the thumb. */
+    private takePickup() {
+        const state = this.host.runtime.state, p = state?.dragPickup;
+        if (!p) return;
+        state.dragPickup = null;
+        if (!this.drag && this.pointer.down && p.widget.alive) this.pickUp(p.widget, p.x, p.y);
+    }
+    /** Called on left press: starts tracking a drag when a widget under the pointer is a drag source (the first in paint order above any click-blocking component). */
+    beginPress(x: number, y: number): WidgetInstance | null {
+        this.drag = null;
+        let source: PaintHit | null = null;
+        for (const h of this.hitsAt(x, y)) {
+            if (h.widget.noClickThrough) source = null;
+            if (!source && (this.dragDepth(h.widget) > 0 || h.widget.dragParent)) source = h;
+        }
+        return source && this.pickUp(source.widget, x - source.x, y - source.y) ? source.widget : null;
+    }
+    /** True when the point is inside the drag area of a script-made draggable (a scrollbar track, a slider): a touch there drags rather than flicks. */
+    overScriptDragArea(x: number, y: number): boolean {
+        const under = new Set(this.hitsAt(x, y).map((h) => h.widget));
+        return this.host.hits().some((h) => h.widget.alive && !!h.widget.dragParent && this.dragDepth(h.widget) === 0 && under.has(h.widget.dragParent));
+    }
+    /** One cycle of rm.a while the button is held: moves the drag point, tests the dead time / dead zone, fires onDrag (1405). */
+    private moveDrag(d: DragState) {
+        d.frames++;
+        const box = this.hitOf(d.source);
+        if (box) { d.wx = box.x; d.wy = box.y; d.w = box.w ?? 0; d.h = box.h ?? 0; } // a scrolled-away source keeps its last box
+        const area = d.parent ? this.hitOf(d.parent) : undefined;
+        let x = this.pointer.x - d.offX, y = this.pointer.y - d.offY;
+        if (area && d.parent) {
+            if (x < area.x) x = area.x;
+            if (y < area.y) y = area.y;
+            if (x + d.w > area.x + area.w) x = area.x + area.w - d.w;
+            if (y + d.h > area.y + area.h) y = area.y + area.h - d.h;
+            d.relX = x - area.x + d.parent.scrollX; d.relY = y - area.y + d.parent.scrollY;
+        } else { d.relX = x; d.relY = y; }
+        d.x = x; d.y = y;
+        if (!d.active && d.frames > d.source.dragDeadTime) {
+            const z = d.source.dragDeadZone;
+            if (Math.abs(x - d.wx) > z || Math.abs(y - d.wy) > z) d.active = true;
+        }
+        if (d.active && this.hasHook(d.source, 1405)) this.fire({ widget: d.source, command: 1405, ctx: { mouseX: d.relX, mouseY: d.relY } });
+    }
+    /** The login / lobby layer has no widget walk: its host runs only the drag part of the cycle. */
+    dragCycle() { this.takePickup(); this.stepDrag(); }
+    cancelDrag() { this.drag = null; }
     private stepDrag() {
         const d = this.drag; if (!d) return;
-        if (!d.source.alive) { this.drag = null; return; }
-        d.frames++; d.x = this.pointer.x; d.y = this.pointer.y;
-        if (this.pointer.down) {
-            if (!d.active && d.frames > d.source.dragDeadTime) {
-                const dx = d.x - d.startX, dy = d.y - d.startY, z = d.source.dragDeadZone;
-                if (z < dx || -z > dx || z < dy || -z > dy) d.active = true;
-            }
-            if (d.active && this.hasHook(d.source, 1405)) this.fire({ widget: d.source, command: 1405, ctx: { mouseX: d.x, mouseY: d.y } });
-            this.host.invalidate();
-        }
+        if (!d.source.alive || (d.parent && !d.parent.alive)) { this.drag = null; return; }
+        if (!this.pointer.down) { this.endPress(this.pointer.x, this.pointer.y); return; } // released where no event reached us
+        this.moveDrag(d);
+        this.host.invalidate();
     }
     /** Called on left release. Returns true when it consumed the click (it was a drag, or a deferred op ran). */
     endPress(x: number, y: number): boolean {
         const d = this.drag; this.drag = null;
         if (!d) return false;
+        if (!d.source.alive) return true;
+        // a quick flick can be released before a cycle saw the movement
+        if (!d.active && (x !== d.startX || y !== d.startY)) { this.pointer.x = x; this.pointer.y = y; this.moveDrag(d); }
         if (d.active) this.cancelTarget(); // rm.a:83 leaves target mode when a drag completes
         if (!d.active) {
-            // No drag happened: the click performs the default entry (deferred from the press).
-            const menu = this.buildMenu(this.host.menu, x, y);
+            // No drag happened: the click performs the default entry (deferred from the press), at the grab point.
+            const menu = this.buildMenu(this.host.menu, d.startX, d.startY);
             const top = menu.top;
-            if (top && (top.action % 2000 === MenuOp.IfOpLow || (this.host.oneButtonMouse?.() && menu.count > 2)) && this.host.openMenu) this.host.openMenu(menu, x, y); // one-button mouse (varp 170): a choice opens the menu
+            if (top && (top.action % 2000 === MenuOp.IfOpLow || (this.host.oneButtonMouse?.() && menu.count > 2)) && this.host.openMenu) this.host.openMenu(menu, d.startX, d.startY); // one-button mouse (varp 170): a choice opens the menu
             else if (top) this.perform(top);
             return true;
         }
         const hits = this.hitsAt(x, y);
         let target: WidgetInstance | null = null;
         for (let i = hits.length - 1; i >= 0; i--) { const w = hits[i].widget; if (w !== d.source && this.isDropTarget(w)) { target = w; break; } }
-        if (this.hasHook(d.source, 1410)) this.host.runtime.event(d.source, 1410, { mouseX: x, mouseY: y, target: target ? { id: target.id, child: target.childIndex } : null }).catch(() => {});
+        if (this.hasHook(d.source, 1410)) this.host.runtime.event(d.source, 1410, { mouseX: d.relX, mouseY: d.relY, target: target ? { id: target.id, child: target.childIndex } : null }).catch(() => {});
         if (target && this.dragDepth(d.source) > 0) {
             this.host.out.drag(d.source.id, d.source.childIndex, d.source.itemId, target.id, target.childIndex, target.itemId);
         }
