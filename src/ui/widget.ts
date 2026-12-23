@@ -99,10 +99,12 @@ export function decodeWidget(group: number, file: number, data: Uint8Array): Wid
     case 9: w.lineWidth = r.u8(); w.colour = r.i32(); w.lineDirection = r.u8() === 1; break;
   }
   w.settings = medium(r);
+  // n.java: 12-bit repeat rate (4095 = -1, every cycle), then the Jagex key code (n.x) and the modifier mask (n.Yb)
   for (let start = r.u8(); start; start = r.u8()) {
-    const slot = (start >>> 4) - 1, key = (start << 8 | r.u8()) & 4095;
+    const slot = (start >>> 4) - 1, rate = (start << 8 | r.u8()) & 4095;
     if (slot < 0 || slot >= 11 || w.keyBindings.has(slot)) throw new Error('Invalid widget key binding');
-    w.keyBindings.set(slot, { key: key === 4095 ? -1 : key, modifier: signed8(r), rate: signed8(r) });
+    const key = signed8(r), modifier = signed8(r);
+    w.keyBindings.set(slot, { key, modifier, rate: rate === 4095 ? -1 : rate });
   }
   w.opBase = r.text();
   const ops = r.u8(), cursorCount = ops >>> 4;

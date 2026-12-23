@@ -204,6 +204,19 @@ export interface ScreenOverlaySpec {
   draggable?: boolean;
   /** Draws from (0,0) into a scratch 2D context (CSS pixels, at most 600x600) and returns the drawn size; nothing/zero size hides the overlay this frame. */
   render(ctx: CanvasRenderingContext2D): { width: number; height: number } | void;
+  /** Retained mode: called every frame (keep it cheap). `render` then draws straight into the overlay's own canvas, only when `key`
+   *  (or the size / pixel ratio) changes, so an unchanged overlay costs no redraw or texture upload. The overlay is placed at x,y
+   *  (CSS px from the viewport's top-left), is not draggable, and is hidden when this returns undefined. */
+  retained?(view: OverlayView): { x: number; y: number; width: number; height: number; key: string } | undefined;
+}
+/** Screen rectangle in CSS px from the 3D viewport's top-left. */
+export interface OverlayRect { x: number; y: number; w: number; h: number }
+export interface OverlayView {
+  width: number; height: number;
+  /** Live pointer position (viewport CSS px; negative before the first mouse event). */
+  pointer(): { x: number; y: number };
+  /** Interfaces painted over the 3D view (minimap, orbs, chat, tabs, modals...), info boxes and mobile shell buttons. */
+  obstacles(): OverlayRect[];
 }
 export interface ScreenOverlayHandle { remove(): void; resetPosition(): void }
 export type InfoBoxIcon = { item: number; amount?: number } | { sprite: number; frame?: number } | { text: string; color?: string };

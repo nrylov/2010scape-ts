@@ -24,7 +24,7 @@ import { UI_MISC_OPS } from '../game/handlers/misc';
 import { applyExtraUiPacket } from './packetExtras';
 
 const PACKETS = new Set<number>([ServerOp.IfOpenTop,ServerOp.IfOpenSub,ServerOp.IfCloseSub,ServerOp.IfSetText,ServerOp.IfSetHide,ServerOp.IfSetColour,ServerOp.IfSetModel,ServerOp.IfSetNpcHead,ServerOp.IfSetPlayerHead,ServerOp.IfSetAnim,ServerOp.IfSetItem,ServerOp.IfSetEvents,ServerOp.IfSetPosition,ServerOp.RunClientScript,
-  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill,...UI_MISC_OPS]);
+  ServerOp.VarpSmall,ServerOp.VarpLarge,ServerOp.VarbitSmall,ServerOp.VarbitLarge,ServerOp.VarcSmall,ServerOp.VarcLarge,ServerOp.VarcStrSmall,ServerOp.VarcStrLarge,ServerOp.UpdateInvFull,ServerOp.UpdateInvPartial,ServerOp.Skill,ServerOp.RunEnergy,ServerOp.Weight,ServerOp.GrandExchangeSlot,...UI_MISC_OPS]);
 const sentinel = (value: number) => value === 65535 ? -1 : value;
 export interface NativeInterfaceOptions {
   game: InterfaceGameQueries;
@@ -159,7 +159,9 @@ export class NativeInterfaces {
   }
   script(invocation: ScriptInvocation) { return this.enqueue(() => this.run(invocation)); }
   private async hook(widget: WidgetInstance, command: number, event: Partial<WidgetEventContext> = {}, depth = 0) {
-    const hook = widget.listeners.get(command);
+    await this.invoke(widget,widget.listeners.get(command),event,depth);
+  }
+  private async invoke(widget: WidgetInstance, hook: ReturnType<WidgetInstance['listeners']['get']>, event: Partial<WidgetEventContext> = {}, depth = 0) {
     if (!widget.alive || !hook || hook[0] === -1) return;
     const invocation = widgetInvocation(hook,{mouseX:0,mouseY:0,operation:0,source:{id:widget.id,child:widget.childIndex},target:null,keyCode:0,keyChar:0,opBase:widget.opBase,...event});
     this.state.primary = this.state.secondary = widget;
@@ -268,20 +270,28 @@ export class NativeInterfaces {
         for (const widget of this.state.all().filter(w => w.id >>> 16 === this.state.top).flatMap(w => this.descendants(w))) await this.hook(widget,1424);
       }
       while (this.deferredClose.length) { const widget = this.deferredClose.shift()!; await this.hook(widget,1423); }
+      // The original queues every widget's hooks first (client.java component loop), with the arguments of that moment, then runs all
+      // timers (cea.c) before any transmit hook (uba.u). A transmit script that removes a timer (968 ending the level-up flash) thus
+      // still lets the already queued run (969) restore the widget.
+      const timers: [WidgetInstance, NonNullable<ReturnType<WidgetInstance['listeners']['get']>>][] = [];
+      const transmits: [WidgetInstance, number][] = [];
       for (const widget of this.liveWidgets()) {
         if (!this.state.visible(widget)) continue;
+        const timer = widget.listeners.get(1408);
+        if (timer) timers.push([widget,timer]);
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
-        for (const command of [1407,1414,1415,1422,1428,1429,1418,1420,1421]) {
+        for (const command of [1407,1414,1415,1422,1425,1428,1429,1418,1420,1421]) {
           if (!widget.listeners.get(command)) continue;
           const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
           const triggers = widget.listenerTriggers.get(command);
           let fire = cursor === undefined || cursor < log.base || end - cursor > 32;
           if (!fire && cursor !== undefined && cursor < end) fire = !triggers || log.ids.slice(cursor - log.base).some(id => triggers.includes(id));
           cursors.set(command,end);
-          if (fire) await this.hook(widget,command);
+          if (fire) transmits.push([widget,command]);
         }
-        await this.hook(widget,1408);
       }
+      for (const [widget,timer] of timers) await this.invoke(widget,timer);
+      for (const [widget,command] of transmits) await this.hook(widget,command);
       this.state.relayout(); this.options.onChange?.();
     }).finally(() => { this.tickPending = false; });
   }
@@ -363,6 +373,8 @@ export class NativeInterfaces {
         case ServerOp.Skill: { this.mark(1415,r.u8()); r.take(r.remaining); break; }
         // run energy and weight are the client's "misc" stat changes: widgets with an onMiscTransmit (1422) hook re-run (settings run-energy %, orbs)
         case ServerOp.RunEnergy: case ServerOp.Weight: { this.mark(1422,0); r.take(r.remaining); break; }
+        // the offer itself is kept by ClientWorld; widgets with an onStockTransmit (1425) hook re-read it
+        case ServerOp.GrandExchangeSlot: { this.mark(1425,0); r.take(r.remaining); break; }
         default: await applyExtraUiPacket({ state: this.state, closeGroup: group => this.closeGroup(group), counter, eventParams: this.eventParams }, opcode, body); r.take(r.remaining); break;
       }
       if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);

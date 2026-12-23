@@ -9,9 +9,13 @@ import { layoutWidget, type WidgetLayoutState } from './layout';
 export const CACHED_LISTENERS = [0, 1403, 1404, 1406, 1416, 1407, 1414, 1415, 1408, 1409, 1430, 1412, 1400, 1411, 1402, 1401, 1405, 1410, 1417, 1428, 1429] as const;
 const TRANSMIT_LISTENERS = [1407, 1414, 1415, 1428, 1429] as const;
 
+export const drawOrder = (w: WidgetInstance) => w.order ?? w.id & 0xffff;
+
 export interface WidgetInstance extends WidgetDefinition {
   /** -1 means a cache-defined component; dynamic children retain their owner's packed ID. */
   childIndex: number;
+  /** Draw position among its siblings when CS2 202/203 moved it (else the component id). */
+  order?: number;
   children: (WidgetInstance | null)[];
   scrollX: number; scrollY: number;
   layout: WidgetLayoutState;
@@ -155,6 +159,11 @@ export class InterfaceState {
     const instances = this.groups.get(group);
     if (instances) for (const widget of instances.values()) this.invalidate(widget);
     this.groups.delete(group);
+  }
+  /** Moves a component to the end (drawn on top) or the start of its interface's draw order (ot.b / ot.d). */
+  restack(widget: WidgetInstance, front: boolean) {
+    const orders = [...(this.groups.get(widget.id >>> 16)?.values() ?? [])].map(drawOrder);
+    widget.order = front ? Math.max(...orders) + 1 : Math.min(...orders) - 1; this.changed(widget);
   }
   changed(widget: WidgetInstance) { if (!widget.alive) throw new Error('Widget is no longer live'); widget.revision++; }
   /**

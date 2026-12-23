@@ -58,7 +58,8 @@ export async function renderMinimap(data: SceneData, centerX: number, centerY: n
   for (const key of sqs) {
     // squares outside the server's window (no key sent) are not loaded: their encrypted loc files cannot be read (they only produced
     // 'Invalid decompressed container length' diagnostics for the minimap's corner squares)
-    if (data.options.keys?.size && !data.options.keys.has(key)) continue;
+    // instanced regions are composed destination squares: the server's keys belong to the template squares, so no key test there
+    if (!data.dynamicMode && data.options.keys?.size && !data.options.keys.has(key)) continue;
     for (const p of await data.placements(key >> 8, key & 255)) {
       if (p.plane !== plane || p.x < x0 || p.y < y0 || p.x >= x0 + tiles || p.y >= y0 + tiles || (p.shape > 3 && p.shape !== 9)) continue;
       const lt = await data.resolveLoc(p.id); if (!lt) continue;

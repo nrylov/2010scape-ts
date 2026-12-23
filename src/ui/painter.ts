@@ -7,7 +7,7 @@ import { fontTokens, measureText, wrapText } from "./font";
 import type { NativeFont } from "./assets";
 import type { InterfaceAssets } from "./assets";
 import type { SpriteFrame, SpriteSheet } from "./sprite";
-import type { InterfaceState, WidgetInstance } from "./state";
+import { drawOrder, type InterfaceState, type WidgetInstance } from "./state";
 import type { ItemIconProvider } from "./itemIcons";
 import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
 import type { MinimapSource } from "./minimapHost";
@@ -174,7 +174,7 @@ export class Painter {
             if (!list) map.set(p, list = []);
             list.push(w);
         }
-        for (const list of map.values()) list.sort((a, b) => (a.id & 0xffff) - (b.id & 0xffff));
+        for (const list of map.values()) list.sort((a, b) => drawOrder(a) - drawOrder(b));
         return map;
     }
 

@@ -7,20 +7,52 @@
 import type { SceneCache } from '../../scene/region.ts';
 import { SceneReader } from '../../scene/binary.ts';
 import type { DecodedModel } from '../../scene/model.ts';
+import { NO_BAS } from './motion.ts';
 
 const ORIGIN = 0, TRANSLATE = 1, ROTATE = 2, SCALE = 3, ALPHA = 5;
 
 /** leftHand / rightHand: client wt.w (op 6) / wt.t (op 7): -1 none, 65535 hide the shield / weapon, else the item id worn instead while the sequence plays */
 export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; loopOffset: number; maxLoops: number; leftHand: number; rightHand: number;
-  /** op 5 (wt.i): animation priority, default 5; op 9 (wt.k) / op 10 (wt.v): movement / stand precedence (-1 = default); op 11 (wt.n): replay mode, default 2 (1 restart, 2 reset loop count, 0 ignore) */
+  /** op 5 (wt.i): animation priority, default 5; op 9 (wt.k) / op 10 (wt.v): precedence against movement for an action begun while moving / standing (absent: 2 with an interleave mask, else 0; see motion.ts); op 11 (wt.n): replay mode, default 2 (1 restart, 2 reset loop count, 0 ignore) */
   priority: number; walkPrecedence: number; standPrecedence: number; replayMode: number;
+  /** op 3 (wt.x): transform groups (frame base index -> 1) the render sequence keeps while this action plays over it */ interleave?: Uint8Array;
+  /** op 15 (wt.b): frames are tweened (used for forced movement only; frames are not tweened here) */ tween?: boolean;
   /** Per-frame sound entries (wt.r, op 13): [packed id<<8|repeat<<5|range, alternative ids...] or null; consumed by src/audio/frameSound.ts */
   sounds?: (number[] | null)[]; /** op 18 (wt.d): Vorbis (archive 14) samples instead of synthesised effects */ soundVorbis?: boolean;
   /** op 19 (wt.F): per-frame volume (255 default) */ soundVolume?: number[]; /** op 20 (wt.B/wt.A): per-frame random playback-rate range (256 default) */ soundRateMin?: number[]; soundRateMax?: number[]; }
 export interface Base { count: number; types: number[]; labels: number[][]; }
 export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
-/** Render animation (client `tl`, cache 2/32). `hpBar` / `timerBar` = sprite group ids (opcodes 43 / 44, tl.r / tl.j), `height` = overhead height override (opcode 45, tl.G); -1 = none. */
-export interface Bas { idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number; }
+/** Render animation (client `tl`, cache 2/32). `hpBar` / `timerBar` = sprite group ids (opcodes 43 / 44, tl.r / tl.j), `height` = overhead height override (opcode 45, tl.G); -1 = none.
+ *  Back / left / right are relative to the body, cw / ccw is the turning sense; motion.ts chooses between them. */
+export interface Bas { idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number;
+  crawl: number; crawlBack: number; crawlLeft: number; crawlRight: number; runBack: number; runLeft: number; runRight: number; walkBack: number; walkLeft: number; walkRight: number;
+  standCcw: number; standCw: number; crawlCcw: number; crawlCw: number; runCcw: number; runCw: number; walkCcw: number; walkCw: number;
+  /** op 29 / 30 (tl.c / X): turning acceleration and top speed (0 = the actor's turn speed); op 37 (tl.M): movement acceleration, -1 = constant speed */
+  turnAccel: number; turnMax: number; moveAccel: number;
+  /** op 52 (tl.x / u): [stand sequence, weight], used when `idle` is -1 */ idles: [number, number][]; }
+/** u16 fields of a render animation by opcode. */
+const BAS_U16: Record<number, keyof Bas> = { 2: 'crawl', 3: 'crawlBack', 4: 'crawlLeft', 5: 'crawlRight', 6: 'run', 7: 'runBack', 8: 'runLeft', 9: 'runRight', 30: 'turnMax', 38: 'standCcw', 39: 'standCw', 40: 'walkBack', 41: 'walkLeft', 42: 'walkRight',
+  43: 'hpBar', 44: 'timerBar', 45: 'height', 46: 'crawlCcw', 47: 'crawlCw', 48: 'runCcw', 49: 'runCw', 50: 'walkCcw', 51: 'walkCw' };
+
+/** Render animation definition (client tl.a). */
+export function decodeBas(data: Uint8Array): Bas {
+  const r = new SceneReader(data), b: Bas = { ...NO_BAS, idles: [] }, none = (v: number) => (v === 0xffff ? -1 : v);
+  for (;;) {
+    const op = r.u8(); if (!op) break;
+    const field = BAS_U16[op];
+    if (field) (b as unknown as Record<string, number>)[field] = none(r.u16());
+    else if (op === 1) { b.idle = none(r.u16()); b.walk = none(r.u16()); }
+    else if (op === 26 || op === 54) r.take(2);
+    else if (op === 27) r.take(13); else if (op === 28) r.take(12);
+    else if (op === 29) b.turnAccel = r.u8(); else if (op === 37) b.moveAccel = r.u8();
+    else if (op === 31 || op === 34) r.u8();
+    else if (op === 32 || op === 33 || op === 35 || op === 36) r.u16();
+    else if (op === 52) { const n = r.u8(); for (let i = 0; i < n; i++) b.idles.push([r.u16(), r.u8()]); }
+    else if (op === 55) r.take(3);
+    // op 53 is a flag; the client reads nothing for any other opcode
+  }
+  return b;
+}
 
 export function decodeSeq(id: number, data: Uint8Array): Seq {
   const r = new SceneReader(data);
@@ -33,7 +65,7 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
       for (let i = 0; i < n; i++) s.frameIds.push(r.u16());
       for (let i = 0; i < n; i++) s.frameIds[i] += r.u16() << 16;
     } else if (op === 2) s.loopOffset = r.u16();
-    else if (op === 3) r.take(r.u8());
+    else if (op === 3) { s.interleave = new Uint8Array(256); for (let n = r.u8(); n > 0; n--) s.interleave[r.u8()] = 1; }
     else if (op === 5) s.priority = r.u8();
     else if (op === 9) s.walkPrecedence = r.u8();
     else if (op === 10) s.standPrecedence = r.u8();
@@ -50,7 +82,8 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
       }
     }
     else if (op === 18) s.soundVorbis = true;
-    else if (op === 14 || op === 15 || op === 16) { /* flags */ }
+    else if (op === 15) s.tween = true;
+    else if (op === 14 || op === 16) { /* flags */ }
     else if (op === 19) { const n = s.sounds?.length ?? 0; if (!s.soundVolume) s.soundVolume = new Array(n).fill(255); const f = r.u8(); s.soundVolume[f] = r.u8(); }
     else if (op === 20) {
       const n = s.sounds?.length ?? 0;
@@ -59,6 +92,9 @@ export function decodeSeq(id: number, data: Uint8Array): Seq {
     }
     else throw new Error(`seq ${id}: opcode ${op}`);
   }
+  // wt.b: defaults once decoded
+  if (s.walkPrecedence === -1) s.walkPrecedence = s.interleave ? 2 : 0;
+  if (s.standPrecedence === -1) s.standPrecedence = s.interleave ? 2 : 0;
   return s;
 }
 
@@ -133,11 +169,14 @@ export class Animations {
   /** Loads a sequence and its frame sets; afterwards `frame()`/`seqSync()` are synchronous. */
   async ensure(id: number): Promise<Seq | undefined> {
     if (id < 0) return undefined;
-    const s = await this.seq(id); if (!s) return undefined;
+    const s = await this.seq(id); if (!s) { this.missing.add(id); return undefined; }
     await Promise.all([...new Set(s.frameIds.map(f => f >>> 16))].map(m => this.frameMap(m)));
     this.seqSync.set(id, s);
     return s;
   }
+  /** `ensure` has finished for this id: loaded, or the cache has no such sequence. */
+  settled(id: number) { return this.seqSync.has(id) || this.missing.has(id); }
+  private missing = new Set<number>();
   seqIfLoaded(id: number) { return this.seqSync.get(id); }
   frame(frameId: number): Frame | undefined { return this.frameSync.get(frameId >>> 16)?.get(frameId & 0xffff); }
   basFor(id: number): Promise<Bas | undefined> {
@@ -145,20 +184,7 @@ export class Animations {
     if (!p) {
       p = (async () => {
         try {
-          const d = (await this.cache.files(2, 32)).get(id); if (!d) return undefined;
-          const r = new SceneReader(d); const b: Bas = { idle: -1, walk: -1, run: -1, hpBar: -1, timerBar: -1, height: -1 };
-          const opt = (v: number) => (v === 0xffff ? -1 : v);
-          for (;;) {
-            const op = r.u8(); if (!op) break;
-            if (op === 1) { b.idle = opt(r.u16()); b.walk = opt(r.u16()); }
-            else if (op >= 2 && op <= 9) { const v = opt(r.u16()); if (op === 6) b.run = v; }
-            else if (op === 26) r.take(2); else if (op === 27) r.take(13); else if (op === 29 || op === 31 || op === 34 || op === 37 || op === 53) { if (op !== 53) r.u8(); }
-            else if (op === 43) b.hpBar = r.u16(); else if (op === 44) b.timerBar = r.u16(); else if (op === 45) b.height = r.u16();
-            else if (op === 30 || op === 32 || op === 33 || op === 35 || op === 36 || (op >= 38 && op <= 51)) r.u16();
-            else if (op === 52) r.take(r.u8() * 3); else if (op === 54) r.take(2); else if (op === 55) r.take(3); else if (op === 56) r.take(7);
-            else break; // unknown tail: the leading idle/walk/run fields are all that is used
-          }
-          return b;
+          const d = (await this.cache.files(2, 32)).get(id); return d && decodeBas(d);
         } catch { return undefined; }
       })();
       this.bas.set(id, p);
@@ -228,7 +254,11 @@ export function frameHasAlpha(frame: Frame): boolean { for (const g of frame.gro
 /** Face transparency state posed alongside the vertices: `alpha` (0 opaque .. 255 clear, the model's own byte) is reset to `base` then animated. */
 export interface AlphaPose { base: ArrayLike<number>; faceLabels: number[][]; alpha: Uint8Array }
 
-export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][], out: { x: Int32Array; y: Int32Array; z: Int32Array }, ap?: AlphaPose) {
+/** The render-sequence frame an action frame is combined with, and the action's interleave mask (client wt.x). */
+export interface PoseMerge { frame: Frame; mask: Uint8Array }
+
+/** `merge` (client da.a with a mask): the frame drives the unmasked transform groups, then the other frame the masked ones; origins always apply. */
+export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][], out: { x: Int32Array; y: Int32Array; z: Int32Array }, ap?: AlphaPose, merge?: PoseMerge) {
   if (ap) for (let f = 0; f < ap.alpha.length; f++) ap.alpha[f] = ap.base[f] & 255;
   out.x.set(model.x); out.y.set(model.y); out.z.set(model.z);
   let ox = 0, oy = 0, oz = 0;
@@ -259,11 +289,16 @@ export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][
       }
     }
   };
-  for (let i = 0; i < frame.groups.length; i++) {
-    const g = frame.groups[i];
-    if (frame.resetOrigin[i] !== -1) transform(ORIGIN, frame.base.labels[frame.resetOrigin[i]], 0, 0, 0);
-    transform(frame.base.types[g], frame.base.labels[g], frame.x[i], frame.y[i], frame.z[i]);
-  }
+  const apply = (frame: Frame, masked: number) => {
+    for (let i = 0; i < frame.groups.length; i++) {
+      const g = frame.groups[i];
+      if (merge && merge.mask[g] !== masked && frame.base.types[g] !== ORIGIN) continue;
+      if (frame.resetOrigin[i] !== -1) transform(ORIGIN, frame.base.labels[frame.resetOrigin[i]], 0, 0, 0);
+      transform(frame.base.types[g], frame.base.labels[g], frame.x[i], frame.y[i], frame.z[i]);
+    }
+  };
+  apply(frame, 0);
+  if (merge) { ox = oy = oz = 0; apply(merge.frame, 1); }
 }
 
 /** vertex skin value -> vertex indices (255 = unskinned) */

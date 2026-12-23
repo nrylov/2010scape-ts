@@ -8,11 +8,19 @@ import { Reader } from './shared/binary.ts';
 import { applyMisc, newMiscState, type MiscState } from './handlers/apply.ts';
 import type { MiscPacket } from './handlers/misc.ts';
 import { readNpcHit, readPlayerHit, readSecondHit, type HitRecord } from './hits.ts';
+import { TELEPORT, type ForceMove, type MoveEvent } from '../render/actors/motion.ts';
 import { NPC_DIRS, RUN_DIRS, ServerOp, WALK_DIRS } from './shared/protocol.ts';
 
-export interface ActorAnimation { id: number; delay: number; version: number; }
-export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; /** counts face-direction masks received (the mask is one-shot even when the value repeats) */ faceDirectionV?: number; faceEntity?: number | null; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
-export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; movementDirection?: number; }
+export interface ActorAnimation { id: number; delay: number; version: number; /** the four ids of the mask (standing, crawling, walking, running) when they differ from `id` */ ids?: readonly number[]; }
+/** The four animation ids of an animation mask, 65535 -> -1. */
+function readAnimation(r: Reader, version: number): ActorAnimation {
+  const ids = [r.add16(), r.add16(), r.add16(), r.add16()].map(v => (v === 0xffff ? -1 : v)), id = ids[0];
+  const a: ActorAnimation = { id, delay: r.neg8(), version }; if (ids.some(v => v !== id)) a.ids = ids;
+  return a;
+}
+const s8 = (v: number) => (v << 24) >> 24;
+export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; /** counts face-direction masks received (the mask is one-shot even when the value repeats) */ faceDirectionV?: number; faceEntity?: number | null; /** recent movement updates, oldest first (see MoveEvent) */ moves?: MoveEvent[]; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
+export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; moves?: MoveEvent[]; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
 export interface ZoneObject { id: number; x: number; y: number; plane: number; shape: number; rotation: number; removed: boolean; }
 export interface GroundItem { id: number; amount: number; x: number; y: number; plane: number; }
@@ -61,6 +69,13 @@ export class ClientWorld {
   faceDirectionV = 0;
   faceEntity: number | null = null;
   movementDirection: number | null = null;
+  /** Recent movement updates of the local player (MoveEvent), oldest first; the actor renderer walks them. */
+  readonly moves: MoveEvent[] = [];
+  private moveSeq = 0;
+  /** Persistent step type per player (client ko.q, mask 0x1): 1 walk, 2 run. */
+  private readonly moveTypes = new Int8Array(2048).fill(1);
+  /** Players moved by the running player info whose masks are still to be read (client rda.Zc): the masks may change the step type. */
+  private readonly movedNow = new Set<number>();
   /** Latest animation masks for remote player indices. Version changes even when the id repeats. */
   readonly animations = new Map<number, ActorAnimation>();
   /** Latest animation masks for NPC indices. */
@@ -406,6 +421,14 @@ export class ClientWorld {
     if (p) { p.x = x; p.y = y; p.plane = plane; }
   }
 
+  private static record(list: MoveEvent[], e: MoveEvent) { list.push(e); if (list.length > 16) list.shift(); }
+  private playerMoved(i: number, type: number, force?: ForceMove, moved = true) {
+    const { x, y } = this.positionOf(i), e: MoveEvent = { seq: ++this.moveSeq, x, y, type, force, moved };
+    if (i === this.index) ClientWorld.record(this.moves, e);
+    else { const p = this.players.get(i); if (p) ClientWorld.record(p.moves ??= [], e); }
+  }
+  private npcMoved(n: RemoteNpc, type: number) { ClientWorld.record(n.moves ??= [], { seq: ++this.moveSeq, x: n.x, y: n.y, type, moved: true }); }
+
   private setMovementDirection(i: number, direction: number) {
     if (i === this.index) this.movementDirection = direction;
     else { const p = this.players.get(i); if (p) p.movementDirection = direction; }
@@ -430,9 +453,9 @@ export class ClientWorld {
       if (bits.read(1)) this.externalUpdate(i, bits, flagged);
       return;
     }
-    if (type === 1) { const direction = bits.read(3), [dx, dy] = WALK_DIRS[direction]; this.setMovementDirection(i, direction); this.moveTo(i, pos.x + dx, pos.y + dy, pos.plane); return; }
-    if (type === 2) { const [dx, dy] = RUN_DIRS[bits.read(4)]; this.setMovementDirection(i, WALK_DIRS.findIndex(([x,y]) => x === Math.sign(dx) && y === Math.sign(dy))); this.moveTo(i, pos.x + dx, pos.y + dy, pos.plane); return; }
-    if (bits.read(1) === 0) {
+    if (type === 1) { const direction = bits.read(3), [dx, dy] = WALK_DIRS[direction]; this.setMovementDirection(i, direction); this.moveTo(i, pos.x + dx, pos.y + dy, pos.plane); }
+    else if (type === 2) { const [dx, dy] = RUN_DIRS[bits.read(4)]; this.setMovementDirection(i, WALK_DIRS.findIndex(([x,y]) => x === Math.sign(dx) && y === Math.sign(dy))); this.moveTo(i, pos.x + dx, pos.y + dy, pos.plane); }
+    else if (bits.read(1) === 0) {
       const v = bits.read(12);
       const dz = v >> 10, dx = ((v >> 5) & 31) << 27 >> 27, dy = (v & 31) << 27 >> 27;
       this.moveTo(i, pos.x + dx, pos.y + dy, (pos.plane + dz) & 3);
@@ -441,6 +464,7 @@ export class ClientWorld {
       const dz = v >> 28, dx = (v >> 14) & 0x3fff, dy = v & 0x3fff;
       this.moveTo(i, (pos.x + dx) & 0x3fff, (pos.y + dy) & 0x3fff, (pos.plane + dz) & 3);
     }
+    if (masks) this.movedNow.add(i); else this.playerMoved(i, this.moveTypes[i]);
   }
 
   /** Returns true when the slot was added to the local list. */
@@ -479,27 +503,29 @@ export class ClientWorld {
     let mask = r.u8();
     if (mask & 0x80) mask += r.u8() << 8;
     if (mask & 0x4000) mask += r.u8() << 16;
-    if (mask & 0x400) r.sub8();
+    const moved = this.movedNow.delete(i), tempType = mask & 0x400 ? s8(r.sub8()) : -1;
+    let force: ForceMove | undefined;
     if (mask & 0x40) {
       const length = r.sub8();
       const data = Uint8Array.from(r.take(length), b => (b - 128) & 0xff);
       this.readAppearance(i, data);
     }
-    if (mask & 0x1) r.u8();
+    if (mask & 0x1) this.moveTypes[i] = r.u8();
     if (mask & 0x10) {
       // Client rda.md: 14-bit heading (16384 = full turn), the same unit as 0x3fff & atan2 * 2607.59; actors here use 2048.
       const direction = faceDirection14To2048(r.le16());
       if (i === this.index) { this.faceDirection = direction; this.faceDirectionV++; }
       else { const p = this.players.get(i); if (p) { p.faceDirection = direction; p.faceDirectionV = (p.faceDirectionV ?? 0) + 1; } }
     }
-    if (mask & 0x2000) r.take(9);
+    if (mask & 0x2000) {
+      // Forced movement (client ec.nb..Hb, rb.a / gf.a): tiles relative to the new position, delays in cycles.
+      const { x, y } = this.positionOf(i);
+      force = { startX: x + s8(r.u8()), startY: y + s8(r.sub8()), endX: x + s8(r.sub8()), endY: y + s8(r.sub8()), start: r.u16(), end: r.u16(), direction: r.add8() };
+    }
     if (mask & 0x4) {
-      const ids = [r.add16(), r.add16(), r.add16(), r.add16()];
-      const id = ids[0] === 0xffff ? -1 : ids[0], delay = r.neg8();
-      if (i === this.index) {
-        this.playerAnimation = { id, delay, version: (this.playerAnimation?.version ?? 0) + 1 };
-      } else {
-        const animation = { id, delay, version: (this.animations.get(i)?.version ?? 0) + 1 };
+      if (i === this.index) this.playerAnimation = readAnimation(r, (this.playerAnimation?.version ?? 0) + 1);
+      else {
+        const animation = readAnimation(r, (this.animations.get(i)?.version ?? 0) + 1);
         this.animations.set(i, animation);
         const p = this.players.get(i); if (p) p.animation = animation;
       }
@@ -519,6 +545,7 @@ export class ClientWorld {
     if (mask & 0x8) { const id = r.u16(), v = r.i32(), rot = r.neg8(); this.onGraphic?.(false, i, 0, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
     if (mask & 0x40000) r.take(8);
     if (mask & 0x20000) { const h = readSecondHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
+    if (moved || force) this.playerMoved(i, tempType === -1 ? this.moveTypes[i] : tempType, force, moved);
   }
 
   private readAppearance(i: number, data: Uint8Array) {
@@ -561,10 +588,10 @@ export class ClientWorld {
       const type = bits.read(2);
       if (type === 3) { this.npcs.delete(index); this.npcAnimations.delete(index); continue; }
       kept.push(index);
-      if (type === 1) { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; if (bits.read(1)) flagged.push(index); }
+      if (type === 1) { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; this.npcMoved(npc, 1); if (bits.read(1)) flagged.push(index); }
       else if (type === 2) {
-        if (bits.read(1)) { for (let k = 0; k < 2; k++) { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; } }
-        else { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; }
+        if (bits.read(1)) { for (let k = 0; k < 2; k++) { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; this.npcMoved(npc, 2); } }
+        else { const direction = bits.read(3), [dx, dy] = NPC_DIRS[direction]; npc.x += dx; npc.y += dy; npc.movementDirection = direction; this.npcMoved(npc, 0); }
         if (bits.read(1)) flagged.push(index);
       } else flagged.push(index);
     }
@@ -576,11 +603,13 @@ export class ClientWorld {
       const dy = (bits.read(5) << 27) >> 27;
       const direction = bits.read(3);
       const dx = (bits.read(5) << 27) >> 27;
-      bits.read(1);
+      const teleport = bits.read(1) === 1; // else an NPC still in view walks to its new tile (client ks.b)
       const id = bits.read(14);
       // An index the client already tracks is replaced, never listed twice (a duplicate slot would draw the NPC twice and shift every later bit).
-      if (this.npcs.has(index)) { const at = kept.indexOf(index); if (at >= 0) kept.splice(at, 1); this.npcAnimations.delete(index); }
-      this.npcs.set(index, { index, id, x: this.x + dx, y: this.y + dy, plane, faceDirection: ((direction + 4) & 7) * 256 });
+      const old = this.npcs.get(index);
+      if (old) { const at = kept.indexOf(index); if (at >= 0) kept.splice(at, 1); this.npcAnimations.delete(index); }
+      this.npcs.set(index, { index, id, x: this.x + dx, y: this.y + dy, plane, faceDirection: ((direction + 4) & 7) * 256, moves: old?.moves });
+      this.npcMoved(this.npcs.get(index)!, teleport ? TELEPORT : 1);
       kept.push(index);
     }
     this.npcOrder = kept;
@@ -593,9 +622,7 @@ export class ClientWorld {
       if (mask & 0x100) { const n = r.addLe16(), delay = r.sub8(), step = r.neg8(); this.onTimerBar?.(true, index, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
       if (mask & 2) this.npcs.get(index)!.id = r.u16();
       if (mask & 4) {
-        const ids = [r.add16(), r.add16(), r.add16(), r.add16()];
-        const id = ids[0] === 0xffff ? -1 : ids[0], delay = r.neg8();
-        const animation = { id, delay, version: (this.npcAnimations.get(index)?.version ?? 0) + 1 };
+        const animation = readAnimation(r, (this.npcAnimations.get(index)?.version ?? 0) + 1);
         this.npcAnimations.set(index, animation);
         const npc = this.npcs.get(index); if (npc) npc.animation = animation;
       }

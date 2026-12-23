@@ -33,9 +33,6 @@ const qry = (sig: string, results: readonly (number | string)[], note: string): 
 
 /** Stack effect table. sig = argument types in push order (first pushed first). results = defaults in push order. */
 export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
-    // ot.java: bring-to-front style widget list ops (ot.b(int) / ot.d(int) reorder the interface's child array)
-    [202, req("i", "ot.b(widget): move widget to end of its interface child array")],
-    [203, req("i", "ot.d(widget)")],
     [403, req("ii", "jda.v.Od.a(index, .., value): set a preference by dictionary key (bf.d / ik.g lookups)")],
     [404, req("ii", "jda.v.Od.a(key, value)")],
     [410, req("i", "jda.v.Od.a(bool)")],
@@ -69,7 +66,7 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [3630, req("s", "uea.a(name, true): add ignore (alt)")],
     [3903, qry("i", [0], "dca.u[n].c()")], [3904, qry("i", [0], "dca.u[n].e")], [3905, qry("i", [0], "dca.u[n].j")],
     [3906, qry("i", [0], "dca.u[n].d")], [3907, qry("i", [0], "dca.u[n].c")], [3908, qry("i", [0], "dca.u[n].a")],
-    [3910, qry("i", [0], "dca.u[n].b(0) == 0")], [3912, qry("i", [0], "dca.u[n].b(0) == 5")], [3913, qry("i", [0], "dca.u[n].b(0) == 1")],
+    [3910, qry("i", [0], "dca.u[n].b(0) == 0")], [3911, qry("i", [0], "dca.u[n].b(0) == 2")], [3912, qry("i", [0], "dca.u[n].b(0) == 5")], [3913, qry("i", [0], "dca.u[n].b(0) == 1")],
     [4210, qry("si", [0], "q.a(string, false, n == 1): search item names, result count lca.x")],
     [4211, qry("", [-1], "jv.h[aj.h++] & 0xFFFF (next search result) or -1")],
     [4600, qry("i", [0], "tl (npc/loc type) highest-weight child id else default")],
@@ -185,7 +182,7 @@ export const AUDIO_ARGS = new Map<number, number>([[3200, 3], [3201, 1], [3202, 
 export const SOCIAL_OPS: ReadonlySet<number> = new Set([3603, 3604, 3605, 3606, 3607, 3608, 3617, 3619, 3620, 3627, 3628, 3630]);
 
 export function clientCoverage(op: number): "real" | "seam" | undefined {
-    if (SOCIAL_OPS.has(op)) return "real";
+    if (SOCIAL_OPS.has(op) || (op >= 3903 && op <= 3913 && CLIENT_SPECS.has(op))) return "real"; // src/interaction/exchange.ts
     if (op === 3336 || op === 1211 || op === 2211 || op === 6023 || op === 6123 || op === 6133 || op === 6007 || op === 6107 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
     if (PREFS.some(p => p.set === op || p.get === op) || PREF_SINKS.has(op) || CONSTANT_GETTERS.has(op)) return "real";
     if (AUDIO_ARGS.has(op) || CLIENT_SPECS.has(op)) return "seam";

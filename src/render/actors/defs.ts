@@ -9,7 +9,7 @@ import { decodeNpcType, type NpcType } from '../../defs/npc.ts';
 import { PLAYER_623_RECOLOR_FROM, PLAYER_623_RECOLOR_TO } from './designColors.ts';
 
 export interface EquipmentItem { id: number; amount: number; }
-export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** NPC definition opcode 103 turn speed (client rb.j, default 32); 0 = the client never turns the NPC to a target or tile */ turnSpeed: number; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; /** client rb.bb / rb.C / rb.L (opcodes 141 / 143 / 99): stacked-tile draw priority terms (client.a) */ stackBb: boolean; stackC: boolean; stackL: boolean; /** NPC opcode 102 head icon (client rb.W, index into headicons_prayer; 0xffff = none) */ headIcon?: number; /** NPC opcodes 122 / 139 (rb.o / rb.c): own health-bar / timer-bar sprite group, -1 = none */ hpBarSprite?: number; timerBarSprite?: number; }
+export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** NPC definition opcode 103 turn speed (client rb.j, default 32); 0 = the client never turns the NPC to a target or tile */ turnSpeed: number; /** NPC opcode 109 clears it (client rb.sb): the NPC slows down while turning into a step */ rotates: boolean; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; /** client rb.bb / rb.C / rb.L (opcodes 141 / 143 / 99): stacked-tile draw priority terms (client.a) */ stackBb: boolean; stackC: boolean; stackL: boolean; /** NPC opcode 102 head icon (client rb.W, index into headicons_prayer; 0xffff = none) */ headIcon?: number; /** NPC opcodes 122 / 139 (rb.o / rb.c): own health-bar / timer-bar sprite group, -1 = none */ hpBarSprite?: number; timerBarSprite?: number; }
 export interface PlayerActorModel { mesh: DecodedModel; renderAnim: number; npcId?: number }
 
 const MAX_CACHED = 128;
@@ -55,7 +55,7 @@ export class ActorModels {
     for (let slot = 0; slot < parsed.slots.length; slot++) {
       const value = parsed.slots[slot];
       if (!value) continue;
-      if (value >= 256 && value < 512) {
+      if (value >= 256 && value < 0x8000) { // client rda: every value below 32768 is kit value - 256 (female kits pass 512)
         const kit = await this.kit(value - 256);
         try {
           const kit = await this.kit(value - 256);
@@ -114,6 +114,12 @@ export class ActorModels {
   private item(id: number): Promise<ItemDefinition> {
     if (!validId(id, 65_535)) return Promise.reject(new RangeError('Item ID must be an integer from 0 to 65535'));
     return cached(this.items, id, async () => parseItem(await this.cacheFile(19, id >>> 8, id & 0xff, `item ${id}`)));
+  }
+
+  /** Appearance index of an item (inverse of the wire value - 0x8000), or -1 when it is not wearable. */
+  wearableIndex(id: number): Promise<number> {
+    this.wearableIds ??= this.loadWearableIds();
+    return this.wearableIds.then(ids => ids.indexOf(id), error => { this.wearableIds = undefined; throw error; });
   }
 
   private wearableId(index: number): Promise<number> {
@@ -206,7 +212,7 @@ export class ActorModels {
       const base = await this.model(modelId);
       parts.push(await this.recolored(base, definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY));
     }
-    return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, turnSpeed: definition.rotationSpeed, renderAnim: definition.renderAnim, stackBb: definition.flag141, stackC: definition.flag143, stackL: definition.priorityRender, headIcon: definition.headIcon, hpBarSprite: definition.hpBarSprite, timerBarSprite: definition.timerBarSprite };
+    return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, turnSpeed: definition.rotationSpeed, rotates: definition.rotates, renderAnim: definition.renderAnim, stackBb: definition.flag141, stackC: definition.flag143, stackL: definition.priorityRender, headIcon: definition.headIcon, hpBarSprite: definition.hpBarSprite, timerBarSprite: definition.timerBarSprite };
   }
 
   private async recolored(model: DecodedModel, recolors: [number, number][], retextures: [number, number][], offset: [number, number, number] = [0, 0, 0], scaleX = 128, scaleY = 128, scaleZ = scaleX): Promise<DecodedModel> {

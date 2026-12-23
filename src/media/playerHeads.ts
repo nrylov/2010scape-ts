@@ -45,7 +45,7 @@ export class PlayerHeads {
         const parts: DecodedModel[] = [];
         for (let slot = 0; slot < 12; slot++) {
             const v = p.slots[slot];
-            if (v >= 256 && v < 512) {
+            if (v >= 256 && v < 0x8000) {
                 const kit = await this.kit(v - 256);
                 for (const id of kit.head) { const m = await this.defs.model(id); if (m) parts.push(adjustModel(m, kit)); }
             } else if (v >= 0x8000) {

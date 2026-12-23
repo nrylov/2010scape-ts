@@ -14,8 +14,7 @@ keys/data dir, on ports 59310/59311 (it also binds 40000+WORLD_ID=40007). Never 
 `tools/demo.sh` starts the isolated stack, then open http://127.0.0.1:59330/ (`?debug` keeps the status line).
 `bun tests/login-screen.ts` drives it in the local Playwright WebKit build and writes local/login-webkit.png.
 The page loads the cache over JS5 through the relay, verifies the signed master index, and runs the original
-cache interfaces 744/596 with the CS2 VM. Known gaps: 2D widgets are painted with Canvas2D (GPU painter pending),
-3D animated title scene (milestone 4), login button does not log in yet (milestone 3), no audio, no chat.
+cache interfaces 744/596 with the CS2 VM.
 UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's notices).
 
 ## Demo (login -> world)
@@ -43,13 +42,8 @@ The game cache is downloaded once and kept on the device (OPFS `.2010scape/` in 
 - Scratch scripts named `tests/_*.ts` are excluded from tsc and from every set. Diagnostic/screenshot tools (fps, perf, flicker-*,
   media-*, ref-shot, worn-models-*, npc-facing-*, ...) are not flows and are not run by the checks.
 
-## Status (2026-12-19)
-Working in the demo: original login screen (cache widgets + CS2), real RSA/ISAAC login, native game frame and all side
-tabs, chat (type/send/echo), 3D Lumbridge region (terrain, locs, textures), players/NPCs with animations, minimap,
-click-to-walk, WASD/arrow camera plugin, high/safe quality (`?quality=safe`).
-Boot shows the original loading sequence (AWT bar, then the cache loading screens with "Checking for updates" / "Fetching Updates" stages driven by real load progress) and reveals the login screen only once its animated 3D title scene (cache camera splines) is fully loaded (`bun tests/loading-flow.ts`; docs/PARITY-PLAN.md "Boot loading screen"); entity right-click menus (NPC/object/ground item) work.
-Known gaps: lobby screen (login goes straight to the world); WebGL painter for the 2D UI
-(Canvas2D today); audio; item icons and model widgets in interfaces; entity menu options (attack/talk/take) and
-object picking; dynamic/instanced regions and upper planes; HD lighting/water/sky/shadows not verified against the
-original; mobile layout. See docs/RENDERER.md for the renderer's own list. Frame time numbers are headless WebKit on
-an Apple GPU only.
+## Status
+Login, lobby, world, the native interfaces, menus, chat, audio and the world map work against the server; instanced
+regions render. What is still missing or partial, ranked by player impact, with evidence: docs/PARITY-STATUS.md.
+2D widgets are painted with Canvas2D. Boot shows the original loading sequence (`bun tests/loading-flow.ts`).
+Frame-time numbers are from headless WebKit on an Apple GPU only.
