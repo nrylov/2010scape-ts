@@ -44,6 +44,6 @@ The game cache is downloaded once and kept on the device (OPFS `.2010scape/` in 
 
 ## Status
 Login, lobby, world, the native interfaces, menus, chat, audio and the world map work against the server; instanced
-regions render. What is still missing or partial, ranked by player impact, with evidence: docs/PARITY-STATUS.md.
+regions render. "Stay logged in" on the login screen: docs/STAY-LOGGED-IN.md. What is still missing or partial, ranked by player impact, with evidence: docs/PARITY-STATUS.md.
 2D widgets are painted with Canvas2D. Boot shows the original loading sequence (`bun tests/loading-flow.ts`).
 Frame-time numbers are from headless WebKit on an Apple GPU only.

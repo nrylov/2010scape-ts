@@ -392,10 +392,10 @@ export class Rs623Ui {
     /** Hover is tracked on widgets with enter/leave listeners; a full-screen widget that only listens for the held
      * pointer (1412, e.g. the login screen background) must not hide the widgets drawn above it. */
     private hoverable(w: WidgetInstance) { return this.interactive(w) && (!!w.listeners.get(1403) || !!w.listeners.get(1404) || !w.listeners.get(1412)); }
-    private pressable(w: WidgetInstance) { const l = w.listeners; return !!(l.get(1400) || l.get(1401) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== "")); }
+    private pressable(w: WidgetInstance) { const l = w.listeners; return !!(w.hostAction || l.get(1400) || l.get(1401) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== "")); }
     private interactive(w: WidgetInstance) {
         const l = w.listeners;
-        return !!(l.get(1400) || l.get(1401) || l.get(1403) || l.get(1404) || l.get(1412) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
+        return !!(w.hostAction || l.get(1400) || l.get(1401) || l.get(1403) || l.get(1404) || l.get(1412) || l.get(1409) || l.get(1411) || l.get(1402) || w.options.some((o) => !!o && o.trim() !== ""));
     }
     /** True when the pointer is over any visible widget of the frame outside the 3D viewport. */
     /** True when an interface or an open menu is under this browser mouse event (plugins use it to leave wheel/click events to the UI). */
@@ -697,6 +697,7 @@ export class Rs623Ui {
     }
     /** Login layer left-click default operation: runs onOp locally (no game server packets exist on the title/lobby). */
     private loginOperate(w: WidgetInstance, op: number, x: number, y: number) {
+        if (w.hostAction) { w.hostAction(); return; }
         if (w.listeners.get(1409)) this.fire(w, 1409, { mouseX: x, mouseY: y, operation: op });
     }
 

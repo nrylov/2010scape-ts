@@ -3,7 +3,7 @@
  * All screen positions are relative to the 765x503 Fixed-mode frame (centred horizontally, top-aligned since 244c1d1; the frame is the
  * visible canvas rect), never to the window size. usage: import { launch, openGame, loginUi, enterWorld, report } from './helpers/login.ts'
  */
-import { webkit, type Browser, type Page } from 'playwright-core';
+import { webkit, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { homedir } from 'node:os';
 
 export const BASE = process.argv.find(a => /^https?:\/\//.test(a)) ?? process.env.BASE ?? 'http://127.0.0.1:59331/';
@@ -51,8 +51,8 @@ process.on('beforeExit', () => {
 export async function launch(): Promise<Browser> { return webkit.launch({ executablePath: WEBKIT }); }
 
 /** Opens the client (debug on) and waits until the host reports ready and the login interface has settled. */
-export async function openGame(b: Browser, opts: { query?: string; viewport?: { width: number; height: number }; dsf?: number; waitSettled?: boolean } = {}): Promise<Page> {
-  const p = await b.newPage({ viewport: opts.viewport ?? { width: 1024, height: 768 }, deviceScaleFactor: opts.dsf ?? 1 });
+export async function openGame(b: Browser, opts: { query?: string; viewport?: { width: number; height: number }; dsf?: number; waitSettled?: boolean; touch?: boolean; storageState?: Awaited<ReturnType<BrowserContext['storageState']>> } = {}): Promise<Page> {
+  const p = await b.newPage({ viewport: opts.viewport ?? { width: 1024, height: 768 }, deviceScaleFactor: opts.dsf ?? 1, hasTouch: opts.touch, storageState: opts.storageState });
   watch(p);
   await p.goto(BASE + '?debug' + (opts.query ?? '&directlogin=1'));
   await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready', null, { timeout: 60000 });

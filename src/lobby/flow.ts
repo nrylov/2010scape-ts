@@ -14,6 +14,9 @@ import { GameStateId, ResponseCode } from "../login/session.ts";
 import type { PluginManager } from "../plugins/manager.ts";
 import type { ScriptCache } from "../ui/script.ts";
 import type { SceneCache } from "../scene/region.ts";
+import { RememberedLogins } from "../login/remembered.ts";
+import { isSavedLogin } from "../login/rememberPanel.ts";
+import { LoginAccount } from "./account.ts";
 import { COULD_NOT_CONNECT, LobbyClient, LoginRefused } from "./lobbyClient.ts";
 import { ConnectionLostOverlay } from "./overlay.ts";
 import { systemUpdate } from "./systemUpdate.ts";
@@ -49,7 +52,11 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     const interval = o.reconnectIntervalMs ?? 2000, deadline = o.reconnectDeadlineMs ?? 75_000;
     let lobby: LobbyClient | undefined;
     let active: { session: Session; view: GameView } | undefined;
-    let creds = { username: "", password: "" };
+    // The typed password stays in memory for the lobby -> world login and reconnects; only a token is ever stored.
+    const account = new LoginAccount(new RememberedLogins(o.url), ({ username, token }) => {
+        LobbyClient.revoke({ url: o.url, username, token, key: o.key }).catch((e) => console.warn("[login] the server did not confirm the sign-out:", (e as Error).message));
+    });
+    login.remember.host = { saved: () => account.saved.get()?.username, forget: () => account.forget() };
     // The 20 ms client clock: system-update countdown.
     setInterval(() => systemUpdate.tick(), 20);
 
@@ -60,16 +67,23 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
 
     /** Title screen (state 3), optionally with the refusal the scripts should explain. */
     const toLogin = async (error?: { code: number; extra?: number }) => {
-        closeLobby(); overlay.hide(); systemUpdate.clear(); crumbPhase('login-screen');
+        account.clear(); closeLobby(); overlay.hide(); systemUpdate.clear(); crumbPhase('login-screen');
         titleScene.resume();
         o.status.textContent = "ready";
         await login.showLogin(error);
     };
+    /** The saved login was refused: the title screen asks for the password. */
+    const savedLoginExpired = async (fromTitle: boolean) => {
+        const name = account.username;
+        if (!fromTitle) await toLogin();
+        await login.showSavedLoginExpired(name);
+    };
 
     /** Lobby login (type 19), from the title screen or after LogoutToLobby / a refused world entry. */
-    const lobbyLogin = async (username: string, password: string, fromTitle: boolean) => {
+    const lobbyLogin = async (fromTitle: boolean): Promise<void> => {
         try {
-            const client = await LobbyClient.connect({ url: o.url, username, password, key: o.key });
+            const client = await LobbyClient.connect({ url: o.url, ...account.credentials(), key: o.key });
+            account.accepted(client.loginToken);
             closeLobby();
             lobby = client;
             login.session.worlds = client.worlds;
@@ -80,25 +94,27 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             preloadGame();
             client.requestWorldList();
         } catch (e) {
-            const err = errorOf(e);
+            const err = errorOf(e), action = account.refused(err.code);
+            if (action === "retry") return lobbyLogin(fromTitle);
+            if (action === "expired") return savedLoginExpired(fromTitle);
             if (fromTitle) { login.session.attemptType = 1; login.session.receiveResponse(err.code, err.extra); login.session.setState(GameStateId.Login); }
             else await toLogin(err);
         }
     };
 
     /** World login (type 16): directly from the title (5600) or from the lobby (5612). */
-    const worldLogin = (username: string, password: string, fromLobby: boolean) => {
+    const worldLogin = (fromLobby: boolean) => {
         crumbPhase('world-login');
         if (!fromLobby) preloadGame();
         const view: { current?: GameView } = {};
-        const session = openGameSession(o.url, username, password, o.key, 1, { onLost: () => void reconnect(session, view.current!) });
+        const session = openGameSession(o.url, account.credentials(), o.key, 1, { onLost: () => void reconnect(session, view.current!) });
         // The login block must already carry the title frame's mode and size so the server opens the right top level (no flash).
         const fr = login.frame;
         if (fr) { session.displayMode = fr.mode; session.windowWidth = fr.logicalWidth; session.windowHeight = fr.logicalHeight; }
         (window as any).__session = session;
         const gv = new GameView(stage, session, o.cache, o.plugins);
         view.current = gv;
-        gv.username = username;
+        gv.username = account.username;
         (window as any).__view = gv;
         session.onPacket((op, body) => {
             if (op === ServerOp.SystemUpdate) systemUpdate.set((body[0] << 8) | body[1]);
@@ -106,6 +122,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         });
         session.loginReady.then(() => {
             active = { session, view: gv };
+            account.accepted(session.loginToken);
             closeLobby();
             login.session.attemptType = 2;
             login.session.receiveResponse(ResponseCode.Success);
@@ -117,7 +134,11 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             o.status.textContent = "in world";
         }, () => {
             // Server rejections carry the original response code; transport failures map to "could not connect" (-5).
-            disposeView(gv); crumbPhase(fromLobby ? 'lobby' : 'login-screen');
+            disposeView(gv);
+            const action = account.refused(session.responseCode);
+            if (action === "retry") { worldLogin(fromLobby); return; }
+            if (action === "expired") { void savedLoginExpired(!fromLobby); return; }
+            crumbPhase(fromLobby ? 'lobby' : 'login-screen');
             login.session.attemptType = 2;
             login.session.receiveResponse(session.responseCode || COULD_NOT_CONNECT, session.responseExtra);
             // From the lobby the failed entry returns to the lobby (client iq.j: state 9 -> 5 -> 7); from the title, to the title.
@@ -136,7 +157,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             titleScene.resume();
             login.setVisible(true);
             await login.showLogin();
-            await lobbyLogin(creds.username, creds.password, false);
+            await lobbyLogin(false);
         } else await toLogin();
     };
 
@@ -145,14 +166,17 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         if (!active || active.session !== session) return;
         overlay.show();
         const until = Date.now() + deadline;
-        let code = 0;
+        let code = 0, expired = false;
         for (;;) {
             try {
-                await reconnectGameSession(o.url, session, creds.username, creds.password, { onLost: () => void reconnect(session, view) });
+                await reconnectGameSession(o.url, session, account.credentials(), { onLost: () => void reconnect(session, view) });
                 overlay.hide();
                 return;
             } catch {
                 code = session.responseCode;
+                const action = account.refused(code);
+                if (action === "retry") continue;
+                if (action === "expired") { expired = true; break; }
                 if (code !== 0 || Date.now() >= until) break; // a real refusal (not a transport failure) ends the session
                 await new Promise((r) => setTimeout(r, interval));
             }
@@ -161,15 +185,17 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         active = undefined;
         disposeView(view);
         session.close();
-        await toLogin({ code: code || COULD_NOT_CONNECT });
+        if (expired) await savedLoginExpired(false); else await toLogin({ code: code || COULD_NOT_CONNECT });
     };
 
     login.onLoginRequest = (username, password, type) => {
-        creds = { username, password };
-        if (type === "lobby") void lobbyLogin(username, password, true);
-        else worldLogin(username, password, false);
+        // The stand-in password of a saved login means "use the token"; a login that is no longer saved needs the password.
+        if (!isSavedLogin(password)) account.withPassword(username, password, login.remember.ticked);
+        else if (!account.withSaved()) { void login.showSavedLoginExpired(username); return; }
+        if (type === "lobby") void lobbyLogin(true);
+        else worldLogin(false);
     };
-    login.onEnterWorld = () => worldLogin(creds.username, creds.password, true);
+    login.onEnterWorld = () => worldLogin(true);
     login.onLeaveLobby = () => void toLogin();
     return { overlay, active: () => active, lobby: () => lobby };
 }

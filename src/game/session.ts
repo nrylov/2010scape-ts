@@ -7,6 +7,7 @@ import { concat, Reader, Writer } from './shared/binary.ts';
 import { Isaac, rsa } from './shared/crypto.ts';
 import { CLIENT_PACKET_SIZES, SERVER_PACKET_SIZES } from './shared/packet-sizes.ts';
 import { ClientOp, IF_BUTTON_OPS, ServerOp } from './shared/protocol.ts';
+import { loginSecureBlock, readLoginToken, type LoginCredentials } from './shared/login-token.ts';
 import { ClientWorld } from './world.ts';
 
 /** Byte transport (TCP socket in Node/Bun, WebSocket relay in the browser). */
@@ -15,7 +16,7 @@ export interface ClientTransport {
   close(): void;
 }
 
-export interface Credentials { username: string; password: string; }
+export type Credentials = LoginCredentials;
 export interface ServerKey { modulus: string; exponent?: string; }
 
 export type SessionStatus = 'connecting' | 'login' | 'playing' | 'reconnecting' | 'closed' | 'error';
@@ -50,6 +51,8 @@ export class Session {
   responseCode = 0;
   /** Extra byte of response 21 (wait minutes) / 29 (account detail), client wa.a states 8 and 14. */
   responseExtra = 0;
+  /** Token the server issued with this login ("Stay logged in"). */
+  loginToken?: Uint8Array;
   /** Set when the server ended the session on purpose: Logout 19 -> login screen, LogoutToLobby 45 -> lobby. */
   logoutTarget?: 'login' | 'lobby';
   /** A type-18 reconnect handshake is in flight on this session (client state 13). */
@@ -80,7 +83,7 @@ export class Session {
   constructor(private transport: ClientTransport, credentials: Credentials, private readonly key: ServerKey, public displayMode = 1,
     private readonly reconnect?: Session, loginTimeoutMs = 15_000) {
     this.world = reconnect?.world ?? new ClientWorld();
-    this.credentials = { username: credentials.username, password: credentials.password };
+    this.credentials = { ...credentials };
     this.seeds = Array.from(crypto.getRandomValues(new Int32Array(4)));
     this.ready = new Promise((res, rej) => { this.resolveReady = res; this.rejectReady = rej; });
     this.ready.catch(() => {});
@@ -157,6 +160,7 @@ export class Session {
         const credit = details.u8() << 16 | details.u16();
         this.world.accountCredit = credit << 8 >> 8;
         this.world.members = details.u8() === 1;
+        this.loginToken = readLoginToken(details, this.seeds);
         if (details.remaining) throw new Error('Unexpected revision-623 login detail bytes');
         this.beginGame();
       }
@@ -209,12 +213,7 @@ export class Session {
   private loginPacket(): Uint8Array {
     const credentials = this.credentials;
     if (!credentials) throw new Error('Login credentials are no longer available');
-    const secure = new Writer().u8(10);
-    for (const s of this.seeds) secure.i32(s);
-    const name = base37(credentials.username);
-    secure.i32(Number(name >> 32n)).i32(Number(name & 0xffffffffn));
-    secure.text(credentials.password).i32(0).i32(0).i32(0).i32(0);
-    const encrypted = rsa(secure.finish(), BigInt('0x' + (this.key.exponent ?? '10001')), BigInt('0x' + this.key.modulus));
+    const encrypted = rsa(loginSecureBlock(this.seeds, base37(credentials.username), credentials), BigInt('0x' + (this.key.exponent ?? '10001')), BigInt('0x' + this.key.modulus));
     const body = new Writer().i32(623).u8(0).u8(this.displayMode).u16(this.windowWidth).u16(this.windowHeight).u8(0)
       .raw(new Uint8Array(24)).text('').i32(0).u8(0).raw(new Uint8Array(19)).u16(0).i32(0).i32(0).u8(0);
     for (let i = 0; i < 34; i++) body.i32(0);
@@ -390,7 +389,7 @@ export class Session {
     clearInterval(this.keepalive);
     clearTimeout(this.loginTimeout);
     this.transport = transport;
-    this.credentials = { username: credentials.username, password: credentials.password };
+    this.credentials = { ...credentials };
     this.seeds = Array.from(crypto.getRandomValues(new Int32Array(4)));
     this.buffer = new Uint8Array(0);
     this.opcode = -1; this.size = -1; this.inCipher = null;

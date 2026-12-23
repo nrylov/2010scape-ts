@@ -5,6 +5,7 @@
  * login (type 16). Browser transport is the same-origin WebSocket relay. AGPL-3.0-only.
  */
 import { concat, Reader, Writer } from "../game/shared/binary.ts";
+import { loginSecureBlock, readLoginToken, type LoginCredentials } from "../game/shared/login-token.ts";
 import { Isaac, rsa } from "../game/shared/crypto.ts";
 import { CLIENT_PACKET_SIZES, SERVER_PACKET_SIZES } from "../game/shared/packet-sizes.ts";
 import { ServerOp } from "../game/shared/protocol.ts";
@@ -32,8 +33,8 @@ export class LoginRefused extends Error {
 export const COULD_NOT_CONNECT = -5;
 
 /** Parse the lobby details block (client wa.a state 10, lobby branch) into the fields 6901-6912 expose. */
-export function parseLobbyDetails(block: Uint8Array): LobbyDetails {
-    const r = new Reader(block);
+export function parseLobbyDetails(block: Uint8Array | Reader): LobbyDetails {
+    const r = block instanceof Reader ? block : new Reader(block);
     const rights = r.u8(); r.u8(); r.u8(); r.u8(); r.u8();
     const memberDays = r.u16(), recoveryQuestionDays = r.u16(), unreadMessages = r.u16(), lastLoginDays = r.u16();
     const lastLoginAddress = r.i32();
@@ -46,10 +47,8 @@ export function parseLobbyDetails(block: Uint8Array): LobbyDetails {
     return { rights, memberDays, recoveryQuestionDays, unreadMessages, lastLoginDays, lastLoginAddress, displayName, worldId, worldHost, extra };
 }
 
-export interface LobbyOptions {
+export interface LobbyOptions extends LoginCredentials {
     url: string;
-    username: string;
-    password: string;
     key: { modulus: string; exponent?: string };
     /** Milliseconds to wait for the handshake / response before reporting a connect failure. */
     timeoutMs?: number;
@@ -60,6 +59,8 @@ export interface LobbyOptions {
 export class LobbyClient {
     readonly worlds = new WorldListState();
     details!: LobbyDetails;
+    /** Token the server issued with this login ("Stay logged in"). */
+    loginToken?: Uint8Array;
     closed = false;
     onClose?: (reason: string) => void;
     onWorldList?: () => void;
@@ -73,16 +74,22 @@ export class LobbyClient {
     private size = -1;
     private keepalive?: ReturnType<typeof setInterval>;
     private settle!: { ok: () => void; fail: (e: Error) => void };
-    private credentials: { username: string; password: string } | null;
+    private credentials: LoginCredentials | null;
 
-    private constructor(private readonly options: LobbyOptions) {
-        this.credentials = { username: options.username, password: options.password };
+    private constructor(private readonly options: LobbyOptions, private readonly forget = false) {
+        const { username, password, remember, token } = options;
+        this.credentials = { username, password, remember, token };
     }
 
     /** Resolves when the lobby login succeeded; rejects with a LoginRefused carrying the response code. */
     static connect(options: LobbyOptions): Promise<LobbyClient> {
         const client = new LobbyClient(options);
         return client.open().then(() => client);
+    }
+
+    /** Revokes a remembered-login token ("Forget me"); resolves once the server confirmed it. */
+    static revoke(options: Omit<LobbyOptions, "password" | "remember"> & { token: Uint8Array }): Promise<void> {
+        return new LobbyClient({ ...options, password: "" }, true).open();
     }
 
     private open(): Promise<void> {
@@ -138,6 +145,7 @@ export class LobbyClient {
                 throw new LoginRefused(code, code === 21 ? 60 * (3 + extra) : extra);
             }
             if (code !== 2) throw new LoginRefused(code);
+            if (this.forget) { this.settle.ok(); this.shutdown("token revoked"); return; }
             this.stage = "length";
         }
         if (this.stage === "length") {
@@ -147,7 +155,9 @@ export class LobbyClient {
         }
         if (this.stage === "details") {
             if (this.buffer.length < this.size) return;
-            this.details = parseLobbyDetails(this.take(this.size));
+            const details = new Reader(this.take(this.size));
+            this.details = parseLobbyDetails(details);
+            this.loginToken = readLoginToken(details, this.seeds);
             this.inn = new Isaac(this.seeds.map((s) => (s + 50) | 0));
             this.stage = "frames"; this.size = -1;
             this.keepalive = setInterval(() => this.send(LOBBY_KEEPALIVE), 5000);
@@ -182,13 +192,8 @@ export class LobbyClient {
     private loginPacket(): Uint8Array {
         const c = this.credentials;
         if (!c) throw new Error("lobby credentials are no longer available");
-        const secure = new Writer().u8(10);
-        for (const s of this.seeds) secure.i32(s);
-        const name = base37(c.username);
-        secure.i32(Number(name >> 32n)).i32(Number(name & 0xffffffffn));
-        secure.text(c.password).i32(0).i32(0).i32(0).i32(0);
         const key = this.options.key;
-        const encrypted = rsa(secure.finish(), BigInt("0x" + (key.exponent ?? "10001")), BigInt("0x" + key.modulus));
+        const encrypted = rsa(loginSecureBlock(this.seeds, base37(c.username), c, this.forget), BigInt("0x" + (key.exponent ?? "10001")), BigInt("0x" + key.modulus));
         const body = new Writer().i32(REVISION).u8(0).u8(0).raw(new Uint8Array(24)).text("").i32(0);
         for (let i = 0; i < 34; i++) body.i32(0);
         body.u16(encrypted.length).raw(encrypted);

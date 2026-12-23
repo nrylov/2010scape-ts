@@ -31,6 +31,8 @@ export interface WidgetInstance extends WidgetDefinition {
   /** relayout pass that last visited this widget (replaces a per-pass Set) */
   layoutPass?: number;
   alive: boolean;
+  /** Click action of a component the host added to the title screen; it has no script of its own. */
+  hostAction?: () => void;
 }
 export interface WidgetGroups { group(id: number): Promise<ReadonlyMap<number, WidgetDefinition>>; }
 /**

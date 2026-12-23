@@ -1,4 +1,4 @@
-import { Session, type ClientTransport, type ServerKey } from './session.ts';
+import { Session, type ClientTransport, type Credentials, type ServerKey } from './session.ts';
 
 export interface GameSessionHooks {
   /** The socket closed while the player was in the world without a Logout / LogoutToLobby packet (client state 13). */
@@ -30,9 +30,9 @@ function wire(ws: WebSocket, hooks: GameSessionHooks | undefined) {
 }
 
 /** Open a 623 game session through the same-origin WebSocket relay. Resolves once the login response is processed. */
-export function openGameSession(url: string, username: string, password: string, key: ServerKey, displayMode = 1, hooks?: GameSessionHooks): Session {
+export function openGameSession(url: string, credentials: Credentials, key: ServerKey, displayMode = 1, hooks?: GameSessionHooks): Session {
   const { transport, bind } = wire(new WebSocket(url), hooks);
-  const session = new Session(transport, { username, password }, key, displayMode);
+  const session = new Session(transport, credentials, key, displayMode);
   bind(session);
   return session;
 }
@@ -41,8 +41,8 @@ export function openGameSession(url: string, username: string, password: string,
  * Reconnect a suspended session in place with login type 18 on a fresh socket. Resolves when response 15 was applied;
  * rejects with `session.responseCode` set (0 = transport failure) when the attempt failed.
  */
-export function reconnectGameSession(url: string, session: Session, username: string, password: string, hooks?: GameSessionHooks): Promise<void> {
+export function reconnectGameSession(url: string, session: Session, credentials: Credentials, hooks?: GameSessionHooks): Promise<void> {
   const { transport, bind } = wire(new WebSocket(url), hooks);
   bind(session);
-  return session.reconnectWith(transport, { username, password });
+  return session.reconnectWith(transport, credentials);
 }

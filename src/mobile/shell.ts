@@ -122,15 +122,15 @@ export class MobileShell {
       outsideOpenMenu: (x, y) => { if (!ui.menu.open) return false; const p = this.logical(ui, x, y); return ui.menu.outside(p.x, p.y); },
       menuOpen: () => ui.menu.open,
       viewSize: () => ({ w: stage.clientWidth, h: stage.clientHeight }),
-      snap: (x, y) => game && !ui.menu.open ? this.snap(ui, x, y) : null,
+      snap: (x, y) => ui.menu.open ? null : this.snap(ui, x, y, game ? actionable : h => !!h.widget.hostAction),
     };
   }
   /** Touch hit-slop (Scorpia touchHitSlop.ts): a tap just outside a small actionable widget lands on it; layout and drawing stay native. */
-  private snap(ui: Rs623Ui, x: number, y: number): { x: number; y: number } | null {
+  private snap(ui: Rs623Ui, x: number, y: number, target: (h: PaintHit) => boolean): { x: number; y: number } | null {
     const p = this.logical(ui, x, y), r = ui.canvas.getBoundingClientRect(), k = ui.canvas.width / Math.max(1, r.width);
     const targets: SlopRect[] = [];
     const big = ui.canvas.width * ui.canvas.height / 4;
-    for (const h of ui.painter.hits) if (h.w * h.h < big && actionable(h)) targets.push({ x: h.clip[0], y: h.clip[1], w: h.clip[2] - h.clip[0], h: h.clip[3] - h.clip[1] });
+    for (const h of ui.painter.hits) if (h.w * h.h < big && target(h)) targets.push({ x: h.clip[0], y: h.clip[1], w: h.clip[2] - h.clip[0], h: h.clip[3] - h.clip[1] });
     const q = resolveHitSlop(p.x, p.y, targets, { minTarget: 32 * k, maxSlop: 10 * k });
     return q ? this.client(ui, q.x, q.y) : null;
   }

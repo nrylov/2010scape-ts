@@ -15,6 +15,7 @@ import { Reader } from "../ui/binary";
 import { CutsceneCamera } from "./cutsceneCamera";
 import type { WidgetInstance } from "../ui/state";
 import { LoginCommands } from "./loginCommands";
+import { RememberPanel } from "./rememberPanel";
 import { GameStateId, LoginSession, ResponseCode, type LobbyDetails, type LoginHostEvent } from "./session";
 import { VK_TO_RS } from "./keyTable";
 
@@ -40,6 +41,8 @@ export class Login623 {
     readonly session = new LoginSession();
     readonly camera = new CutsceneCamera();
     readonly ui: Rs623Ui;
+    /** "Stay logged in" row of the login box. */
+    readonly remember: RememberPanel;
     private readonly commands: LoginCommands;
     private readonly onKeyDown = (e: KeyboardEvent) => this.keyDown(e);
     private readonly onKeyPress = (e: KeyboardEvent) => this.keyPress(e);
@@ -63,6 +66,7 @@ export class Login623 {
     /** `directLogin`: the title logs straight into a world (5600) instead of through the lobby (5615); tests and ?directlogin=1. */
     constructor(cache: ScriptCache, private readonly stage: HTMLElement, readonly directLogin = false) {
         this.ui = new Rs623Ui(cache, () => undefined, undefined, {}, { gamePackets: false, directLogin, worldId: () => this.session.selectedWorld?.id ?? this.session.lobby.worldId });
+        this.remember = new RememberPanel(this.ui);
         this.commands = new LoginCommands({
             session: this.session,
             camera: this.camera,
@@ -225,9 +229,19 @@ export class Login623 {
         await this.openLoginInterface();
     }
 
+    /** The saved login of `username` was refused: the title screen asks for the password instead of showing a refused one. */
+    async showSavedLoginExpired(username: string) {
+        const s = this.session;
+        if (s.state === GameStateId.Lobby || s.state === GameStateId.InGame || s.state === GameStateId.LobbyToWorld) await this.showLogin();
+        s.busy = false; s.lobbyResponse = s.worldResponse = ResponseCode.Pending;
+        s.setState(GameStateId.Login);
+        await this.remember.showExpired(username);
+    }
+
     private update() {
         this.saveBackgroundMode();
         this.applyLayout();
+        if (this.session.state === GameStateId.Login) this.remember.sync();
         const now = performance.now();
         if (!this.lastCycleAt) this.lastCycleAt = now;
         let cycles = Math.min(5, Math.floor((now - this.lastCycleAt) / 20));
@@ -247,6 +261,7 @@ export class Login623 {
     private keyDown(e: KeyboardEvent) {
         if (e.ctrlKey || e.metaKey || e.altKey && e.key.length !== 1) return;
         const rs = (VK_TO_RS[browserToVk(e)] ?? 0) & 0x7f;
+        if (e.key === "Backspace") this.remember.beforeEdit();
         if (rs) {
             void this.ui.runtime.keyEvent(rs, 0);
             if (e.key === "Tab" || e.key === "Backspace" || e.key === "Enter" || e.key === " " || e.key.startsWith("Arrow")) e.preventDefault();
@@ -256,7 +271,7 @@ export class Login623 {
     private keyPress(e: KeyboardEvent) {
         if (e.ctrlKey || e.metaKey) return;
         const ch = e.key.length === 1 ? e.key.charCodeAt(0) : 0;
-        if (ch) { void this.ui.runtime.keyEvent(0, ch); e.preventDefault(); }
+        if (ch) { this.remember.beforeEdit(); void this.ui.runtime.keyEvent(0, ch); e.preventDefault(); }
     }
 
     /** Show or hide the login screens (hidden while in the world). Key capture stops while hidden. */
