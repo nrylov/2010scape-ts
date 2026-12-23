@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { resolveTransforms, decodeNpcDef, transformTarget } from '../src/menu/defs.ts';
+import { MenuDefs, onMinimap, resolveTransforms, decodeNpcDef, transformTarget } from '../src/menu/defs.ts';
 import { playerLabel } from '../src/menu/scene.ts';
 import { CANCEL, display, itemDef, locDef, npcDef, rows } from './menu-helpers.ts';
 
@@ -197,6 +197,22 @@ test('NPC definition decoder reads level, ops, priority and cursors (client rb.a
   // members-only options 150-154 are dropped on free worlds
   const m = Uint8Array.from([150, 65, 0, 0]);
   expect(decodeNpcDef(1, m, true).options[0]).toBe('A'); expect(decodeNpcDef(1, m, false).options[0]).toBeNull();
+});
+
+test('minimap dot rule (client eu.a): current form, opcode 93, opcode 107; opcode 142 replaces the dot', async () => {
+  const at = (...b: number[]) => decodeNpcDef(1, Uint8Array.from([...b, 0]), true);
+  expect(onMinimap(at())).toBe(true); expect(onMinimap(at(93))).toBe(false); expect(onMinimap(at(107))).toBe(false); expect(onMinimap(null)).toBe(false); expect(onMinimap(undefined)).toBe(false);
+  expect(at().mapFunction).toBe(-1); expect(at(142, 1, 2).mapFunction).toBe(258);
+  // The Blood Pact: 9633 (Xenia) and 9632 (Ilona) are multi-form spawns on varbit 7238 (here varp 1, bits 0-6): Xenia 0 -> 100, else none; Ilona 2 -> 101, else none
+  const multi = (list: number[]) => Uint8Array.from([106, 7238 >> 8, 7238 & 255, 255, 255, list.length - 1, ...list.flatMap(v => [(v >> 8) & 255, v & 255]), 0]);
+  const npcs = new Map([[33, multi([100 + 9600, -1, -1])], [32, multi([-1, -1, 101 + 9600])]]), forms = new Map([[(9700 & 127), Uint8Array.from([2, 88, 0, 0])], [(9701 & 127), Uint8Array.from([2, 73, 0, 0])]]);
+  const cache = { files: async (a: number, g: number) => a === 22 ? new Map([[7238 & 1023, Uint8Array.from([1, 0, 1, 0, 6, 0])]]) : g === (9632 >>> 7) ? new Map([...[...npcs].map(([k, v]) => [(9600 + k) & 127, v] as const), ...(9700 >>> 7 === 9632 >>> 7 ? forms : [])]) : forms };
+  let quest = 0, sent: number | undefined; const defs = new MenuDefs(cache, () => undefined, () => quest, undefined, () => sent);
+  const shown = async () => { for (let i = 0; i < 6; i++) { defs.npc(9632); defs.npc(9633); await Promise.resolve(); await new Promise(r => setTimeout(r, 0)); } return [onMinimap(defs.npc(9633)), onMinimap(defs.npc(9632))]; };
+  quest = 1; expect(defs.npc(9633)).toBeUndefined(); expect(await shown()).toEqual([false, false]);
+  quest = 0; expect(await shown()).toEqual([true, false]);
+  quest = 2; expect(await shown()).toEqual([false, true]);
+  sent = 1; expect(await shown()).toEqual([false, false]); // a varbit packet wins over the varp
 });
 
 test.todo('R44 co-located actors are added before the primary actor (F24/F25) - needs M3 model picking');

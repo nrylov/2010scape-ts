@@ -200,7 +200,7 @@ export class ActorSystem {
       seen.add(a.id);
       let e = this.entries.get(a.id);
       const key = a.kind === 'player' ? a.appearance && Array.prototype.join.call(a.appearance, ',') : String(a.npcId);
-      if (e && e.multi && e.ready && now - (e.checked ?? 0) > 500 && !e.checking) {
+      if (e && e.multi && (e.ready || (e.rid ?? 0) < 0) && now - (e.checked ?? 0) > 500 && !e.checking) {
         const en = e; en.checking = true; en.checked = now;
         void this.models.resolveNpcId(a.npcId!, this.vars).then(r => { if (r.id !== en.rid && this.entries.get(a.id) === en) this.reload(en); }).catch(() => {}).finally(() => { en.checking = false; });
       }
@@ -243,7 +243,7 @@ export class ActorSystem {
         const res = await this.models.resolveNpcId(a.npcId!, this.vars);
         if (!this.alive(e, gen)) return;
         e.rid = res.id; e.multi = res.multi; e.checked = performance.now();
-        if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; return; } // invisible form
+        if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; e.headIcon = e.bars = undefined; return; } // invisible form
         const n = await this.models.npc(res.id);
         mesh = n.mesh; size = n.size; turnSpeed = n.turnSpeed << 3; slowTurns = n.rotates; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL };
         bas = await this.npcBas(n);
@@ -522,9 +522,16 @@ export class ActorSystem {
   headIconOf(id: string | number): number | undefined { return this.entries.get(id)?.headIcon; }
   /** Custom health-bar / timer-bar sprite groups (-1 = default) and the NPC/render-animation overrides for an actor. */
   barsOf(id: string | number): { hp: number; timer: number } | undefined { const b = this.entries.get(id)?.bars; return b && { hp: b.hp, timer: b.timer }; }
-  /** Head anchor for overlays: centred tile position (interpolated) and model top above the ground in scene units (the original's `Jb`; 200 until the model has loaded). Fills `out`; false if the actor is unknown. */
-  headOf(id: string | number, out: { x: number; y: number; top: number }): boolean {
+  /** False when an NPC's current form is invisible (transform to -1): the original skips it in the scene, the picks and every overhead element (client.java:225, rg.a). */
+  visible(id: string | number): boolean { const e = this.entries.get(id); return !!e && !(e.rid !== undefined && e.rid < 0); }
+  /** Centred tile position (interpolated), also for an NPC in an invisible form (minimap hint markers, projectile targets). */
+  centreOf(id: string | number, out: { x: number; y: number }): boolean {
     const e = this.entries.get(id); if (!e) return false;
+    const size = e.models?.size ?? 1; out.x = e.x + size / 2; out.y = e.y + size / 2; return true;
+  }
+  /** Head anchor for overlays: centred tile position (interpolated) and model top above the ground in scene units (the original's `Jb`; 200 until the model has loaded). Fills `out`; false if the actor is unknown or invisible. */
+  headOf(id: string | number, out: { x: number; y: number; top: number }): boolean {
+    const e = this.entries.get(id); if (!e || !this.visible(id)) return false;
     const m = e.models?.mesh;
     let t = e.topY;
     if (t === undefined && m) { let min = 0; for (let i = 0; i < m.y.length; i++) if (m.y[i] < min) min = m.y[i]; t = e.topY = -min; }

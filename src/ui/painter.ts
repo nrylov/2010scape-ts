@@ -483,9 +483,9 @@ export class Painter {
             for (const d of snap.dots) {
                 const p = place(d.x, d.y);
                 if ((p.x - cx) ** 2 + (p.y - cy) ** 2 > radius * radius) continue;
-                const f = dots?.sheet.frames[d.kind], fc = dots?.frames[d.kind];
-                if (f && fc) c.drawImage(fc, Math.round(p.x - dots!.sheet.width / 2 + f.offsetX), Math.round(p.y - dots!.sheet.height / 2 + f.offsetY));
-                else { c.fillStyle = d.kind === 0 ? "#f00" : d.kind === 1 ? "#ff0" : "#fff"; c.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 2, 2); }
+                const own = d.spriteId !== undefined, s = own ? this.sprites.get(d.spriteId!) : dots, k = own ? 0 : d.kind, f = s?.sheet.frames[k], fc = s?.frames[k];
+                if (f && fc) c.drawImage(fc, Math.round(p.x - s!.sheet.width / 2 + f.offsetX), Math.round(p.y - s!.sheet.height / 2 + f.offsetY));
+                else if (!own) { c.fillStyle = d.kind === 0 ? "#f00" : d.kind === 1 ? "#ff0" : "#fff"; c.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 2, 2); }
             }
             // eq.a: hint arrows blink (eba.t % 20 < 10); in the circle the marker sits on the point, else the edge arrow points at it
             if (snap.hints?.length && snap.hintSprites && Math.floor(performance.now() / 20) % 20 < 10) {

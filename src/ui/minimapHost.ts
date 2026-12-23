@@ -6,7 +6,7 @@
  * AGPL-3.0-only (same project as the runtime it paints).
  */
 
-export interface MinimapDot { x: number; y: number; kind: number }
+export interface MinimapDot { x: number; y: number; kind: number; /** sprite group drawn instead of the dot (NPC definition opcode 142) */ spriteId?: number }
 export interface MinimapIconRef { x: number; y: number; spriteId: number; /** map-scene sprite (trees, rocks, stairs): south-west tile of the loc, drawn inside the rotating map texture */ scene?: { rot: number; tilesW: number; tilesH: number; colour: number; scaled: boolean } }
 export interface MinimapTileRef { url: string; /** Pre-rendered tile image; used instead of loading `url` when present. */ canvas?: CanvasImageSource; baseX: number; baseY: number; size: number }
 export interface MinimapSnapshot {

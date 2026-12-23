@@ -122,7 +122,7 @@ export class EffectSystem {
       if (now < g.start || !g.model) continue;
       const alive = this.poseSpot(g, now, true);
       if (alive === 'done') { g.inst?.free(); this.actorGraphics.delete(key); continue; }
-      if (g.inst) placed.push({ inst: g.inst, x: this.tmp.x, y: this.tmp.ground + g.height, z: -this.tmp.z, yaw: this.tmp.yaw - g.rotation * Math.PI / 4, key: g.key, pose: g.posed ? g.pose : undefined });
+      if (g.inst && scene.actors.visible(g.actorId)) placed.push({ inst: g.inst, x: this.tmp.x, y: this.tmp.ground + g.height, z: -this.tmp.z, yaw: this.tmp.yaw - g.rotation * Math.PI / 4, key: g.key, pose: g.posed ? g.pose : undefined });
     }
     // tile graphics
     this.tileGraphics = this.tileGraphics.filter(g => {
@@ -144,7 +144,7 @@ export class EffectSystem {
       const wasStarted = s.started;
       // re-aim at the tracked target every cycle (le.a), then advance
       const actor = this.targetActor(s.target);
-      if (actor && scene.actors.headOf(actor, this.head)) { s.endX = this.head.x * 128; s.endZ = this.head.y * 128; }
+      if (actor && scene.actors.centreOf(actor, this.head)) { s.endX = this.head.x * 128; s.endZ = this.head.y * 128; }
       f.aim(s.endX, s.endZ, ground(s.endX, s.endZ) + s.endHeight, Math.max(cyc, f.visibleFrom), ground);
       f.step(wasStarted ? Math.min(cyc - s.last, 5) : Math.max(0, cyc - f.visibleFrom), ground);
       s.last = cyc; s.started = true;

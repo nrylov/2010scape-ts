@@ -18,7 +18,7 @@ export class EntityPicker {
   private readonly locBodies: LocBodies;
 
   constructor(cache: SceneCache, private readonly scene: () => SceneRenderer | undefined, private readonly session: Session, varp: (id: number) => number = id => this.session.world.varps.get(id) ?? 0) {
-    this.defs = new MenuDefs(cache as never, () => this.scene()?.data, varp, () => this.session.world.members);
+    this.defs = new MenuDefs(cache as never, () => this.scene()?.data, varp, () => this.session.world.members, id => this.session.world.varbits?.get(id));
     this.locBodies = new LocBodies(() => this.scene()?.data.pickLocs ?? new Map(), (x, z) => this.scene()?.data.groundHeight(x, z) ?? 0, id => { const t = this.defs.loc(id); return !!t && interactive(t); });
   }
 

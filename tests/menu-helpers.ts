@@ -4,7 +4,7 @@ import { buildSceneEntries, type DefLookup, type PlayerOption, type SceneGround,
 import type { ItemType } from '../src/game/definitions.ts';
 import type { LocType } from '../src/scene/defs.ts';
 
-export const npcDef = (p: Partial<NpcDef> & { id: number; name: string }): NpcDef => ({ options: [null, null, null, null, null], level: 0, clickable: true, priority: 1, size: 1, varbit: -1, varp: -1, transforms: null, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, ...p });
+export const npcDef = (p: Partial<NpcDef> & { id: number; name: string }): NpcDef => ({ options: [null, null, null, null, null], level: 0, clickable: true, minimapVisible: true, mapFunction: -1, priority: 1, size: 1, varbit: -1, varp: -1, transforms: null, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, ...p });
 export const locDef = (p: Partial<LocType> & { id: number; name: string }): LocType => ({ actions: [null, null, null, null, null], ...p } as LocType);
 export const itemDef = (p: Partial<ItemType> & { id: number; name: string }): ItemType => ({ value: 1, stackable: false, groundOptions: [null, null, 'Take', null, null], ...p } as ItemType);
 

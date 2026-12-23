@@ -23,6 +23,7 @@ import { EntityPicker } from './picking.ts';
 import { SceneMenu } from './menu/index.ts';
 import { defaultEntry, finalizeMenu, cancelEntry, makeEntry } from './menu/model.ts';
 import type { PlayerOption } from './menu/scene.ts';
+import { onMinimap } from './menu/defs.ts';
 import type { MinimapSnapshot } from './ui/minimapHost.ts';
 import { minimapWalkTail } from './ui/minimapClick.ts';
 import type { PluginManager } from './plugins/manager.ts';
@@ -346,6 +347,12 @@ export class GameView {
     const t = await this.cache.table(8), marker = t.names.get(nameHash('hint_mapmarkers')), edge = t.names.get(nameHash('hint_mapedge'));
     if (marker !== undefined && edge !== undefined) this.hintSpriteIds = { marker, edge };
   }
+  private mapFns?: Map<number, number>; private mapFnsLoading = false;
+  /** Sprite group of a map function (config 36), for NPCs shown as an icon; undefined while loading or without a sprite. */
+  private mapFunctionSprite(id: number): number | undefined {
+    if (!this.mapFns && !this.mapFnsLoading && this.scene) { this.mapFnsLoading = true; this.scene.data.mapFunctions().then(m => { this.mapFns = m; }, () => { this.mapFnsLoading = false; }); }
+    return this.mapFns?.get(id);
+  }
   private minimapSnapshot(): MinimapSnapshot | undefined {
     const w = this.session.world;
     if (!w.x || !this.scene) return undefined;
@@ -357,10 +364,15 @@ export class GameView {
       if ((soft.moved && now - soft.still > 450) || (!soft.moved && now - soft.at > 2400)) this.flag = undefined;
     }
     // Interpolated sub-tile positions as drawn by the actor system (the original minimap uses the rendered position, so it scrolls smoothly).
-    const dots = [] as { x: number; y: number; kind: number }[], a = this.scene.actors, h = { x: 0, y: 0, top: 0 };
-    const at = (id: string, fx: number, fy: number) => a.headOf(id, h) ? { x: h.x, y: h.y } : { x: fx + 0.5, y: fy + 0.5 };
-    for (const n of w.npcs.values()) dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1 });
-    for (const p of w.players.values()) if (p.index !== w.index) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
+    const dots: MinimapSnapshot['dots'] = [], a = this.scene.actors, h = { x: 0, y: 0, top: 0 };
+    const at = (id: string, fx: number, fy: number) => a.centreOf(id, h) ? { x: h.x, y: h.y } : { x: fx + 0.5, y: fy + 0.5 };
+    for (const n of w.npcs.values()) {
+      if (n.plane !== w.plane) continue;
+      const def = this.picker?.defs.npc(n.id); if (!onMinimap(def)) continue;
+      const spriteId = def!.mapFunction < 0 ? undefined : this.mapFunctionSprite(def!.mapFunction); if (def!.mapFunction >= 0 && spriteId === undefined) continue;
+      dots.push({ ...at(`n${n.index}`, n.x, n.y), kind: 1, spriteId });
+    }
+    for (const p of w.players.values()) if (p.index !== w.index && p.plane === w.plane) dots.push({ ...at(`p${p.index}`, p.x, p.y), kind: 2 });
     const me = at('self', w.x, w.y);
     const hints: NonNullable<MinimapSnapshot['hints']> = [];
     for (const hint of w.hints.values()) {

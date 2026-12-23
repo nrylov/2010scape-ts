@@ -16,6 +16,8 @@ export interface NpcDef {
   level: number;
   /** False after opcode 107: no menu entries (X). */
   clickable: boolean;
+  /** Minimap: false after opcode 93 (eb); map function drawn instead of the dot (opcode 142, ob; -1 = dot). */
+  minimapVisible: boolean; mapFunction: number;
   /** J: 1 = "Attack" goes to the priority-by-level group (default for RuneScape), 0 = ordinary option. */
   priority: number;
   size: number;
@@ -27,9 +29,12 @@ export interface NpcDef {
 /** Menu-relevant fields of the shared decoder (src/defs/npc.ts). */
 export function decodeNpcDef(id: number, data: Uint8Array, members: boolean): NpcDef {
   const t = decodeNpcType(id, data, members);
-  return { id, name: t.name, options: t.options, level: t.level, clickable: t.clickable, priority: t.priority, size: Math.min(16, Math.max(1, t.size)),
+  return { id, name: t.name, options: t.options, level: t.level, clickable: t.clickable, minimapVisible: t.minimapVisible, mapFunction: t.mapFunction, priority: t.priority, size: Math.min(16, Math.max(1, t.size)),
     varbit: t.varbit, varp: t.varp, transforms: t.transforms, cursors: t.cursors, attackCursor: t.attackCursor };
 }
+
+/** eu.a:411-425: an NPC is on the minimap if its current form exists, is not hidden there (opcode 93) and can be clicked (opcode 107); null and undefined as in `MenuDefs.npc`. */
+export const onMinimap = (d: Pick<NpcDef, 'minimapVisible' | 'clickable'> | null | undefined): boolean => !!d && d.minimapVisible && d.clickable;
 
 export interface VarState { varp(id: number): number; varbit(id: number): number }
 
@@ -67,10 +72,13 @@ export class MenuDefs implements VarState {
   private readonly pending = new Set<string>();
 
   constructor(private readonly cache: CacheFiles, private readonly locSource: () => LocSource | undefined,
-    private readonly varps: (id: number) => number, private readonly members: () => boolean = () => true) {}
+    private readonly varps: (id: number) => number, private readonly members: () => boolean = () => true,
+    /** The server's last varbit packet for an id; those are not folded into the varps (as SceneData.varbitValue). */
+    private readonly sentVarbit: (id: number) => number | undefined = () => undefined) {}
 
   varp(id: number) { return this.varps(id); }
   varbit(id: number): number {
+    const sent = this.sentVarbit(id); if (sent !== undefined) return sent;
     let d = this.varbits.get(id);
     if (d === undefined) { this.load(`v${id}`, async () => { const f = (await this.cache.files(22, id >>> 10)).get(id & 1023); this.varbits.set(id, f ? decodeNativeVarbit(f) : null); }, () => this.varbits.set(id, null)); return 0; }
     return d ? extractVarbit(d, this.varps(d.varp)) : 0;
@@ -86,6 +94,7 @@ export class MenuDefs implements VarState {
   /** NPC definition after multi-form resolution; null = invisible, undefined = still loading. */
   npc(id: number): NpcDef | null | undefined {
     const start = this.rawNpc(id);
+    if (start?.transforms && start.varbit !== -1 && this.sentVarbit(start.varbit) === undefined && !this.varbits.has(start.varbit)) { this.varbit(start.varbit); return undefined; } // not form 0 while the varbit loads
     return resolveTransforms(start, i => this.rawNpc(i), this);
   }
 

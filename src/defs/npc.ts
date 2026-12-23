@@ -26,6 +26,8 @@ export interface NpcType {
   recolorPalette: number[] | null;
   /** Opcode 93 (eb=false): hidden on the minimap. */
   minimapVisible: boolean;
+  /** Opcode 142 (ob): map function (config 36) drawn on the minimap instead of the yellow dot, -1 = dot. */
+  mapFunction: number;
   /** Opcode 125 (rb.g, signed byte, default 4): facing of a map-spawned NPC, ((g + 4) & 7) * 256 (RS 2048 units; og.b). */
   spawnDirection?: number;
   /** Opcode 95 (I): combat level, 0 = none. */
@@ -36,7 +38,7 @@ export interface NpcType {
   priorityRender: boolean;
   /** Opcode 100 (tb) ambient and 101 (D = 5 * byte) contrast, as signed bytes. */
   ambient: number; contrast: number;
-  /** Opcode 102 (W) head icon, 103 (j) turn speed, 119 (mb), 122 (o), 123 (l), 125 (g), 138 (K), 139 (c), 142 (ob). */
+  /** Opcode 102 (W) head icon, 103 (j) turn speed, 119 (mb), 122 (o), 123 (l), 125 (g), 138 (K), 139 (c). */
   headIcon: number; rotationSpeed: number; walkMask: number;
   /** Opcode 107 (X=false): no menu entries. */
   clickable: boolean;
@@ -90,7 +92,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
   const r = new Cur(data);
   const d: NpcType = {
     id, name: 'null', models: [], headModels: [], size: 1, options: [null, null, null, null, null], recolors: [], retextures: [], recolorPalette: null,
-    minimapVisible: true, level: 0, resizeX: 128, resizeY: 128, priorityRender: false, ambient: 0, contrast: 0, headIcon: -1, rotationSpeed: 32, walkMask: 0,
+    minimapVisible: true, mapFunction: -1, level: 0, resizeX: 128, resizeY: 128, priorityRender: false, ambient: 0, contrast: 0, headIcon: -1, rotationSpeed: 32, walkMask: 0,
     clickable: true, rotates: true, shadow: true, flag141: false, flag143: false, flag162: false, pair113: null, pair114: null, modelOffsets: null,
     renderAnim: -1, hpBarSprite: -1, timerBarSprite: -1, sounds: [-1, -1, -1, -1], soundRange: 0, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, tint: null, priority: -1, list160: null,
     byte128: 0, byte163: 0, soundVolume: 255, soundRate: [256, 256], varbit: -1, varp: -1, transforms: null, params: null,
@@ -135,7 +137,8 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     }
     else if (op === 122) d.hpBarSprite = r.u16();
     else if (op === 139) d.timerBarSprite = r.u16();
-    else if (op === 123 || op === 138 || op === 142) r.u16();
+    else if (op === 142) d.mapFunction = n16(r.u16());
+    else if (op === 123 || op === 138) r.u16();
     else if (op === 125) d.spawnDirection = (r.u8() << 24) >> 24;
     else if (op === 127) d.renderAnim = n16(r.u16());
     else if (op === 128) d.byte128 = r.u8();
