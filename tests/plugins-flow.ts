@@ -47,7 +47,7 @@ check('config editor clamps to the schema', await p.evaluate(() => (window as an
 await p.evaluate(() => (window as any).__plugins.setConfigValue('wasd-camera', 'yawSpeed', 0.8));
 await p.click('button:has-text("‹ Back")'); for (const id of ['npc-info', 'menu-swapper']) await p.click(`#pp-${id}`); // xp-tracker, tooltips and status-indicators are on by default
 await p.waitForTimeout(300);
-check('toggles enable plugins at runtime', JSON.stringify((await list()).filter((x: any) => x.enabled).map((x: any) => x.id)) === JSON.stringify(['wasd-camera', 'menu-swapper', 'xp-tracker', 'npc-info', 'tooltips', 'status-indicators', 'probe']), (await list()).filter((x: any) => x.enabled).map((x: any) => x.id));
+check('toggles enable plugins at runtime', JSON.stringify((await list()).filter((x: any) => x.enabled).map((x: any) => x.id)) === JSON.stringify(['wasd-camera', 'menu-swapper', 'xp-tracker', 'xp-globes', 'npc-info', 'tooltips', 'status-indicators', 'probe']), (await list()).filter((x: any) => x.enabled).map((x: any) => x.id));
 // typing in a panel field must not reach the game (WASD would move the camera)
 await p.evaluate(() => { (window as any).__yaw0 = (window as any).__plugins.camera.yaw; });
 await p.click('[data-plugin="menu-swapper"] .pp-name'); await p.waitForTimeout(200);

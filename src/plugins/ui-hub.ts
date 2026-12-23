@@ -6,6 +6,8 @@ export interface UiServices {
   sprite?: (id: number, frame: number) => CanvasImageSource | undefined;
   itemIcon?: (id: number, amount: number) => CanvasImageSource | undefined;
   destination?: () => { x: number; y: number; plane: number } | undefined;
+  /** Interface rectangles painted over the 3D viewport, in stage CSS pixels. */
+  obstacles?: () => { x: number; y: number; w: number; h: number }[];
 }
 export interface OverlayItem { key: string; plugin: string; spec: ScreenOverlaySpec }
 export interface InfoBoxItem { key: string; plugin: string; spec: InfoBoxSpec }

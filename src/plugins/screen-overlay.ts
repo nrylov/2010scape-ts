@@ -1,6 +1,6 @@
-import type { InfoBoxIcon, OverlayPosition } from './api.ts';
+import type { InfoBoxIcon, OverlayPosition, OverlayRect, OverlayView } from './api.ts';
 import type { PluginManager } from './manager.ts';
-import { colourRuns } from './ui-hub.ts';
+import { colourRuns, type OverlayItem } from './ui-hub.ts';
 
 /** RuneLite's standard overlay background (ComponentConstants.STANDARD_BACKGROUND_COLOR) and its outline. */
 const BG = 'rgba(70,61,50,0.61)', BORDER = 'rgba(56,48,35,1)', BORDER_IN = 'rgba(90,82,69,1)';
@@ -31,6 +31,13 @@ export class ScreenOverlayRenderer {
   private drag: { key: string; el: HTMLElement; dx: number; dy: number } | undefined;
   private readonly offs: (() => void)[] = [];
   private lastTip = '';
+  /** Retained overlays: what each element currently shows. */
+  private readonly drawn = new Map<HTMLCanvasElement, string>();
+  private readonly view: OverlayView = {
+    width: 0, height: 0,
+    pointer: () => ({ x: this.mouse.x - this.vp.x, y: this.mouse.y - this.vp.y }),
+    obstacles: () => this.obstacles(),
+  };
 
   constructor(private readonly stage: HTMLElement, private readonly plugins: PluginManager) {
     const style = document.createElement('style'); style.textContent = CSS;
@@ -95,11 +102,11 @@ export class ScreenOverlayRenderer {
     const ctx = this.sctx;
     for (const o of hub.overlays.values()) {
       live.add(o.key);
+      if (o.spec.retained) { this.retained(o, dpr); continue; }
       if (this.scratch.width !== Math.ceil(600 * dpr)) { this.scratch.width = this.scratch.height = Math.ceil(600 * dpr); }
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.scratch.width, this.scratch.height); ctx.save(); ctx.scale(dpr, dpr);
       const size = this.plugins.guard(o.plugin, 'overlay ' + o.spec.id, () => o.spec.render(ctx)); ctx.restore();
-      let el = this.els.get(o.key);
-      if (!el) { el = document.createElement('canvas'); el.className = 'pso'; el.dataset.overlay = o.key; this.els.set(o.key, el); this.root.append(el); }
+      const el = this.element(o.key);
       if (o.spec.draggable !== false) el.dataset.drag = o.key; else delete el.dataset.drag;
       const w = Math.min(600, Math.ceil(size?.width ?? 0)), h = Math.min(600, Math.ceil(size?.height ?? 0));
       if (!w || !h) { el.style.display = 'none'; continue; }
@@ -119,9 +126,41 @@ export class ScreenOverlayRenderer {
       else { x = vp.w - w - 4; y = vp.h - h - cursor[pos]; cursor[pos] += h + 4; }
       this.place(el, x, y, w, h);
     }
-    for (const [k, el] of this.els) if (!live.has(k)) { el.remove(); this.els.delete(k); }
+    for (const [k, el] of this.els) if (!live.has(k)) { this.drawn.delete(el); el.remove(); this.els.delete(k); }
     // ---- tooltip (after everything that may add one)
     this.drawTooltip(hub.takeTooltips());
+  }
+  private element(key: string) {
+    let el = this.els.get(key);
+    if (!el) { el = document.createElement('canvas'); el.className = 'pso'; el.dataset.overlay = key; this.els.set(key, el); this.root.append(el); }
+    return el;
+  }
+  private retained(o: OverlayItem, dpr: number) {
+    const view = this.view; view.width = this.vp.w; view.height = this.vp.h;
+    const r = view.width ? this.plugins.guard(o.plugin, 'overlay ' + o.spec.id, () => o.spec.retained!(view)) : undefined;
+    const el = this.els.get(o.key);
+    // hidden: drop the element so its backing store is freed
+    if (!r || !r.width || !r.height) { if (el) { this.drawn.delete(el); el.remove(); this.els.delete(o.key); } return; }
+    const c = el ?? this.element(o.key), key = `${dpr}|${r.width}x${r.height}|${r.key}`;
+    if (this.drawn.get(c) !== key) {
+      c.width = Math.ceil(r.width * dpr); c.height = Math.ceil(r.height * dpr); // also clears
+      c.style.width = `${r.width}px`; c.style.height = `${r.height}px`;
+      const ctx = c.getContext('2d')!; ctx.save(); ctx.scale(dpr, dpr);
+      this.plugins.guard(o.plugin, 'overlay ' + o.spec.id, () => o.spec.render(ctx)); ctx.restore();
+      this.drawn.set(c, key);
+    }
+    const left = `${this.vp.x + r.x}px`, top = `${this.vp.y + r.y}px`;
+    if (c.style.left !== left) c.style.left = left;
+    if (c.style.top !== top) c.style.top = top;
+  }
+  private obstacles(): OverlayRect[] {
+    const out = (this.plugins.ui.services.obstacles?.() ?? []).map(q => ({ x: q.x - this.vp.x, y: q.y - this.vp.y, w: q.w, h: q.h }));
+    const s = this.stage.getBoundingClientRect();
+    for (const el of [this.ib, ...document.querySelectorAll<HTMLElement>('[data-mobile-shell]')]) {
+      const q = el.getBoundingClientRect();
+      if (q.width && q.height && q.width * q.height < this.vp.w * this.vp.h / 2) out.push({ x: q.left - s.left - this.vp.x, y: q.top - s.top - this.vp.y, w: q.width, h: q.height });
+    }
+    return out;
   }
   private place(el: HTMLElement, x: number, y: number, w: number, h: number) {
     const vp = this.vp, cx = Math.max(0, Math.min(vp.w - w, x)), cy = Math.max(0, Math.min(vp.h - h, y));

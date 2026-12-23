@@ -12,6 +12,34 @@ import { OverlayLayer } from './overlay.ts';
 import { ScreenOverlayRenderer } from './screen-overlay.ts';
 import type { DefsLike, HostServices, WidgetLike } from './world-api.ts';
 
+/** What the interfaces paint over the 3D viewport (hits after the viewport component), in stage CSS pixels. Containers, empty text and
+ *  anything covering half the view (full-screen layers, not a panel to keep clear of) are left out. */
+function interfaceRects(ui: Rs623Ui) {
+  const hits = ui.painter.hits, at = hits.findIndex(h => h.widget.contentType === 1337), v = ui.viewportRect, c = ui.canvas;
+  const out: { x: number; y: number; w: number; h: number }[] = [];
+  if (!v || !c.width) return out;
+  const s = parseFloat(c.style.width) / c.width || 1, ox = parseFloat(c.style.left) || 0, oy = parseFloat(c.style.top) || 0;
+  for (let i = at + 1; i < hits.length; i++) {
+    const h = hits[i], w = h.widget;
+    if (w.type === 0 || (w.type === 4 && !w.text)) continue;
+    const x = Math.max(h.x, h.clip[0], v.x), y = Math.max(h.y, h.clip[1], v.y);
+    const x2 = Math.min(h.x + h.w, h.clip[2], v.x + v.width), y2 = Math.min(h.y + h.h, h.clip[3], v.y + v.height);
+    if (x2 <= x || y2 <= y || (x2 - x) * (y2 - y) > v.width * v.height / 2) continue;
+    out.push({ x: ox + x * s, y: oy + y * s, w: (x2 - x) * s, h: (y2 - y) * s });
+  }
+  // an open modal as a whole: its backdrop is large and its gaps paint nothing, yet nothing belongs on top of it
+  const state = ui.runtime.state;
+  const modals = new Set([...state.attachments].filter(([parent]) => state.attachmentTypes.get(parent) === 0).map(([, group]) => group));
+  for (const group of modals) {
+    const own = hits.filter(h => h.widget.id >>> 16 === group && h.w > 0 && h.h > 0);
+    if (!own.length) continue;
+    const x = Math.min(...own.map(h => Math.max(h.x, h.clip[0]))), y = Math.min(...own.map(h => Math.max(h.y, h.clip[1])));
+    const x2 = Math.max(...own.map(h => Math.min(h.x + h.w, h.clip[2]))), y2 = Math.max(...own.map(h => Math.min(h.y + h.h, h.clip[3])));
+    if (x2 > x && y2 > y) out.push({ x: ox + x * s, y: oy + y * s, w: (x2 - x) * s, h: (y2 - y) * s });
+  }
+  return out;
+}
+
 export interface PluginHostOptions {
   plugins: PluginManager; session: Session; ui: Rs623Ui; stage: HTMLElement; sceneCanvas: HTMLCanvasElement;
   scene: () => SceneRenderer | undefined; defs: () => MenuDefs | undefined;
@@ -49,6 +77,7 @@ export class PluginHost {
       sprite: (id, frame) => ui.painter.sprites.get(id)?.frames[frame],
       itemIcon: (id, amount) => ui.itemIcon(id, amount),
       destination: () => { const d = o.destination?.(); return d && { x: d.x, y: d.y, plane: d.plane }; },
+      obstacles: () => interfaceRects(ui),
     };
     this.offs.push(() => { plugins.ui.services = {}; });
 
