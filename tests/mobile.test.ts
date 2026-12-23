@@ -3,7 +3,7 @@ import { GestureMachine } from '../src/mobile/gestures.ts';
 import { resolveMobile } from '../src/mobile/mode.ts';
 import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
 import { computeLayout, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
-import { frameBoxes, railCell, RAIL, MINIMAP_W, MINIMAP_H, MobileFrame, type FrameConfig, type Box } from '../src/mobile/frame.ts';
+import { OPEN_STONE_SPRITE, frameBoxes, railCell, RAIL, MINIMAP_W, MINIMAP_H, MobileFrame, type FrameConfig, type Box } from '../src/mobile/frame.ts';
 import { resolveHitSlop, snapToHits } from '../src/mobile/hitslop.ts';
 import { isPressable } from '../src/ui/state.ts';
 import { layoutWidget } from '../src/ui/layout.ts';
@@ -231,5 +231,22 @@ describe('hit slop on the login box (portrait phone)', () => {
     expect(snap(280, 953)).toEqual({ x: 301, y: 953 }); // left of the checkbox
     expect(snap(380, 1002)).toEqual({ x: 380, y: 980 }); // below Log In
     expect(snap(380, 1100)).toBeNull();
+  });
+});
+
+describe('side stones follow the side panel', () => {
+  const stone = (sprite: number) => ({ id: (746 << 16) | 40, parent: (746 << 16) | 18, childIndex: -1, sprite }) as any;
+  const frame = () => { const attachments = new Map<number, number>(); const f = new MobileFrame(attachments); f.update(1117, 503); return { f, attachments }; };
+  test('no stone is highlighted while the panel is closed; open panel and modal show the scripts\' highlight', () => {
+    const { f, attachments } = frame();
+    expect(f.current!.panelShown).toBe(false);
+    expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(true);
+    expect(f.blankSprite(stone(5))).toBe(false); // any other stone sprite is drawn
+    f.configure({ panelOpen: true }); f.update(1117, 503);
+    expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(false);
+    f.configure({ panelOpen: false }); f.update(1117, 503);
+    expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(true);
+    attachments.set((746 << 16) | 8, 762); f.update(1117, 503); // bank: its inventory is in the panel
+    expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(false);
   });
 });

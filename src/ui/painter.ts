@@ -288,7 +288,7 @@ export class Painter {
     }
 
     private paintSprite(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number, alpha: number) {
-        if (w.sprite < 0) return;
+        if (w.sprite < 0 || this.s.state.presentation?.blankSprite?.(w)) return;
         const entry = this.sprites.get(w.sprite);
         if (!entry) { this.loading = true; return; }
         const { sheet, frames } = entry;

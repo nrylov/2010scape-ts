@@ -19,6 +19,8 @@ export const TOP = 746;
 export const C = { MODAL: 8, MINIMAP: 9, CHAT_BAR: 15, STONES: 16, STONE_BGS: 17, STONE_BTNS: 18, STONE_ICONS: 19, STRIP: 68, CHAT: 69, SPLIT: 70, SPLIT_AREA: 75, PANEL: 76 } as const;
 /** First child id of each stone layer (index 0..15 = native order: row 1 Combat..Magic, row 2 Objectives..Notes). */
 const LAYER_FIRST: Record<number, number> = { [C.STONE_BGS]: 52, [C.STONE_BTNS]: 36, [C.STONE_ICONS]: 20 };
+/** The stone buttons' open-tab highlight, which the 623 scripts put on the selected tab. */
+export const OPEN_STONE_SPRITE = 1836;
 export const STONE_W = 30, STONE_H = 37, ROWS = 8;
 export const PANEL_W = 200, PANEL_H = 271, MODAL_W = 512, MODAL_H = 334, CHAT_W = 519, CHAT_H = 142, BAR_H = 23;
 const GAP = 3;
@@ -68,7 +70,7 @@ export interface FrameConfig {
   insets: { top: number; right: number; bottom: number; left: number };
   /** logical width kept free at the left edge for the shell buttons (landscape: left of the chat) */
   leftReserve: number;
-  /** false: the side panel is kept out of sight (before the first stone tap of a session); true: the scripts' own state shows */
+  /** false: the side panel and the open-tab highlight are kept out of sight (before the first stone tap of a session); true: the scripts' own state shows */
   panelOpen: boolean;
   chatOpen: boolean;
 }
@@ -233,6 +235,10 @@ export class MobileFrame implements LayoutPresentation {
   }
   /** The open-tab highlight is a tiled sprite: stretch it over its (larger) cell instead of repeating it. */
   stretch(w: WidgetInstance): boolean { return this.stoneIndex(w) >= 0; }
+  /** No stone looks selected while the side panel is out of sight (the scripts start a session with Inventory selected). */
+  blankSprite(w: WidgetInstance): boolean {
+    return !!this.boxes && !this.boxes.panelShown && w.sprite === OPEN_STONE_SPRITE && this.stoneIndex(w) >= 0;
+  }
 
   hidden(w: WidgetInstance): boolean {
     if (w.id >>> 16 !== TOP || w.childIndex >= 0 || w.parent !== -1 || !this.boxes) return false;

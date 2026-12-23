@@ -110,8 +110,8 @@ a dialogue lives in it.
 effect on phones (the chat, minimap and side panel already fill the screen); it still enlarges tablets.
 **Portrait** (Scorpia `mobilePortraitFrame`): chat at the bottom (bar under the chatbox, as in 623), rail and panel right above it, shell
 buttons bottom-left above the chat, minimap top-right, main modal resting on the rail below the minimap (bank shrunk to fit there).
-**Side panel**: kept out of sight until the player's first stone tap of the session (the world starts with Inventory selected; that first
-tap on the selected stone only reveals it); from then on the 623 scripts' own open/closed state shows. Bank/shop/trade bring their panel
+**Side panel**: kept out of sight, with no stone highlighted, until the player's first stone tap of the session (the world starts with
+Inventory selected; that first tap on the selected stone only reveals it); leaving the world starts over; from then on the 623 scripts' own open/closed state shows. Bank/shop/trade bring their panel
 inventory with them.
 **Chat**: the chat button collapses/expands the chatbox (the filter bar stays); a chat-modal (dialogue, make-X) always shows it. The
 keyboard button enters the chat typing mode (the Enter the chat gate expects), shows the chat and raises the OS keyboard.

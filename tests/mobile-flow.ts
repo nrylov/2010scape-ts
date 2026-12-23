@@ -135,6 +135,9 @@ async function stoneSizes(p: Page, dev: string, shot: (s: string) => Promise<unk
     await hot(p, 'more'); await p.locator('.rsm-more button', { hasText: 'Interface size' }).tap(); await wait(p, 300); await hot(p, 'more'); await wait(p, 700);
   }
 }
+/** Stones painted as selected: raw sprite 1836 and not blanked by the frame; must be none exactly while the panel is closed. */
+const highlighted = (p: Page): Promise<string[]> => p.evaluate(() => { const ui = (window as any).__view.ui, pr = ui.runtime.state.presentation;
+  return (ui.painter.hits as any[]).filter(h => h.widget.parent === ((746 << 16) | 18) && h.widget.sprite === 1836 && !pr?.blankSprite?.(h.widget)).map(h => h.widget.options[0]); });
 const STONES = ['Inventory', 'Stats', 'Worn Equipment', 'Emotes', 'Prayer List', 'Music Player', 'Magic Spellbook', 'Clan Chat', 'Combat Styles', 'Friends List', 'Quest List', 'Ignore List', 'Achievements', 'Options', 'Objectives', 'Notes'];
 /** Each stone opens its own tab (the open-tab highlight, sprite 1836, moves to the tapped stone). */
 async function everyStone(p: Page, dev: string) {
@@ -164,7 +167,14 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   check(`${dev}: stones, chat and minimap inside the safe area; side panel hidden`, inside(F.B.stones, W, H, ins) && inside(F.B.bar, W, H, ins) && !F.B.panelShown && !(await groups(p)).includes(149), JSON.stringify(F.B));
   const px = await p.evaluate(() => (window as any).__view.ui.canvas.getBoundingClientRect().width / (window as any).__view.ui.canvas.width);
   check(`${dev}: interface drawn at a phone size (Scorpia 0.74-0.9 CSS px per interface px)`, px >= 0.7 && px <= 1.01, String(px));
+  check(`${dev}: after login no stone is highlighted (panel closed)`, !(await highlighted(p)).length, JSON.stringify(await highlighted(p)));
   await shot('idle');
+  const turned = { width: d.h, height: d.w };
+  await p.setViewportSize(turned); await wait(p, 1500);
+  check(`${dev}: after rotation still closed and nothing highlighted`, !(await frameInfo(p)).B.panelShown && !(await highlighted(p)).length);
+  await p.setViewportSize({ width: d.w, height: d.h }); await wait(p, 1500);
+  await cmd(p, 'tele 3222 3218'); await wait(p, 2500);
+  check(`${dev}: after a teleport still closed and nothing highlighted`, !(await frameInfo(p)).B.panelShown && !(await highlighted(p)).length);
   if (dev.startsWith('small')) { await stoneSizes(p, dev, shot); await everyStone(p, dev); await ctx.close(); return; }
 
   // side panel: hidden until a stone is tapped; each main tab
@@ -177,6 +187,10 @@ async function device(b: import('playwright-core').Browser, dev: string) {
   }
   await tap(p, (await stone(p, 'Worn Equipment'))!); await wait(p, 500);
   check(`${dev}: tapping the open tab's stone again closes the panel (original 623 script behaviour)`, !(await groups(p)).includes(387));
+  check(`${dev}: closed panel leaves no stone highlighted`, !(await highlighted(p)).length, JSON.stringify(await highlighted(p)));
+  await p.keyboard.press('Escape'); await wait(p, 700);
+  check(`${dev}: Escape opens the inventory, panel and highlight together`, (await frameInfo(p)).B.panelShown && (await groups(p)).includes(149) && (await highlighted(p)).join() === 'Inventory');
+  await tap(p, (await stone(p, 'Inventory'))!); await wait(p, 500);
 
   // chat toggle
   await hot(p, 'chat'); F = await frameInfo(p);

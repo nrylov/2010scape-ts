@@ -50,6 +50,8 @@ export interface LayoutPresentation {
   hidden(widget: WidgetInstance): boolean;
   /** a tiled sprite is drawn once, scaled to the widget, instead of repeated */
   stretch?(widget: WidgetInstance): boolean;
+  /** the widget keeps its box and hit target but its sprite is not drawn */
+  blankSprite?(widget: WidgetInstance): boolean;
 }
 function instantiate(definition: WidgetDefinition, childIndex = -1): WidgetInstance {
   const d = structuredClone(definition);

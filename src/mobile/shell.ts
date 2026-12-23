@@ -150,7 +150,7 @@ export class MobileShell {
     // the soft keyboard shrinks the window height on some phones: keep the layout while it is open (no jumping frame)
     if (!force && this.keyboard.open && W === this.lastW && H < this.lastH) return;
     this.lastW = W; this.lastH = H;
-    this.inGameState = this.inGame;
+    this.trackWorld();
     const key = `${W}x${H}`;
     if (key !== this.stageKey || force) {
       this.stageKey = key;
@@ -231,7 +231,7 @@ export class MobileShell {
   /**
    * The 623 scripts already open a tab's panel on a stone click and close it when the open tab's stone is clicked again (746:82 backdrop
    * and the tab host hidden). The frame only keeps the panel out of sight until the player first taps a stone in a session (the world
-   * starts with the inventory selected, OSRS Mobile starts with no panel): that first tap on the already selected stone just reveals it.
+   * starts with the inventory selected, OSRS Mobile starts with no panel; the highlight is hidden with it, MobileFrame.blankSprite): that first tap on the already selected stone just reveals it.
    */
   private onStonePress(e: MouseEvent) {
     if (!this.frame || !this.frameUi || e.button !== 0 || this.panelOpen) return;
@@ -302,8 +302,11 @@ export class MobileShell {
     if (b.top < innerHeight / 2) { m.top = `${Math.max(6, Math.min(b.top, innerHeight - this.more.offsetHeight - 6))}px`; m.bottom = ''; } else { m.bottom = `${Math.max(6, innerHeight - b.bottom)}px`; m.top = ''; }
   }
 
+  /** Leaving the world (logout, lobby, world hop) closes the side panel again, whether a resize or the poll sees it first. */
+  private trackWorld() { this.inGameState = this.inGame; if (!this.inGameState) this.panelOpen = false; }
+
   private refresh() {
-    if (this.inGame !== this.inGameState) { this.inGameState = this.inGame; if (!this.inGameState) this.panelOpen = false; }
+    this.trackWorld();
     document.documentElement.classList.toggle('rsm-world', this.inGameState); // the host status line would sit on the chat bar
     this.layoutFrame();
     this.paintButtons();
