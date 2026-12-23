@@ -11,6 +11,7 @@
  * and spot animations that stop movement (ec.Lb / Ob with lca.i).
  */
 import type { Bas, Seq } from './anim.ts';
+import { Gait } from '../../audio/ambient.ts';
 
 /** MoveEvent.type of an immediate placement (client jc.a: temporary move type 127). */
 export const TELEPORT = 127;
@@ -40,6 +41,12 @@ export function pickIdle(b: Bas, rnd: () => number = Math.random): number {
   let n = Math.floor(rnd() * b.idles.reduce((a, i) => a + i[1], 0));
   for (const [id, weight] of b.idles) { if (n < weight) return id; n -= weight; }
   return -1;
+}
+/** ug.a: the gait of a render sequence. */
+export function gaitOf(b: Bas, seq: number, idle: boolean): Gait {
+  if (seq === -1 || idle) return Gait.Stand;
+  if (seq === b.run || seq === b.runBack || seq === b.runLeft || seq === b.runRight) return Gait.Run;
+  return seq === b.crawl || seq === b.crawlBack || seq === b.crawlLeft || seq === b.crawlRight ? Gait.Crawl : Gait.Walk;
 }
 const isIdle = (b: Bas, id: number) => id !== -1 && (id === b.idle || b.idles.some(i => i[0] === id));
 

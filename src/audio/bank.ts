@@ -4,7 +4,7 @@
  * the shared setup). Decoding is time-sliced between Vorbis packets (src/scene/sched.ts) and everything is held in
  * byte-bounded LRU caches. Group/file addressing follows gd.java: one file per group, group = id.
  */
-import { SoundEffect } from "./legacy/SoundEffect";
+import { SoundEffect, type RawSoundData } from "./legacy/SoundEffect";
 import { ByteBuffer } from "./ByteBuffer";
 import { VorbisSample, initVorbisSetup, isSetupInitialized } from "./vorbis/VorbisSample";
 import { MusicTrack } from "./track";
@@ -59,6 +59,13 @@ export function collectPatches(midi: Uint8Array): Map<number, Uint8Array> {
     return used;
 }
 
+/** Runs a stepped decoder without holding up a frame. */
+async function stepped<T>(steps: Generator<void, T>): Promise<T> {
+    let step = steps.next();
+    while (!step.done) { await slice(); step = steps.next(); }
+    return step.value;
+}
+
 export class SoundBank {
     private readonly tracks = new Map<string, Track | null>();
     private readonly sounds = new Map<string, RawSound>();
@@ -68,6 +75,8 @@ export class SoundBank {
     private setup?: Promise<void>;
     /** Total bytes of decoded samples kept (LRU). */
     static readonly SAMPLE_BUDGET = 32 << 20;
+    /** This page's budget; phones get less (src/audio/index.ts). */
+    sampleBudget = SoundBank.SAMPLE_BUDGET;
 
     constructor(private readonly cache: AudioCache) {}
 
@@ -102,8 +111,9 @@ export class SoundBank {
     }
 
     private remember(key: string, s: RawSound) {
-        this.sounds.delete(key); this.sounds.set(key, s); this.soundBytes += s.data.length;
-        while (this.soundBytes > SoundBank.SAMPLE_BUDGET && this.sounds.size > 1) {
+        const old = this.sounds.get(key); if (old) { this.soundBytes -= old.data.length; this.sounds.delete(key); }
+        this.sounds.set(key, s); this.soundBytes += s.data.length;
+        while (this.soundBytes > this.sampleBudget && this.sounds.size > 1) {
             const k = this.sounds.keys().next().value!; this.soundBytes -= this.sounds.get(k)!.data.length; this.sounds.delete(k);
         }
     }
@@ -118,7 +128,7 @@ export class SoundBank {
                 try {
                     const fx = SoundEffect.decode(new ByteBuffer(raw));
                     const delay = fx.calculateDelay();
-                    const r = fx.toRawSound();
+                    const r = await this.synthesise(fx);
                     result = { sound: new RawSound(22050, r.samples, r.start, r.end), delay };
                 } catch (e) { console.warn('[audio] effect', id, e); }
             }
@@ -126,6 +136,45 @@ export class SoundBank {
             this.effects.set(id, result);
             return result;
         });
+    }
+
+    private ambientLoads = 0;
+    /** Samples that did not load -> when to try again (the cache lacks them, or the connection was down). */
+    private readonly ambientMissing = new Map<string, number>();
+    /** Ambient samples decoded at a time; the others wait their turn (they are asked for again every frame). */
+    static readonly MAX_AMBIENT_LOADS = 2;
+    /**
+     * Sample of an ambient sound (kga.a), undefined while it loads. Unlike a queued effect, a synthesised one keeps its leading silence: the
+     * client only trims (tu.b) in the effect queue. Held in the byte-bounded sample cache.
+     */
+    ambient(vorbis: boolean, id: number): RawSound | null | undefined {
+        const key = vorbis ? `v${id}` : `r${id}`, have = this.sounds.get(key);
+        if (have) { this.remember(key, have); return have; }
+        if (performance.now() < (this.ambientMissing.get(key) ?? 0)) return null;
+        if (this.ambientLoads >= SoundBank.MAX_AMBIENT_LOADS || this.pending.has(key)) return undefined;
+        this.ambientLoads++;
+        const load = vorbis ? this.vorbis(id) : this.once(key, () => this.untrimmed(id, key));
+        const missing = () => { this.ambientMissing.set(key, performance.now() + 30000); };
+        void load.then(s => { if (!s) missing(); }, missing).finally(() => { this.ambientLoads--; });
+        return undefined;
+    }
+    private async untrimmed(id: number, key: string): Promise<RawSound | null> {
+        const raw = await this.file(ARCHIVE_EFFECTS, id).catch(() => undefined);
+        if (!raw) return null;
+        try {
+            const r = await this.synthesise(SoundEffect.decode(new ByteBuffer(raw)));
+            const sound = new RawSound(22050, r.samples, r.start, r.end);
+            this.remember(key, sound);
+            return sound;
+        } catch (e) { console.warn('[audio] effect', id, e); return null; }
+    }
+
+    private synthesising: Promise<unknown> = Promise.resolve();
+    /** Synthesises one effect after another: the synthesiser's work buffers are shared. */
+    private synthesise(fx: SoundEffect): Promise<RawSoundData> {
+        const run = this.synthesising.then(() => stepped(fx.toRawSoundSteps()));
+        this.synthesising = run.catch(() => {});
+        return run;
     }
 
     private vorbisSetup(): Promise<void> {
@@ -147,10 +196,7 @@ export class SoundBank {
             const raw = await this.file(ARCHIVE_VORBIS, id).catch(() => undefined);
             if (!raw) return null;
             try {
-                const steps = new VorbisSample(raw).toRawSoundSteps();
-                let step = steps.next();
-                while (!step.done) { await slice(); step = steps.next(); }
-                const r = step.value;
+                const r = await stepped(new VorbisSample(raw).toRawSoundSteps());
                 const sound = new RawSound(r.sampleRate, r.samples, r.start, r.end, r.looped);
                 this.remember(key, sound);
                 return sound;

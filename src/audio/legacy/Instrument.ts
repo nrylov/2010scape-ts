@@ -26,10 +26,10 @@ function clearIntArray(array: Int32Array, length: number): void {
     array.fill(0, 0, length);
 }
 
-// Helper to match Java's long cast behavior for filter multiplication
+/** Java `(int)((long) a * b >> 16)`. The product of a sample and a coefficient fits a double exactly; BigInt (some 20 times slower) only covers the rest. */
 function multiplyAsLong(a: number, b: number): number {
-    // Convert to BigInt for 64-bit precision, multiply, then shift and convert back
-    return Number((BigInt(a) * BigInt(b)) >> 16n);
+    const p = a * b;
+    return p <= Number.MAX_SAFE_INTEGER && p >= -Number.MAX_SAFE_INTEGER ? Math.floor(p / 65536) : Number((BigInt(a) * BigInt(b)) >> 16n);
 }
 
 export class Instrument {
@@ -128,7 +128,8 @@ export class Instrument {
         return instrument;
     }
 
-    synthesize(sampleCount: number, durationMs: number): Int32Array {
+    /** Yields every few thousand samples. The work buffers are static: only one synthesis may be under way at a time (SoundBank.synthesise). */
+    *synthesize(sampleCount: number, durationMs: number): Generator<void, Int32Array> {
         clearIntArray(Instrument.samples, sampleCount);
         if (durationMs < 10) {
             return Instrument.samples;
@@ -178,6 +179,7 @@ export class Instrument {
         }
 
         for (let sample = 0; sample < sampleCount; sample++) {
+            if ((sample & 4095) === 4095) yield;
             let pitchValue = this.pitch.doStep(sampleCount);
             let volumeValue = this.volume.doStep(sampleCount);
 
@@ -309,6 +311,7 @@ export class Instrument {
                         sample++;
                     }
                     if (sample >= sampleCount - len0) break;
+                    if ((sample & 2047) === 0) yield;
                     len0 = this.filter.compute(0, envelopeValue / 65536.0);
                     len1 = this.filter.compute(1, envelopeValue / 65536.0);
                     block += 128;

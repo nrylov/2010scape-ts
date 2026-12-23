@@ -24,6 +24,7 @@ interface Entry {
     follow?: () => { x: number; y: number; plane: number } | null;
 }
 export interface SoundRequest { source: string; type: SoundType; id: number; volume: number; rate: number; delay: number; repeat: number; range: number; x: number; y: number; plane: number }
+/** x / y in tiles. */
 export interface Positional { x: number; y: number; plane: number; range: number }
 
 export class EffectsMixer {

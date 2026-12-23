@@ -11,7 +11,6 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | # | Item | Status | Size | Evidence |
 | --- | --- | --- | --- | --- |
-| 4 | No ambient sounds: looping / random loc sounds, NPC idle sounds | VERIFIED MISSING | M | code: `scene/defs.ts` skips loc opcodes 78 / 79; NPC `sounds` / `soundRange` are decoded and unused |
 | 5 | Actor details left over from the movement port: lean while turning, ground tilt, per-body-part turning / animations, tweened frames, spot animations that hold an actor still, client route around a blocked corner in a two-tile run step | VERIFIED MISSING | S each | code: listed in `render/actors/motion.ts`; found while porting |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
 | 7 | Actor face priorities | VERIFIED MISSING | M | code: none in `render/actors`; how often layered clothing visibly differs was not measured |
@@ -34,6 +33,8 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | Turning, walking backwards and sidestepping | Only stand, walk and run were read from the render animation | same tests; live WebKit: an NPC with an injected path facing the player plays 820 / 822 / 821. Run / crawl variants by unit test only |
 | NPCs frozen mid-step after walking (Ilona 9640 in The Blood Pact, giant rats, Lumbridge Sage, about 200 more) | Their render animation lists weighted stand sequences (opcode 52), which were ignored, so the last walk frame stayed | unit test; live WebKit before / after with an injected NPC 9640. The cutscene itself was not replayed |
 | Selected card hidden under its neighbours (character design) | CS2 202 / 203 did nothing | unit test; live |
+| Ambient sounds: looping and random loc sounds, NPC stand / walk / run / crawl sounds | Loc opcodes 78 / 79 / 104 / 168 / 169 / 173 were skipped and the NPC fields unused | port of `qn` / `cc.a` / `kga.a` / `qs.a` (`audio/ambient.ts`, `audio/ambientScene.ts`): distance to the footprint, linear fall-off, area volume, other planes, multi-state forms. Unit tests `tests/ambient.test.ts`; live WebKit `tests/ambient-flow.ts` (music and effects muted): non-zero samples at a Varrock fountain, a random emitter and an NPC, silence out of range, at area volume 0 and on a hidden page; every emitter gone after logout. Desktop and emulated iPhone (lean profile, audio started by a tap). See "Ambient sounds" below |
+| Area sound packets 43 / 71 | The tile was converted to fine units twice, so every one was out of range | unit test; not heard live |
 
 ## Works (checked)
 
@@ -46,12 +47,22 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | Autocast, projectiles / spot animations, journal, make-X | flows `autocast-flow`, `effects-flow`, `journal-flow`, `makex-flow` |
 | Friends / private messages, chat UI | flows `social-flow`, `social-ui` |
 | World map (open, close, elements, marker, minimap walk, compass) | `worldmap-flow` (run on a copy with the scratch port; the marker double-click failed once in three runs) |
-| Music and interface / game sounds | flow `audio-flow` |
+| Music and interface / game sounds, ambient sounds | flows `audio-flow`, `ambient-flow` |
 | Instanced regions render (player house, building mode); live loc changes | live; `scene/dynamic.ts` |
 | Animated textures and water scroll, animated locs, loc contour types 1-5, roofs, planes | code: `render/shaders.ts`, `effects/locs.ts`, `scene/contour.ts` |
 | NPC multi-forms, sequence hand overrides, hit splats, head icons, overhead chat | code |
 | Minimap map-scene icons, function icons, dots, flag, hints (normal regions) | live: icons and dots in Lumbridge / Varrock |
 | Smithing, bank, shop, spellbooks, quest list, Grand Exchange overview open and draw | live |
+
+## Ambient sounds: known differences
+
+- The original drops and restarts every loc sound when it rebuilds the region; here a map square that stays loaded keeps playing.
+- At most 48 ambient streams (the original has no limit; at most 14 loc emitters with a range up to 40 tiles overlap anywhere on the 623 map) and two
+  samples loading at a time. Decoded samples share the 32 MB cache of the music samples (12 MB in low-memory mode).
+- On phones with the lean profile only the near squares are loaded, so a source further away than that starts later than in the original.
+- Not done: the sounds a player's appearance block can carry (client `rda.ed` / `bd` / `Dd` / `Fd` / `wd` / `Pd`), and ambience in the title scenes
+  (whether the original plays it there was not traced).
+- Not compared by ear with the original client; no physical phone was used.
 
 ## Not checked
 

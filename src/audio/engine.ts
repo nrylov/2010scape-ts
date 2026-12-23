@@ -4,6 +4,7 @@
  */
 import { SoundBank, ARCHIVE_MUSIC, type AudioCache } from "./bank";
 import { EffectsMixer, SoundType, type Positional } from "./effects";
+import { AmbientSounds } from "./ambient";
 import { MusicPlayer } from "./music";
 import { AudioOutput } from "./output";
 import { AUDIO_OPS, decodeJingle, decodeMusic, decodeSound } from "./packets";
@@ -22,6 +23,8 @@ export class AudioEngine {
     readonly bank: SoundBank;
     readonly music: MusicPlayer;
     readonly effects: EffectsMixer;
+    /** Scenery and NPC ambience; the emitters come from src/audio/ambientScene.ts. */
+    readonly ambient: AmbientSounds;
     readonly output: AudioOutput;
     readonly volumes: Volumes = { ...DEFAULT_VOLUMES };
     /** Client packet 52 hook: a requested track ran out (set by the game view). */
@@ -37,6 +40,7 @@ export class AudioEngine {
         this.bank = new SoundBank(cache);
         this.music = new MusicPlayer(this.bank);
         this.effects = new EffectsMixer(this.bank);
+        this.ambient = new AmbientSounds((vorbis, id) => this.bank.ambient(vorbis, id));
         this.music.onFinished = t => this.onMusicFinished?.(t);
         this.output = output ?? new AudioOutput((out, frames) => this.render(out, frames));
         this.applyVolumes();
@@ -47,14 +51,21 @@ export class AudioEngine {
     /** One client cycle: wda.a effect queue + music state machine. */
     cycle() { this.cycles++; this.effects.tick(); this.music.tick(); }
 
-    /** Mix one chunk: music line + effects line, summed (the client has two lines). */
+    /** One drawn frame of the ambient sounds (qs.a): listener in 1/512 tiles, client cycles since the last frame. Silent while no audio can be heard. */
+    updateAmbient(x: number, y: number, plane: number, cycles: number) {
+        if (this.output.running) this.ambient.update(x, y, plane, cycles, this.volumes.area); else this.ambient.silence();
+    }
+
+    /** Mix one chunk: music line + effects line (with the ambient sounds), summed (the client has two lines). */
     render(out: Int32Array, frames: number): boolean {
         const music = this.music.synth;
         const musicOn = music.playing || music.voiceCount > 0;
         const fxOn = this.effects.active > 0;
-        if (!musicOn && !fxOn) return false;
+        const ambientOn = this.ambient.active > 0;
+        if (!musicOn && !fxOn && !ambientOn) return false;
         if (musicOn) music.mix(out, 0, frames);
         if (fxOn) this.effects.mix(out, frames);
+        if (ambientOn) this.ambient.mix(out, frames);
         return true;
     }
 
@@ -147,7 +158,7 @@ export class AudioEngine {
             case 'stopVoiceSounds': this.effects.cutVoices(); break;
             case 'musicChannelVolume': this.music.synth.setChannelVolume(p.channel, p.volume); break;
             case 'sound59': this.effects.enqueue(SoundType.Vorbis, p.id, p.volume, p.rate, p.delay, p.repeat); break;
-            case 'areaSound': this.effects.enqueue(p.vorbis ? SoundType.Vorbis : SoundType.Synth, p.id, p.volume, p.rate, p.delay, p.repeat, { x: p.x * 512 + 256, y: p.y * 512 + 256, plane: p.plane, range: p.radius }); break;
+            case 'areaSound': this.effects.enqueue(p.vorbis ? SoundType.Vorbis : SoundType.Synth, p.id, p.volume, p.rate, p.delay, p.repeat, { x: p.x, y: p.y, plane: p.plane, range: p.radius }); break;
         }
     }
 
@@ -162,6 +173,7 @@ export class AudioEngine {
             context: o.state, running: o.running, requested: this.music.requested, musicState: this.music.stateId, playing: this.music.synth.playing,
             voices: this.music.synth.voiceCount, musicStarted: this.music.started, lastTrack: this.music.lastStarted, jingle: this.music.jingle,
             pendingFx: this.effects.pending, activeFx: this.effects.active, fxStarted: this.effects.started,
+            emitters: this.ambient.emitters.size, activeAmbient: this.ambient.active, ambientStarted: this.ambient.started,
             pcmPeak: o.peak, analyserPeak: o.analyserPeak, frames: o.frames, underruns: o.underruns, volumes: { ...this.volumes }, failure: this.music.lastFailure || o.error,
         };
     }

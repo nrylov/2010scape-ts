@@ -16,6 +16,6 @@ export async function openCache(host = '127.0.0.1', port = Number(process.env.AU
     await handshake; socket.write(Uint8Array.of(6, 0, 0, 0));
     const repo = new CacheRepository({ request: (a, g) => new Promise<Uint8Array>((res, rej) => { const k = `${a}:${g}`, t = setTimeout(() => rej(new Error('timeout ' + k)), 20000); pending.set(k, b => { clearTimeout(t); pending.delete(k); res(b); }); socket.write(cacheRequest(a, g)); }) }, key);
     await repo.initialise();
-    return { files: (a, g) => repo.files(a, g), table: a => repo.table(a), close() { socket.end(); } };
+    return { files: (a: number, g: number, key?: readonly number[]) => repo.files(a, g, key), table: a => repo.table(a), close() { socket.end(); } };
   } catch { return null; }
 }

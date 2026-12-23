@@ -50,8 +50,10 @@ export interface NpcType {
   renderAnim: number;
   /** Opcodes 122 (o) / 139 (c): sprite group id of this NPC's own health bar / timer bar (-1 = use the render animation's, else the default). */
   hpBarSprite: number; timerBarSprite: number;
-  /** Opcode 134: four sound ids (R, yb, gb, ib; -1 = none) and a byte (b). */
+  /** Opcode 134: looping sound ids while standing, crawling, walking, running (R, yb, gb, ib; -1 = none) and their range in tiles (b); src/audio/ambient.ts. */
   sounds: [number, number, number, number]; soundRange: number;
+  /** Opcode 140 (u): volume of those sounds, 255 = full. Opcode 162 (B, `flag162`): they are Vorbis samples. Opcode 164 (zb, m): random playback rate range, 256 = normal. */
+  soundVolume: number; soundRate: [number, number];
   /** Opcodes 135 / 136 (fb,pb / q,r): per-option cursor override; opcode 137 (N): attack cursor; -1 = default. */
   cursors: number[]; attackCursor: number;
   /** Opcode 155 (h,P,e,S): light colour tint bytes. */
@@ -60,8 +62,8 @@ export interface NpcType {
   priority: number;
   /** Opcode 160 (Q). */
   list160: number[] | null;
-  /** Opcodes 128 (u8), 140 (u), 163 (z), 164 (zb,m). */
-  byte128: number; byte140: number; byte163: number; pair164: [number, number] | null;
+  /** Opcodes 128 (u8), 163 (z). */
+  byte128: number; byte163: number;
   /** Opcodes 106 / 118: multi-form NPC. `transforms` has n + 2 entries; the last is the fallback (opcode 118's trailing u16, else -1). */
   varbit: number; varp: number; transforms: number[] | null;
   /** Opcode 249: parameters (key -> string | int). */
@@ -91,7 +93,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     minimapVisible: true, level: 0, resizeX: 128, resizeY: 128, priorityRender: false, ambient: 0, contrast: 0, headIcon: -1, rotationSpeed: 32, walkMask: 0,
     clickable: true, rotates: true, shadow: true, flag141: false, flag143: false, flag162: false, pair113: null, pair114: null, modelOffsets: null,
     renderAnim: -1, hpBarSprite: -1, timerBarSprite: -1, sounds: [-1, -1, -1, -1], soundRange: 0, cursors: [-1, -1, -1, -1, -1], attackCursor: -1, tint: null, priority: -1, list160: null,
-    byte128: 0, byte140: 0, byte163: 0, pair164: null, varbit: -1, varp: -1, transforms: null, params: null,
+    byte128: 0, byte163: 0, soundVolume: 255, soundRate: [256, 256], varbit: -1, varp: -1, transforms: null, params: null,
   };
   for (;;) {
     const op = r.u8();
@@ -140,7 +142,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     else if (op === 134) { d.sounds = [n16(r.u16()), n16(r.u16()), n16(r.u16()), n16(r.u16())]; d.soundRange = r.u8(); }
     else if (op === 135 || op === 136) { const idx = r.u8(), cur = n16(r.u16()); if (idx < 5) d.cursors[idx] = cur; }
     else if (op === 137) d.attackCursor = n16(r.u16());
-    else if (op === 140) d.byte140 = r.u8();
+    else if (op === 140) d.soundVolume = r.u8();
     else if (op === 141) d.flag141 = true;
     else if (op === 143) d.flag143 = true;
     else if (op >= 150 && op < 155) { const t = r.text(); d.options[op - 150] = members ? t : null; }
@@ -150,7 +152,7 @@ export function decodeNpcType(id: number, data: Uint8Array, members = true): Npc
     else if (op === 160) { const n = r.u8(); d.list160 = []; for (let i = 0; i < n; i++) d.list160.push(r.u16()); }
     else if (op === 162) d.flag162 = true;
     else if (op === 163) d.byte163 = r.u8();
-    else if (op === 164) d.pair164 = [r.u16(), r.u16()];
+    else if (op === 164) d.soundRate = [r.u16(), r.u16()];
     else if (op === 249) {
       d.params ??= new Map();
       for (let n = r.u8(); n > 0; n--) { const str = r.u8() === 1; const key = r.u24(); d.params.set(key, str ? r.text() : r.i32()); }

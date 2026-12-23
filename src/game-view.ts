@@ -35,6 +35,7 @@ import { ClickCross } from './overlays/clickcross.ts';
 import { GameCamera } from './camera/gameCamera.ts';
 import { applyCameraPacket } from './camera/packets.ts';
 import { getAudio } from './audio/index.ts';
+import { AmbientScene } from './audio/ambientScene.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows, TILE_OFFSET as HINT_TILE_OFFSET } from './effects/hintarrow.ts';
 import { setPathingHost, pathingHost, drawnPath, type PathingHost } from './plugins/pathing.ts';
@@ -427,13 +428,15 @@ export class GameView {
     const stream = this.stream = new RegionStreamer(scene, world);
     (window as any).__stream = stream;
     stream.cameraYaw = () => scene.getCamera().yaw;
+    const audio = getAudio(), ambient = this.ambient = audio ? new AmbientScene(audio, scene.data, scene.actors, world) : undefined;
     stream.onSquare = (sx, sy, what) => {
+      if (what === 'loaded') void ambient?.refreshSquare(sx, sy).catch(e => console.debug('ambient sounds skipped', sx, sy, (e as Error).message)); else ambient?.removeSquare(sx, sy);
       if (what === 'loaded') { void this.buildMinimapSquare(sx, sy); void this.picker?.prepareSquare(sx, sy).catch(() => {}); }
       else { this.minimapTiles.delete((sx << 8) | sy); this.minimapIcons.delete((sx << 8) | sy); this.minimapIconRev++; }
     };
-    world.onObject = o => stream.objectChanged(o);
-    world.onZoneClear = (x, y, plane) => stream.zoneCleared(x, y, plane);
-    world.onVar = (kind, id) => { void stream.varChanged(kind, id); };
+    world.onObject = o => { stream.objectChanged(o); ambient?.changed(o.x, o.y); };
+    world.onZoneClear = (x, y, plane) => { stream.zoneCleared(x, y, plane); ambient?.changed(x, y); };
+    world.onVar = (kind, id) => { void stream.varChanged(kind, id); ambient?.varChanged(); };
     this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
@@ -482,6 +485,8 @@ export class GameView {
     }
   }
   private off2?: () => void;
+  /** Scenery and NPC ambience (src/audio/ambientScene.ts). */
+  private ambient?: AmbientScene;
   private minimapPlane = 0;
   /** Minimap tile of one streamed square (drawn for the player's plane; rebuilt when the plane changes). */
   private async buildMinimapSquare(sx: number, sy: number) {
@@ -511,6 +516,7 @@ export class GameView {
     this.frameDt = dt;
     if (this.gate.mode !== 'none') this.gateCheck();
     this.gateSync();
+    this.ambient?.frame(performance.now());
     if (this.scene?.frozen) return; // overlays stay with the held picture
     this.hitsplats.frame(performance.now());
     this.headIcons.frame();
@@ -652,5 +658,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.ambient?.dispose(); this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

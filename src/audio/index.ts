@@ -2,6 +2,7 @@
 import { AudioEngine } from "./engine";
 import type { AudioCache } from "./bank";
 import { audio623 } from "../ui/audio";
+import { budget } from "../render/budget";
 
 export { AudioEngine } from "./engine";
 let engine: AudioEngine | null = null;
@@ -18,6 +19,7 @@ export interface LoginLike {
 export function installAudio(cache: AudioCache, login?: LoginLike): AudioEngine {
     if (engine) return engine;
     engine = new AudioEngine(cache);
+    if (budget.lowMemory) engine.bank.sampleBudget = 12 << 20;
     if (login) {
         // volumes: the login screen's preference store and the engine stay in step (either side may change them)
         for (const getter of [6118, 6119, 6120, 6142, 6143, 6117]) audio623.applyGetter(getter, login.pref(getter));

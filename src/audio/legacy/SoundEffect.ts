@@ -58,7 +58,7 @@ export class SoundEffect {
         return delay;
     }
 
-    private mix(): Int8Array {
+    private *mix(): Generator<void, Int8Array> {
         let duration = 0;
         for (let i = 0; i < 10; i++) {
             const instrument = this.instruments[i];
@@ -76,7 +76,7 @@ export class SoundEffect {
             if (!instrument) continue;
             const soundLength = Math.floor((instrument.duration * 22050) / 1000);
             const delay = Math.floor((instrument.offset * 22050) / 1000);
-            const samples = instrument.synthesize(soundLength, instrument.duration);
+            const samples = yield* instrument.synthesize(soundLength, instrument.duration);
             for (let sample = 0; sample < soundLength; sample++) {
                 const idx = (sample + delay) | 0;
                 if (idx >= mixed.length) break;
@@ -91,7 +91,15 @@ export class SoundEffect {
     }
 
     toRawSound(): RawSoundData {
-        const samples = this.mix();
+        const steps = this.toRawSoundSteps();
+        let step = steps.next();
+        while (!step.done) step = steps.next();
+        return step.value;
+    }
+
+    /** The same, for callers that spread the synthesis over several tasks; one at a time (static work buffers). */
+    *toRawSoundSteps(): Generator<void, RawSoundData> {
+        const samples = yield* this.mix();
         const startSample = Math.floor((this.start * 22050) / 1000);
         const endSample = Math.floor((this.end * 22050) / 1000);
 

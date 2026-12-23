@@ -192,6 +192,24 @@ export interface LocType {
   mapFunction: number;
   /** fga.pb (opcode 102): map-scene id drawn on the minimap instead of wall lines, -1 = none; fga.Sb (opcode 97) rotates it by fga.k (opcode 101). */
   mapScene: number; mapSceneRotates: boolean; mapSceneRotation: number;
+  /** Ambient sound (opcodes 78 / 79 / 104 / 168 / 169 / 173), null = the type has none of its own; see LocSound. */
+  sound: LocSound | null;
+}
+
+/** Ambient sound fields of a loc type (client `fga`, consumed by `cc.a` / `qn.b` / `kga.a`; src/audio/ambient.ts). */
+export interface LocSound {
+  /** Opcode 78 (Tb): sound that loops while the player is in range, -1 = none. */
+  loop: number;
+  /** Opcodes 78 / 79 (ob): audible range in tiles. */
+  range: number;
+  /** Opcode 79 (nb, Kb, v): sounds played one at a time at random intervals of [minDelay, maxDelay) client cycles; null = none. */
+  random: number[] | null; minDelay: number; maxDelay: number;
+  /** Opcode 104 (yb): volume 0..255, default 255. */
+  volume: number;
+  /** Opcodes 168 (Ab) / 169 (X): the loop / the random sounds are Vorbis samples (archive 14) instead of synthesised effects (archive 4). */
+  loopVorbis: boolean; randomVorbis: boolean;
+  /** Opcode 173 (Ib, sb): playback rate range, 256 = normal. */
+  rateMin: number; rateMax: number;
 }
 
 /** Revision-623 loc decoder (`fga`): the opcode table of tsps `LocType.decodeOpcode623`. */
@@ -199,7 +217,8 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   const r = new SceneReader(data);
   const t: LocType = { id, name: 'null', types: null, models: [], sizeX: 1, sizeY: 1, ambient: 0, contrast: 0, mergeNormals: false, isRotated: false, clipped: true,
     contourType: 0, contourParam: 0, decorDisplacement: 16, recolorFrom: [], recolorTo: [], retextureFrom: [], retextureTo: [],
-    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true, mapFunction: -1, mapScene: -1, mapSceneRotates: false, mapSceneRotation: 0 };
+    scaleX: 128, scaleY: 128, scaleZ: 128, offsetX: 0, offsetY: 0, offsetZ: 0, interactType: -1, seqId: -1, transformVarbit: -1, transformVarp: -1, transforms: null, solid: true, nonSolidClip: false, actions: [null, null, null, null, null], castsShadow: true, mapFunction: -1, mapScene: -1, mapSceneRotates: false, mapSceneRotation: 0, sound: null };
+  const sound: LocSound = { loop: -1, range: 0, random: null, minDelay: 0, maxDelay: 0, volume: 255, loopVorbis: false, randomVorbis: false, rateMin: 256, rateMax: 256 };
   const u16 = () => r.u16();
   const bank = (keep: boolean) => {
     const n = r.u8(), types: number[] = [], models: number[][] = [];
@@ -208,7 +227,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
   };
   for (;;) {
     const op = r.u8();
-    if (op === 0) return t;
+    if (op === 0) { if (sound.loop !== -1 || sound.random) t.sound = sound; return t; }
     if (op === 1) bank(true);
     else if (op === 5) { bank(true); bank(false); }
     else if (op === 2) t.name = r.text();
@@ -244,16 +263,17 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
       for (let i = 0; i <= n; i++) { const v = u16(); t.transforms.push(v === 65535 ? -1 : v); }
       t.transforms.push(fallback);
     }
-    else if (op === 78) r.take(3);
-    else if (op === 79) { r.take(5); r.take(r.u8() * 2); }
+    else if (op === 78) { sound.loop = u16(); sound.range = r.u8(); }
+    else if (op === 79) { sound.minDelay = u16(); sound.maxDelay = u16(); sound.range = r.u8(); sound.random = []; for (let n = r.u8(); n > 0; n--) sound.random.push(u16()); }
     else if (op === 81) { t.contourType = 2; t.contourParam = r.u8() * 256; } // fga.tb = 2, fga.V = u8 * 256
     else if (op === 88) t.castsShadow = false;
-    else if (op === 82 || op === 91 || op === 89 || op === 98 || op === 168 || op === 169 || op === 103 || op === 105) { /* flags */ }
+    else if (op === 82 || op === 91 || op === 89 || op === 98 || op === 103 || op === 105) { /* flags */ }
     else if (op === 93) { t.contourType = 3; t.contourParam = r.u16(); } // fga.V = u16: footprint/clamp bytes of the tilt contour
     else if (op === 94) t.contourType = 4;
     else if (op === 95) { t.contourType = 5; t.contourParam = r.i16(); }
     else if (op === 99 || op === 100) r.take(3);
-    else if (op === 101) t.mapSceneRotation = r.u8(); else if (op === 104) r.u8();
+    else if (op === 101) t.mapSceneRotation = r.u8(); else if (op === 104) sound.volume = r.u8();
+    else if (op === 168) sound.loopVorbis = true; else if (op === 169) sound.randomVorbis = true;
     else if (op === 107) { t.mapFunction = r.u16(); if (t.mapFunction === 65535) t.mapFunction = -1; }
     else if (op === 102) { t.mapScene = r.u16(); if (t.mapScene === 65535) t.mapScene = -1; }
     else if (op === 106) r.take(r.u8() * 3);
@@ -262,7 +282,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 163) r.take(4);
     else if (op === 164 || op === 165 || op === 166 || op === 167) r.take(2);
     else if (op === 170 || op === 171) r.smart();
-    else if (op === 173) r.take(4);
+    else if (op === 173) { sound.rateMin = u16(); sound.rateMax = u16(); }
     else if (op === 249) { for (let n = r.u8(); n--;) { const str = r.u8(); r.take(3); if (str) r.text(); else r.take(4); } }
     else throw new Error(`loc ${id}: unsupported opcode ${op}`);
   }

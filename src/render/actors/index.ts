@@ -13,8 +13,10 @@ import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels } from './defs.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
+import type { Gait } from '../../audio/ambient.ts';
+import type { NpcType } from '../../defs/npc.ts';
 import { Animations, faceLabelsOf, frameHasAlpha, poseModel, skinLabels, type AlphaPose, type Bas, type Frame, type PoseMerge, type Seq } from './anim.ts';
-import { ActorMotion, NO_BAS, basSeqs, type MotionEnv, type MoveEvent } from './motion.ts';
+import { ActorMotion, NO_BAS, basSeqs, gaitOf, type MotionEnv, type MoveEvent } from './motion.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
 
@@ -505,6 +507,17 @@ export class ActorSystem {
 
   /** Tile position currently rendered for an actor (interpolated), for overlays such as hit splats and names. */
   positionOf(id: string | number): { x: number; y: number } | undefined { const e = this.entries.get(id); return e && { x: e.x, y: e.y }; }
+  /** NPC definition with its form resolved from the live variables (null = invisible now). */
+  async resolveNpcType(id: number): Promise<{ type: NpcType | null; multi: boolean }> {
+    const r = await this.models.resolveNpcId(id, this.vars);
+    return { type: r.id < 0 ? null : await this.models.npcType(r.id), multi: r.multi };
+  }
+  /** Where an actor makes its ambient sound (src/audio/ambient.ts): centre and size in 1/512 tiles, and its gait (ug.a). False if the actor is unknown. */
+  soundPose(id: string | number, out: { r: number; s: number; size: number; gait: Gait }): boolean {
+    const m = this.entries.get(id)?.motion; if (!m) return false;
+    out.r = m.r; out.s = m.s; out.size = m.size << 8; out.gait = gaitOf(m.bas, m.seq, m.idle);
+    return true;
+  }
   /** NPC head icon index (definition opcode 102, after transforms), or undefined. */
   headIconOf(id: string | number): number | undefined { return this.entries.get(id)?.headIcon; }
   /** Custom health-bar / timer-bar sprite groups (-1 = default) and the NPC/render-animation overrides for an actor. */
