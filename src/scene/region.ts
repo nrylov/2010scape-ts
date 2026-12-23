@@ -441,12 +441,20 @@ export class SceneData {
   }
   environment(sx: number, sy: number): RegionEnvironment { return this.terrainSync.get((sx << 8) | sy)?.env ?? DEFAULT_ENV; }
   /**
-   * Bilinear ground height in scene units at a fractional world position (1 tile = 128 units) for `viewPlane` (the player's floor; a tile whose
-   * plane-1 flag marks a bridge deck uses the plane above, client tda.a).
+   * Bilinear ground height in scene units at a fractional world position (1 tile = 128 units) for `viewPlane` (the player's floor). Client
+   * tda.a: the flag of the tile the point is on picks ONE heightmap (the plane above on a bridge deck) and all four corners come from it. The
+   * neighbours' flags do not matter: blending per corner sinks everything on the outer row of a deck towards the river bed.
+   * `tileX, tileY` name the tile when the point is one of its edges / corners (tile outlines); the default is the tile containing the point.
    */
-  groundHeight(worldX: number, worldZ: number): number {
-    const tx = Math.floor(worldX / TILE), ty = Math.floor(worldZ / TILE), fx = worldX - tx * TILE, fy = worldZ - ty * TILE, vp = this.viewPlane;
-    const h = (x: number, y: number) => this.height(vp < 3 && this.bridged(x, y) ? vp + 1 : vp, x, y);
+  groundHeight(worldX: number, worldZ: number, tileX = Math.floor(worldX / TILE), tileY = Math.floor(worldZ / TILE)): number {
+    return this.surfaceHeight(this.surfacePlane(tileX, tileY), worldX, worldZ);
+  }
+  /** The heightmap entities on a tile of `viewPlane` stand on: the plane above under a plane-1 bridge flag (client tda.a, kga: k.w). */
+  surfacePlane(x: number, y: number): number { const vp = this.viewPlane; return vp < 3 && this.bridged(x, y) ? vp + 1 : vp; }
+  /** Bilinear height of one plane's heightmap, whatever the bridge flags say (client i.a). */
+  surfaceHeight(plane: number, worldX: number, worldZ: number): number {
+    const tx = Math.floor(worldX / TILE), ty = Math.floor(worldZ / TILE), fx = worldX - tx * TILE, fy = worldZ - ty * TILE;
+    const h = (x: number, y: number) => this.height(plane, x, y);
     return ((h(tx, ty) * (TILE - fx) + h(tx + 1, ty) * fx) * (TILE - fy) + (h(tx, ty + 1) * (TILE - fx) + h(tx + 1, ty + 1) * fx) * fy) / (TILE * TILE);
   }
   bridged(x: number, y: number): boolean { return (this.field('settings', 1, x, y) & 2) !== 0; }

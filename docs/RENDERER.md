@@ -40,6 +40,11 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   flagged tile on the camera -> player line) hides those tiles plus a 1-tile fringe on every level above the player's plane. Every triangle carries its tile tag
   (`VertexWriter.tag`), cells containing hidden tiles draw from a filtered element buffer (`MeshCell.idx`), swapped per batch when the set changes.
   `SceneRenderer.roofRemoval` toggles it. `groundHeight` follows `data.viewPlane` (player plane) so actors/picking/camera stand on upper floors.
+- Bridges (`SceneData.groundHeight`, client `tda.a`): the plane-1 flag 2 of the tile a point is ON picks one heightmap (plane + 1) for all four corners; neighbour flags are
+  never mixed in (that sank everything on the outer row of a deck half way to the river bed). Actors, spot animations, projectiles, overlays (`tileToScreen`), picking and
+  camera all go through it. Points on a tile's far edge belong to the next tile: outlines pass the tile (`tileToScreen(x, y, h, tile)`). Item piles sample their whole
+  footprint on the pile tile's plane (`surfacePlane` / `surfaceHeight`, client `k.w`). Loc and terrain meshing (main thread and workers) uses raw plane heights.
+  Tests: `tests/bridge-height.test.ts`, `tests/bridge-flow.ts` (Lumbridge and Barbarian Village).
 - Instanced regions (`src/scene/dynamic.ts`): the 4x13x13 chunk templates (plane<<24 | chunkX<<14 | chunkY<<3 | rotation<<1, index (plane*13+cx)*13+cy) compose terrain
   (rotation-aware tile copy, overlay rotation + chunk rotation) and loc placements (footprint-aware rotation) per destination square; squares are rebuilt in place when
   their template signature changes (Dungeoneering room reveals do not flicker). Outside the composed squares the instanced scene is void (`SceneData.dynamicMode`).

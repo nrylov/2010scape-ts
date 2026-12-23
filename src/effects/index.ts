@@ -257,7 +257,9 @@ export class EffectSystem {
       for (const m of pile.models) m?.free();
       // k.a: the models are tilted onto the terrain under their footprint (corners at +-V, V = largest model radius) and lifted so no corner sinks
       let V = 0; for (const m of models) if (m.tpl) { const b = m.tpl.base; for (let i = 0; i < b.x.length; i++) V = Math.max(V, Math.abs(b.x[i]), Math.abs(b.z[i])); }
-      const cx = pile.x * 128 + 64, cz = pile.y * 128 + 64, g = (x: number, z: number) => -this.scene.data.groundHeight(x, z);
+      // the whole footprint is sampled on the heightmap of the pile's own tile (k.w: the plane above on a bridge deck)
+      const data = this.scene.data, on = data.surfacePlane(pile.x, pile.y);
+      const cx = pile.x * 128 + 64, cz = pile.y * 128 + 64, g = (x: number, z: number) => -data.surfaceHeight(on, x, z);
       const h11 = g(cx - V, cz - V), h14 = g(cx + V, cz - V), h17 = g(cx - V, cz + V), h20 = g(cx + V, cz + V), centre = g(cx, cz);
       const rise = V > 0 ? Math.atan2(Math.max(h20, h17) - Math.max(h11, h14), 2 * V) : 0, roll = V > 0 ? Math.atan2(Math.max(h20, h14) - Math.min(h11, h17), 2 * V) : 0;
       const lift = Math.max(h20 + h11, h14 + h17) / 2 - centre;

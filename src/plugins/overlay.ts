@@ -3,21 +3,21 @@ import type { PluginManager } from './manager.ts';
 
 /** The scene functions the overlay needs (SceneRenderer satisfies this). */
 export interface OverlayScene {
-  tileToScreen(tileX: number, tileY: number, height?: number): { x: number; y: number } | undefined;
+  tileToScreen(tileX: number, tileY: number, height?: number, tile?: { x: number; y: number }): { x: number; y: number } | undefined;
   actors: { headOf(id: string, out: { x: number; y: number; top: number }): boolean };
 }
 export const actorId = (a: ActorRef) => a.local ? 'self' : a.kind === 'npc' ? `n${a.index}` : `p${a.index}`;
 
 /** Builds the per-frame graphics object. `toNative` converts the scene's CSS-pixel projection to overlay pixels. */
 export function makeGraphics(ctx: CanvasRenderingContext2D, width: number, height: number, scene: OverlayScene, toNative: number): OverlayGraphics {
-  const p = (x: number, y: number, h = 0) => { const r = scene.tileToScreen(x, y, h); return r && { x: r.x * toNative, y: r.y * toNative }; };
+  const p = (x: number, y: number, h = 0, tile?: { x: number; y: number }) => { const r = scene.tileToScreen(x, y, h, tile); return r && { x: r.x * toNative, y: r.y * toNative }; };
   const head = { x: 0, y: 0, top: 0 };
   const g: OverlayGraphics = {
     ctx, width, height,
     tileToScreen: p,
     tileCenterToScreen: (x, y, h = 0) => p(x + 0.5, y + 0.5, h),
     tilePolygon(x, y) {
-      const pts = [p(x, y), p(x + 1, y), p(x + 1, y + 1), p(x, y + 1)];
+      const t = { x: Math.floor(x), y: Math.floor(y) }, pts = [p(x, y, 0, t), p(x + 1, y, 0, t), p(x + 1, y + 1, 0, t), p(x, y + 1, 0, t)];
       return pts.every(Boolean) ? pts as { x: number; y: number }[] : undefined;
     },
     actorToScreen(a, part = 'head') {

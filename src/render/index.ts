@@ -370,9 +370,10 @@ export class SceneRenderer {
     const height = this.canvas.clientHeight || this.canvas.height;
     return { viewProj: this.viewProj, width: this.canvas.clientWidth || this.canvas.width, height, near: 20, focal: this.proj[5] * height / 2, plane: this.plane };
   }
-  /** World position (fractional tile coordinates; height in scene units above ground, default 0) -> canvas CSS pixels, or undefined when behind the camera. */
-  tileToScreen(tileX: number, tileY: number, height = 0): { x: number; y: number } | undefined {
-    const g = -this.data.groundHeight(tileX * 128, tileY * 128), m = this.viewProj;
+  /** World position (fractional tile coordinates; height in scene units above ground, default 0) -> canvas CSS pixels, or undefined when behind the camera.
+   *  `tile`: the tile whose ground is meant when the position is on its edge (outlines: the far corners of a bridge tile are on the deck). */
+  tileToScreen(tileX: number, tileY: number, height = 0, tile?: { x: number; y: number }): { x: number; y: number } | undefined {
+    const g = -this.data.groundHeight(tileX * 128, tileY * 128, tile?.x, tile?.y), m = this.viewProj;
     const x = tileX * 128, y = g + height, z = -tileY * 128;
     const cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13], cw = m[3] * x + m[7] * y + m[11] * z + m[15];
     if (cw <= 0) return undefined;

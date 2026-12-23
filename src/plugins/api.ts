@@ -179,8 +179,9 @@ export interface TextStyle { color?: string; font?: string; align?: CanvasTextAl
 export interface OverlayGraphics {
   readonly ctx: CanvasRenderingContext2D;
   readonly width: number; readonly height: number;
-  /** Projects a world tile position (fractional tiles allowed) at a height above the ground (scene units, 128 = 1 tile) to overlay pixels; undefined when behind the camera. */
-  tileToScreen(tileX: number, tileY: number, heightAboveGround?: number): { x: number; y: number } | undefined;
+  /** Projects a world tile position (fractional tiles allowed) at a height above the ground (scene units, 128 = 1 tile) to overlay pixels; undefined when behind the camera.
+   *  `tile` names the tile whose ground is meant when the position is on its edge or corner (matters on bridges); default: the tile containing it. */
+  tileToScreen(tileX: number, tileY: number, heightAboveGround?: number, tile?: { x: number; y: number }): { x: number; y: number } | undefined;
   /** Centre of a tile. */
   tileCenterToScreen(tileX: number, tileY: number, heightAboveGround?: number): { x: number; y: number } | undefined;
   /** The four ground corners of a tile (south-west first), undefined if any is behind the camera. */
