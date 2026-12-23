@@ -19,6 +19,7 @@ import { ViewportCommands } from './viewport';
 import { InterfaceItems } from './item-queries';
 import { InterfaceAssets } from './assets';
 import { measureText, wrapText } from './font';
+import { UiPreloader } from './preload';
 import { UI_MISC_OPS } from '../game/handlers/misc';
 import { applyExtraUiPacket } from './packetExtras';
 
@@ -47,6 +48,8 @@ export class NativeInterfaces {
   readonly commands: WidgetCommands;
   readonly viewport: ViewportCommands;
   private readonly vm: ClientScriptVm;
+  /** Fetches the groups of an interface in parallel as soon as its open packet arrives, ahead of the serial packet queue. */
+  readonly preloader: UiPreloader;
   private readonly extended: (opcode: number, secondary: boolean, stack: ScriptStacks) => boolean | Promise<boolean>;
   private readonly controller = new AbortController();
   private chain: Promise<unknown> = Promise.resolve();
@@ -62,8 +65,10 @@ export class NativeInterfaces {
   private readonly eventParams = new Map<number,{from:number;to:number;value:number}[]>();
   verification = 0;
   constructor(cache: ScriptCache, private readonly options: NativeInterfaceOptions) {
-    this.state = new InterfaceState(new WidgetRepository(cache)); this.configs = new InterfaceConfigs(cache); this.assets = new InterfaceAssets(cache); this.viewport = new ViewportCommands(this.state);
-    const scripts = new ScriptRepository(cache), itemQueries = new InterfaceItems(cache), items = new ItemModels(cache), queries = new InterfaceQueries(this.configs,options.game);
+    const widgets = new WidgetRepository(cache);
+    this.state = new InterfaceState(widgets); this.configs = new InterfaceConfigs(cache); this.assets = new InterfaceAssets(cache); this.viewport = new ViewportCommands(this.state);
+    const scripts = new ScriptRepository(cache); this.preloader = new UiPreloader(cache,widgets,scripts);
+    const itemQueries = new InterfaceItems(cache), items = new ItemModels(cache), queries = new InterfaceQueries(this.configs,options.game);
     this.commands = new WidgetCommands(this.state,{item:id => items.definition(id),settings:widget => this.settings(widget),resizeEvent:widget => {
       const depth = this.depth + 1;
       if (depth > 10) throw new Error('Native resize event depth exceeded');
@@ -303,6 +308,8 @@ export class NativeInterfaces {
   packet(opcode: number, bytes: Uint8Array): Promise<boolean> {
     if (!this.handles(opcode)) return Promise.resolve(false);
     const body = bytes.slice();
+    if (opcode === ServerOp.IfOpenSub) void this.preloader.open(new Reader(body).le16());
+    else if (opcode === ServerOp.IfOpenTop) { const r = new Reader(body); r.sub8(); void this.preloader.open(r.add16()); }
     return this.enqueue(async () => {
       const r = new Reader(body), counter = (value: number) => { this.verification = value + 1 & 65535; };
       switch (opcode) {

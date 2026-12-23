@@ -17,6 +17,7 @@ import type { SceneCache } from "../scene/region.ts";
 import { COULD_NOT_CONNECT, LobbyClient, LoginRefused } from "./lobbyClient.ts";
 import { ConnectionLostOverlay } from "./overlay.ts";
 import { systemUpdate } from "./systemUpdate.ts";
+import { UiPreloader } from "../ui/preload.ts";
 import { crumbPhase } from "../debug/crumb.ts";
 
 export interface FlowOptions {
@@ -52,6 +53,8 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     // The 20 ms client clock: system-update countdown.
     setInterval(() => systemUpdate.tick(), 20);
 
+    /** The game frame's interfaces, scripts, sprites and fonts are fetched while the player is in the lobby (or while a direct login is answered). */
+    const preloadGame = () => { const p = new UiPreloader(o.cache); (window as any).__uiPreload = p; void p.gameFrame(); };
     const closeLobby = () => { const l = lobby; lobby = undefined; login.session.requestWorldList = undefined; l?.close(); };
     const errorOf = (e: unknown) => e instanceof LoginRefused ? { code: e.code, extra: e.extra } : { code: COULD_NOT_CONNECT, extra: 0 };
 
@@ -74,6 +77,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             client.onClose = () => { if (lobby === client) void toLogin({ code: COULD_NOT_CONNECT }); };
             await login.showLobby(client.details);
             crumbPhase('lobby');
+            preloadGame();
             client.requestWorldList();
         } catch (e) {
             const err = errorOf(e);
@@ -85,6 +89,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     /** World login (type 16): directly from the title (5600) or from the lobby (5612). */
     const worldLogin = (username: string, password: string, fromLobby: boolean) => {
         crumbPhase('world-login');
+        if (!fromLobby) preloadGame();
         const view: { current?: GameView } = {};
         const session = openGameSession(o.url, username, password, o.key, 1, { onLost: () => void reconnect(session, view.current!) });
         // The login block must already carry the title frame's mode and size so the server opens the right top level (no flash).

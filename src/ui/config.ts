@@ -54,7 +54,7 @@ export class InterfaceConfigs {
   private remember<T>(key: string, load: () => Promise<T>): Promise<T> {
     let result = this.entries.get(key) as Promise<T> | undefined;
     if (result) { this.entries.delete(key); this.entries.set(key, result); return result; }
-    result = load(); if (this.entries.size >= 256) this.entries.delete(this.entries.keys().next().value!);
+    result = load(); if (this.entries.size >= 1024) this.entries.delete(this.entries.keys().next().value!);
     this.entries.set(key, result); result.catch(() => { if (this.entries.get(key) === result) this.entries.delete(key); }); return result;
   }
   private async file(archive: number, group: number, file: number) {

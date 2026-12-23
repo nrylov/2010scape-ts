@@ -110,6 +110,19 @@ export class CacheRepository {
   private residentBytes = 0;
   /** decoded bytes the group cache keeps resident per repository (main.ts / the scene workers set it from the memory budget) */
   static groupByteLimit = 128 << 20;
+  /** and at most this many groups (interface groups are tiny: the game frame alone touches ~900 of them; the byte limit is what bounds memory) */
+  static groupCountLimit = 256;
+  /** Puts the raw container into the persistent store (nothing is decoded or kept in memory); no-op without a store. */
+  async prefetch(archive: number, group: number): Promise<void> {
+    if (!this.store || this.storeStalled) return;
+    const entry = (await this.table(archive)).groups.get(group); if (!entry) return;
+    await this.fetchRaw(archive, group, entry);
+  }
+  private fetchRaw(archive: number, group: number, entry: { crc: number; version: number; whirlpool?: Uint8Array | null }) {
+    const failed = () => new Error(`Cache group ${archive}:${group} checksum failed`);
+    return this.fetchVerified(archive, group, entry.crc, entry.version, raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw failed(); },
+      raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc) throw failed(); });
+  }
   private dropGroup(k: string) { this.groups.delete(k); const n = this.groupBytes.get(k); if (n !== undefined) { this.groupBytes.delete(k); this.residentBytes -= n; if (this.main) { cacheBytes.groups--; cacheBytes.bytes -= n; } } }
   files(archive: number, group: number, key?: readonly number[]): Promise<Map<number, Uint8Array>> {
     const cacheKey = `${archive}:${group}:${key?.join(',') ?? ''}`;
@@ -119,8 +132,7 @@ export class CacheRepository {
       result = (async () => {
         const table = await this.table(archive), entry = table.groups.get(group);
         if (!entry) throw new Error(`Cache group ${cacheKey} is absent`);
-        const raw = await this.fetchVerified(archive, group, entry.crc, entry.version, raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc || entry.whirlpool && !same(time('cache.whirlpool', () => whirlpool(raw)), entry.whirlpool)) throw new Error(`Cache group ${cacheKey} checksum failed`); },
-          raw => { if (time('cache.crc32', () => crc32(raw)) !== entry.crc) throw new Error(`Cache group ${cacheKey} checksum failed`); });
+        const raw = await this.fetchRaw(archive, group, entry);
         let bytes = raw;
         if (key && (key.length !== 4 || key.some(k => !Number.isInteger(k) || k < -2147483648 || k > 4294967295))) throw new Error('Invalid map XTEA key');
         if (key?.some(k => k !== 0)) {
@@ -132,7 +144,7 @@ export class CacheRepository {
         }
         const plain = await decodeContainer(bytes); return time('cache.split', () => splitGroup(plain, entry.files));
       })();
-      if (this.groups.size >= 256) this.dropGroup(this.groups.keys().next().value!);
+      while (this.groups.size >= CacheRepository.groupCountLimit) this.dropGroup(this.groups.keys().next().value!);
       this.groups.set(cacheKey, result); result.catch(() => this.groups.delete(cacheKey));
       if (this.accounting) result.then(m => { if (this.groups.get(cacheKey) !== result) return; let n = 0; for (const f of m.values()) n += f.byteLength; this.groupBytes.set(cacheKey, n); this.residentBytes += n; if (this.main) { cacheBytes.groups++; cacheBytes.bytes += n; }
         // bounded in bytes too (decoded copies are re-read from the store on demand): oldest groups go first, never the one just loaded

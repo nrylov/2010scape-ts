@@ -14,6 +14,7 @@ import { setSliceBudget } from '../scene/sched.ts';
 import { budget, setLowMemory } from '../render/budget.ts';
 import { TextureSource } from '../render/texture-source.ts';
 import { bunzip2 } from '../cache/bzip2.ts';
+import { createStorageHost } from '../cache/storage-host.ts';
 import { CacheConnection } from '../net/js5.ts';
 import { wireContour, type BuildState, type FromWorker, type ToWorker, type WireAnim, type WireBuild, type WireContour } from './scene-wire.ts';
 
@@ -21,6 +22,8 @@ import { wireContour, type BuildState, type FromWorker, type ToWorker, type Wire
 const prof: Record<string, number> = {};
 (globalThis as { __perf?: unknown }).__perf = { add(name: string, ms: number) { prof[name] = (prof[name] ?? 0) + ms; } };
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
+/** WebKit: the persistent store lives in this worker too (src/workers/shared.ts); idle elsewhere */
+const storage = createStorageHost((m, transfer = []) => post({ t: 'storage', m }, transfer));
 // nothing else runs in this thread: long slices (yields still let raw-container responses in)
 setSliceBudget(40);
 
@@ -129,7 +132,10 @@ post({ t: 'hello' }); // started (the pool's startup watchdog)
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
+    // the page's own cache reads queue here: builds yield more often than in a worker that only meshes
+    case 'storage': if (m.m.t === 'init') setSliceBudget(8); void storage.handle(m.m); break;
     case 'init': {
+      post({ t: 'hello' }); // a worker started earlier by the storage already said hello to nobody
       setLowMemory(!!m.lowMemory, m.lean ?? 0);
       CacheRepository.groupByteLimit = m.lowMemory ? 16 << 20 : 64 << 20;
       const viaMain = (archive: number, group: number) => new Promise<Uint8Array>((resolve, reject) => { const id = ++rawId; rawWait.set(id, { resolve, reject }); post({ t: 'raw', id, archive, group }); });
@@ -143,8 +149,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       // the persistent store lives on the main thread (see CacheRepository.remote): lookups / writes are messages
       const store: GroupStore | null = m.store && !m.nocache ? {
         stats: { hits: 0, misses: 0, writes: 0, errors: 0 },
-        get: (archive, group, crc, version) => new Promise<Uint8Array | undefined>(resolve => { const id = ++rawId; storeWait.set(id, resolve); post({ t: 'sget', id, archive, group, crc, version }); }),
-        put: (archive, group, crc, raw, version) => { const copy = raw.slice(); post({ t: 'sput', archive, group, crc, version, raw: copy }, [copy.buffer]); },
+        get: (archive, group, crc, version) => storage.open ? storage.read(archive, group, version) : new Promise<Uint8Array | undefined>(resolve => { const id = ++rawId; storeWait.set(id, resolve); post({ t: 'sget', id, archive, group, crc, version }); }),
+        put: (archive, group, crc, raw, version) => { if (storage.open) { void storage.handle({ t: 'put', archive, group, version, raw }); return; } const copy = raw.slice(); post({ t: 'sput', archive, group, crc, version, raw: copy }, [copy.buffer]); },
       } : null;
       repo = new CacheRepository(source, m.key, store);
       ready = repo.initialise(); ready.catch(() => {});

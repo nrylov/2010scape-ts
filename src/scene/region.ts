@@ -23,6 +23,8 @@ import type { Material, MaterialTable } from './materials.ts';
 export interface SceneCache {
   table(archive: number): Promise<ReferenceTable>;
   files(archive: number, group: number, xteaKey?: readonly number[]): Promise<Map<number, Uint8Array>>;
+  /** puts a group's raw container into the persistent store without decoding it (CacheRepository.prefetch) */
+  prefetch?(archive: number, group: number): Promise<void>;
   /** raw-container transport for the scene workers (CacheRepository.remote); absent = meshing stays on the main thread */
   remote?(): { source: import('../cache/repository.ts').GroupSource; key: import('../cache/repository.ts').PublicKey; store?: import('../cache/store.ts').GroupStore };
 }
@@ -229,6 +231,18 @@ export class SceneData {
   private groupFor(prefix: string, sx: number, sy: number) {
     if (!this.mapTable) { const p = this.mapTable = this.cache.table(5); p.catch(() => { if (this.mapTable === p) this.mapTable = undefined; }); }
     return this.mapTable.then(t => t.names.get(nameHash(`${prefix}${sx}_${sy}`)));
+  }
+  private warmed = new Set<number>();
+  /**
+   * Fetches the raw map files (terrain and locs) of squares into the persistent store, a few at a time. Loc files are encrypted and their
+   * keys arrive with the region packet, so nothing is decoded or kept in memory here.
+   */
+  warmMapFiles(squares: readonly number[]) {
+    if (!this.cache.prefetch) return;
+    const list = squares.filter(sq => !this.warmed.has(sq) && (sq >> 8) >= 0 && (sq & 255) >= 0); for (const sq of list) this.warmed.add(sq);
+    void limited(list.flatMap(sq => [[sq, 'm'], [sq, 'l']] as const), 4, async ([sq, prefix]) => {
+      try { const g = await this.groupFor(prefix, sq >> 8, sq & 255); if (g !== undefined) await this.cache.prefetch!(5, g); } catch { this.warmed.delete(sq); }
+    });
   }
   /** In an instanced region only the composed destination squares exist; everything else is void (the client loads nothing but the templates). */
   dynamicMode = false;

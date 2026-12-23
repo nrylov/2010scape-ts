@@ -79,6 +79,7 @@ export class RegionStreamer {
     const px = w.x >> 6, py = w.y >> 6;
     if (px !== this.px || py !== this.py) { this.px = px; this.py = py; this.scene.setEnvironment(px, py); }
     if (RegionStreamer.nearOnly && this.applied !== null && (Math.abs(w.x - this.nearX) >= 4 || Math.abs(w.y - this.nearY) >= 4)) { this.nearX = w.x; this.nearY = w.y; void this.topUpNear(); }
+    if (px !== this.warmX || py !== this.warmY) { this.warmX = px; this.warmY = py; this.warmAround(); }
     const rb = w.lastRebuild;
     if (rb !== this.seen || (!rb && !this.seen && this.target.size === 0)) {
       this.seen = rb;
@@ -91,17 +92,60 @@ export class RegionStreamer {
    * others follow as the player walks into range (topUpNear), instead of the whole 104x104 region at once.
    */
   static nearOnly = false;
+  /**
+   * Lean mode: squares kept at most: what a player at a square corner sees (radius 28) and what the iPhone was seen to survive (docs/RENDERER.md).
+   * Squares ahead only use free room, made by dropping the farthest squares out of view. (Without the cap a walk accumulated 7.)
+   */
+  static leanMaxSquares = 4;
+  /** Lean mode: a square is loaded once the player, moved this many tiles along the walking direction, would see it (~4 s of running). */
+  static readonly LEAD_TILES = 14;
   private nearX = 0; private nearY = 0;
   private loadInputs?: (list: number[]) => Promise<void>;
+  /** lean squares whose inputs are being fetched (not queued twice) */
+  private claimed = new Set<number>();
+  /** in view now, or (lean) in view soon in the walking direction */
+  private wanted(sq: number): boolean {
+    const w = this.src, sx = sq >> 8, sy = sq & 255, r = this.radius();
+    if (squareDistance(sx, sy, w.x, w.y) <= r) return true;
+    const h = Math.hypot(this.headX, this.headY); if (!RegionStreamer.nearOnly || h < 1) return false;
+    const k = RegionStreamer.LEAD_TILES / h;
+    return squareDistance(sx, sy, w.x + this.headX * k, w.y + this.headY * k) <= r;
+  }
+  private distance(sq: number) { return squareDistance(sq >> 8, sq & 255, this.src.x, this.src.y); }
   private async topUpNear() {
-    const w = this.src, list = [...this.target].filter(sq => !this.known.has(sq) && squareDistance(sq >> 8, sq & 255, w.x, w.y) <= this.radius());
+    const r = this.radius(), missing = [...this.target].filter(sq => !this.known.has(sq) && !this.claimed.has(sq) && this.wanted(sq)).sort((a, b) => this.distance(a) - this.distance(b));
+    const inView = missing.filter(sq => this.distance(sq) <= r), ahead = missing.slice(inView.length);
+    this.makeRoom(inView.length, sq => this.distance(sq) > r); // in view always loads
+    this.makeRoom(inView.length + ahead.length, sq => this.distance(sq) > r + 6 && !this.wanted(sq)); // ahead only replaces what is well out of view
+    const list = [...inView, ...ahead.slice(0, Math.max(0, RegionStreamer.leanMaxSquares - this.known.size - this.claimed.size - inView.length))];
     if (!list.length || !this.loadInputs) return;
-    for (const sq of list) this.known.add(sq); // claimed: a second call before the inputs arrive does not queue them twice
+    for (const sq of list) this.claimed.add(sq);
     const token = this.windowToken;
-    await this.loadInputs(list);
-    if (token !== this.windowToken) return;
-    for (const sq of list) this.known.delete(sq);
-    this.queueSquares(list, []); this.pump();
+    try { await this.loadInputs(list); } finally { for (const sq of list) this.claimed.delete(sq); }
+    if (token !== this.windowToken) { this.nearX = this.nearY = 0; return; } // the new window decides; look again on the next step
+    this.queueSquares(list.filter(sq => this.target.has(sq)), []); this.pump();
+  }
+  /** Lean mode: drops squares that `may` go, farthest first, until `count` more fit under the cap. */
+  private makeRoom(count: number, may: (sq: number) => boolean) {
+    const far = [...this.known].filter(may).sort((a, b) => this.distance(b) - this.distance(a));
+    while (this.known.size + this.claimed.size + count > RegionStreamer.leanMaxSquares && far.length) this.drop(far.shift()!);
+  }
+  private drop(sq: number) {
+    const data = this.scene.data, sx = sq >> 8, sy = sq & 255, live = this.target.has(sq) ? data.liveEntries(sx, sy) : undefined;
+    this.scene.removeSquare(sx, sy);
+    if (live) { // still in the server's window: it will not send the changed locs again, and neighbours still blend with its ground
+      data.setLiveEntries(sx, sy, live);
+      void data.terrain(sx, sy).then(t => { if (this.target.has(sq)) data.terrainSync.set(sq, t); }).catch(() => {});
+    } this.known.delete(sq); this.stats.evicted++;
+    for (let l = 0; l < 4; l++) { const k = tkey(l, sq >> 8, sq & 255); this.queue.delete(k); this.builtSig.delete(k); this.attempted.delete(k); this.forced.delete(k); }
+    this.onSquare?.(sq >> 8, sq & 255, 'removed');
+  }
+  private warmX = -1; private warmY = -1;
+  /** Downloads the map files of the squares around the player's into the persistent store before the server's next region packet needs them. */
+  private warmAround() {
+    const data = this.scene.data as { warmMapFiles?: (squares: number[]) => void }; if (!data.warmMapFiles || this.src.lastRebuild?.dynamic) return;
+    const list: number[] = []; for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) list.push((this.px + dx) << 8 | (this.py + dy));
+    data.warmMapFiles(list.filter(sq => !this.target.has(sq)));
   }
   /** Resolves once every queued build finished (the window applied and meshed). */
   async settled(): Promise<void> {
@@ -162,7 +206,7 @@ export class RegionStreamer {
   /** Queues re-meshing of levels of squares in the window (also creates a level that was empty before). `force`: rebuild even if the loc overrides are unchanged. */
   private markDirty(sqs: number[], levels: number[], force: boolean) {
     for (const sq of sqs) {
-      if (!this.target.has(sq)) continue;
+      if (!this.target.has(sq) || RegionStreamer.nearOnly && !this.known.has(sq)) continue; // lean: a square out of view is not built for a loc change
       for (const level of levels) { if (force) this.forced.add(tkey(level, sq >> 8, sq & 255)); this.enqueue({ kind: 'rebuild', sx: sq >> 8, sy: sq & 255, level }); }
     }
     this.pump();
@@ -193,12 +237,8 @@ export class RegionStreamer {
     }
     const target = new Set(squares);
     // evict what left the window
-    for (const sq of [...this.known]) if (!target.has(sq)) {
-      scene.removeSquare(sq >> 8, sq & 255); this.known.delete(sq); this.stats.evicted++;
-      for (let l = 0; l < 4; l++) { const k = tkey(l, sq >> 8, sq & 255); this.queue.delete(k); this.builtSig.delete(k); this.attempted.delete(k); }
-      this.onSquare?.(sq >> 8, sq & 255, 'removed');
-    }
     this.target = target;
+    for (const sq of [...this.known]) if (!target.has(sq)) this.drop(sq);
     for (const sq of changedDyn) if (this.known.has(sq)) this.onSquare?.(sq >> 8, sq & 255, 'removed'); // same square, new contents
     // inputs of the new squares: loc files, terrain of the squares and their one-square ring (blending, heights)
     const need = new Set<number>(); for (const sq of squares) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) need.add((((sq >> 8) + dx) << 8) | ((sq & 255) + dy));
@@ -214,6 +254,7 @@ export class RegionStreamer {
       const [, terrains] = await Promise.all([Promise.all(list.map(sq => data.placements(sq >> 8, sq & 255))), Promise.all(ring.map(sq => data.terrain(sq >> 8, sq & 255)))]);
       ring.forEach((sq, i) => data.terrainSync.set(sq, terrains[i]));
     };
+    if (RegionStreamer.nearOnly) this.makeRoom(near.filter(sq => !this.known.has(sq)).length, sq => this.distance(sq) > this.radius());
     await load(near);
     this.queueSquares(near, changedDyn);
     this.applied = rb; this.pump();
@@ -305,9 +346,11 @@ export class RegionStreamer {
       void data.warmModels(t.sx, t.sy, t.level).catch(() => {}).finally(() => this.warming.delete(k));
     }
   }
+  /** left the window, or (lean) dropped inside it */
+  private gone(sq: number) { return !this.target.has(sq) || RegionStreamer.nearOnly && !this.known.has(sq); }
   private async run(t: Task) {
     const sq = (t.sx << 8) | t.sy, key = tkey(t.level, t.sx, t.sy);
-    if (!this.target.has(sq)) return;
+    if (this.gone(sq)) return;
     const sig = this.scene.data.liveSignature(t.sx, t.sy);
     // a rebuild with unchanged loc overrides is skipped, unless a variable change / composed template asked for it
     if (t.kind === 'rebuild' && !this.forced.delete(key) && this.builtSig.get(key) === sig) return;
@@ -316,7 +359,7 @@ export class RegionStreamer {
       const had = this.scene.hasSquare(t.sx, t.sy, t.level);
       this.builtSig.set(key, sig); this.attempted.add(key);
       const ok = await this.scene.buildLevel(t.sx, t.sy, t.level, t.kind === 'rebuild');
-      if (!this.target.has(sq)) { this.scene.removeSquare(t.sx, t.sy); return; } // left the window while meshing
+      if (this.gone(sq)) { this.scene.removeSquare(t.sx, t.sy); this.attempted.delete(key); return; } // left the window (lean: dropped) while meshing
       if (t.kind === 'rebuild') this.stats.rebuilt++; else this.stats.built++;
       const again = this.recomposed.delete(key);
       // any level: instanced regions (player house: plane 1) leave level 0 empty

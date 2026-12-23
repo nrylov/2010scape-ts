@@ -28,12 +28,16 @@ import { SceneRenderer } from './render/index.ts';
 import { RegionStreamer } from './scene/stream.ts';
 import { applyClearParam, diagSummary } from './cache/manage.ts';
 import './cache/panel.ts';
+import { setStorageTransport } from './cache/store.ts';
+import { isWebKit, sharedStorageTransport } from './workers/shared.ts';
 
 const status = document.getElementById('status')!;
 const stage = document.getElementById('stage')!;
 // The browser's own context menu (image/save-as) must never appear over the game: the client draws its own menus.
 stage.addEventListener('contextmenu', e => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault(); });
 const params = new URLSearchParams(location.search);
+// WebKit: storage and scene work share one worker (src/workers/shared.ts); without scene workers the storage worker is the only one
+if (isWebKit() && !params.has('noworkers') && !/^[02-9]/.test(params.get('workers') ?? '')) setStorageTransport(sharedStorageTransport);
 // Mobile mode (docs/MOBILE-PLAN.md): decided once per page load, before the title screen picks its display mode
 const mobile = mobileActive();
 // low-memory budget (src/render/budget.ts): mobile, or ?lowmem=1|0 for one load
@@ -64,7 +68,7 @@ if (mobile) installKeyGuard(); // before any game key listener (src/mobile/keybo
 if ('serviceWorker' in navigator && isSecureContext && import.meta.env.PROD && !params.has('nosw')) window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(reg => reg.active?.postMessage({ t: 'precache', urls: performance.getEntriesByType('resource').map(r => r.name).concat(Array.from(document.scripts, s => s.src)) })).catch(() => {}); });
 
 async function boot() {
-  CacheRepository.groupByteLimit = budget.lowMemory ? 24 << 20 : 128 << 20;
+  CacheRepository.groupByteLimit = budget.lowMemory ? 24 << 20 : 128 << 20; CacheRepository.groupCountLimit = 2048;
   if (await applyClearParam()) console.info('cache cleared (?clearcache=1)');
   // The original boot sequence (cr.a stages, see src/loading): the loading overlay covers the stage until the login screen and its
   // animated title scene are completely loaded, so nothing pops in after the reveal.
@@ -86,7 +90,7 @@ async function boot() {
   // group requests started/finished: the real progress of the login interface load (sprites, fonts, scripts, interface groups)
   const fetches = { started: 0, done: 0 };
   const files = (a: number, g: number, k?: readonly number[]) => { fetches.started++; const r = repo.files(a, g, k); r.then(() => fetches.done++, () => fetches.done++); return r; };
-  const cache = { files, table: (a: number) => repo.table(a), remote: () => repo.remote() } satisfies ScriptCache & SceneCache;
+  const cache = { files, table: (a: number) => repo.table(a), prefetch: (a: number, g: number) => repo.prefetch(a, g), remote: () => repo.remote() } satisfies ScriptCache & SceneCache;
   (window as any).__cache = cache;
   // fc.o..fc.s: the loading screens (archives 32/33/13); until they are ready the AWT bar is shown
   try { overlay.useScreens(await LoadingScreens.load(cache)); } catch (e) { console.warn('loading screens unavailable, plain loading bar kept', e); }

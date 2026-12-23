@@ -153,7 +153,7 @@ export class WidgetRepository {
     let result = this.groups.get(id);
     if (!result) {
       result = this.cache.files(3, id).then(files => new Map([...files].map(([file, bytes]) => [file, decodeWidget(id, file, bytes)])));
-      if (this.groups.size >= 32) this.groups.delete(this.groups.keys().next().value!);
+      if (this.groups.size >= 64) this.groups.delete(this.groups.keys().next().value!);
       this.groups.set(id, result);
       result.catch(() => { if (this.groups.get(id) === result) this.groups.delete(id); });
     }

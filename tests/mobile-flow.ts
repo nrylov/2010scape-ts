@@ -66,7 +66,7 @@ async function touchLogin(p: Page, name: string, tag: string) {
   await p.waitForFunction(() => !!(window as any).__mobile.frame?.current, null, { timeout: 15000 }).catch(() => {});
   // a loaded machine can take a while for the world: wait for the side-stone icons (746:20..35) and the tab interfaces
   await p.waitForFunction(() => { const ui = (window as any).__view.ui; return ui.runtime.state.attachments.size >= 20 && (ui.painter.hits as any[]).filter(h => h.widget.id >>> 16 === 746 && (h.widget.id & 0xffff) >= 20 && (h.widget.id & 0xffff) < 36 && h.widget.sprite > 0).length >= 16; }, null, { timeout: 120000 }).catch(() => {});
-  await p.waitForFunction(() => ![...document.querySelectorAll<HTMLElement>('#stage > div, #stage div')].some(d => d.childElementCount === 2 && d.textContent!.startsWith('Loading - please wait') && d.style.display !== 'none'), null, { timeout: 180000 }).catch(() => {}); // the world is built: taps are not lost in a stalled frame
+  await p.waitForFunction(() => ![...document.querySelectorAll<HTMLElement>('.world-loading')].some(d => d.style.display !== 'none'), null, { timeout: 180000 }).catch(() => {}); // the world is built: taps are not lost in a stalled frame
   await wait(p, 3000);
 }
 /** Client point (CSS px) of the centre of the first painted widget matching `pred` (a JS expression over h = PaintHit). */

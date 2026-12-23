@@ -8,6 +8,7 @@ export type StorageIn =
   | { t: 'clear'; id: number }
   | { t: 'pause'; id: number }
   | { t: 'resume'; id: number }
+  | { t: 'close' }
   | { t: 'import'; id: number; name: string; offset: number; data: Uint8Array; last: boolean };
 export interface StorageStatus { backend: Backend; bytes: number; wasted: number; writes: number; reads: number; rejected: number; errors: number; quota: boolean }
 export type StorageOut =

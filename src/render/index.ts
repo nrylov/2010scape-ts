@@ -401,6 +401,8 @@ export class SceneRenderer {
   get q(): QualitySettings { return this.qCache ??= this.quality === 'high' ? { ...QUALITY.high, ...this.options } : QUALITY[this.quality]; }
   /** Rendering rate limit in frames per second (CPU usage option); 0 = every display frame. Game logic keeps its own clock (it gets the elapsed time). */
   frameCap = 0;
+  /** Keeps the last picture on screen (the canvas is not drawn, so the browser keeps compositing its last frame) while a new place loads. */
+  frozen = false;
   get environment(): RegionEnvironment { return this.env; }
 
   private lastSize?: [number, number, number];
@@ -411,9 +413,9 @@ export class SceneRenderer {
     // Fill-rate guard: a full-window Retina backbuffer (e.g. 5120x2880 = 14.7 MP with MSAA x4 on the title screen) costs far more than it adds;
     // beyond MAX_BACKBUFFER_PIXELS the canvas is rendered smaller and upscaled by the browser. Fixed-mode game viewports (<= ~4.3 MP) are untouched.
     const over = Math.sqrt(MAX_BACKBUFFER_PIXELS / (w * h)); if (over < 1) { w = Math.max(1, Math.floor(w * over)); h = Math.max(1, Math.floor(h * over)); }
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; } // clears the picture: a frozen view turns black until the new place is ready
   }
-  start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); if (this.frameCap > 0 && this.lastFrame && t - this.lastFrame < 1000 / this.frameCap - 2) return; const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); this.render(t); }; this.raf = requestAnimationFrame(loop); }
+  start() { const loop = (t: number) => { this.raf = requestAnimationFrame(loop); if (this.frameCap > 0 && this.lastFrame && t - this.lastFrame < 1000 / this.frameCap - 2) return; const dt = this.lastFrame ? t - this.lastFrame : 16; this.lastFrame = t; this.onFrame?.(dt); if (!this.frozen) this.render(t); }; this.raf = requestAnimationFrame(loop); }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0; }
   disposed = false;
   /**

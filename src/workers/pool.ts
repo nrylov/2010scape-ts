@@ -13,6 +13,7 @@ import { time } from '../scene/prof.ts';
 import { setBzip2Offload } from '../cache/container.ts';
 import { memoryHooks, diagHook } from '../debug/memory.ts';
 import { budget } from '../render/budget.ts';
+import { createSceneWorker, isWebKit, sharedSceneWorker } from './shared.ts';
 import { vertexPoolStats } from '../scene/mesh.ts';
 
 interface Slot { w: Worker; busy: number; tex: number; broken: boolean; alive?: boolean; watchdog?: ReturnType<typeof setTimeout>; started?: number }
@@ -129,7 +130,7 @@ export class ScenePool {
   private receive(slot: number, m: FromWorker) {
     const sl = this.slots[slot];
     if (!sl.alive) { sl.alive = true; if (!sl.busy) clearTimeout(sl.watchdog); this.dispatch(); }
-    if (m.t === 'hello') return;
+    if (m.t === 'hello' || m.t === 'storage') return; // storage answers go to the store's own listener
     if (m.t === 'sget') {
       const w = sl.w, st = this.remote.store;
       void (st ? st.get(m.archive, m.group, m.crc, m.version) : Promise.resolve(undefined)).then(raw => { const copy = raw?.slice(); w.postMessage({ t: 'sget', id: m.id, raw: copy } satisfies ToWorker, copy ? [copy.buffer] : []); }, () => w.postMessage({ t: 'sget', id: m.id } satisfies ToWorker));
@@ -168,11 +169,11 @@ export function scenePool(remote: { source: GroupSource; key: PublicKey; store?:
     // WebKit (JavaScriptCore): with two or more worker VMs the page intermittently deadlocks for good: every thread's GC waits in
     // JITWorklist::suspendAllThreads (macOS `sample` of a hung page, tests/world-entry-loop.ts SAMPLE=1: ~1 in 10 entries with 2 or 4
     // workers, 0 in 45 with one). One worker there; Chromium / Firefox get hardwareConcurrency - 1 (at most 4).
-    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-    const webkit = /AppleWebKit/.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox/.test(ua);
+    // That one also hosts the persistent storage (src/workers/shared.ts): a separate storage worker brought the deadlock back.
+    const webkit = isWebKit();
     const n = forced > 0 ? Math.min(8, forced) : webkit ? 1 : Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
     const socket = typeof location !== 'undefined' && !/[?&]noworkersocket(=|&|$)/.test(location.search) ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket` : undefined; // main.ts' relay
-    const pool = shared = new ScenePool(remote, n, () => new Worker(new URL('./scene-worker.ts', import.meta.url), { type: 'module' }), socket);
+    const pool = shared = new ScenePool(remote, n, () => webkit && n === 1 ? sharedSceneWorker() : createSceneWorker(), socket);
     memoryHooks.workers = () => pool.memory(); memoryHooks.vertexPool = vertexPoolStats;
     setBzip2Offload((payload, length) => pool.size ? pool.bunzip2(payload, length) : Promise.reject(new Error('no scene worker')));
   } catch (e) { console.warn('scene workers unavailable, meshing on the main thread', e); shared = null; }

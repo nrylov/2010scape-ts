@@ -24,6 +24,18 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   Squares whose landscape file has no key or does not decode (the scratch server's keyless squares) are empty squares, never fatal (`SceneData.placements`).
 - Render levels (`SceneData.levelOf`, client `dda.b`): a tile/loc of plane p draws at level 0 if its flag has bit 8, one level lower if plane 1 has a bridge flag
   (bit 2), else at p. Batches are keyed `level << 16 | sx << 8 | sy` (`batchKey`); level 0 keys are the old plain keys.
+- Loading screen (`src/scene/gate.ts`, `src/loading/box.ts`; original `ld.c` -> `kv.a`, client state 11, `dd.a`): the first scene after entering the world is black
+  with the message box until every square in reach is built; a teleport or an instance change holds the last picture (`SceneRenderer.frozen`: the canvas is simply not
+  drawn, overlays stay too) with the box; a region rebuild while walking shows nothing and the new squares appear when built. The original redraws the box over a still
+  picture on every rebuild; we keep running. The box returns over the running world only if ground within 6 tiles is missing. The box is the cache's (login interface 744,
+  script 1172 -> 2708, op 3115: sprites 3791/3792/297, font 3793, at 4,3); on phones it is centred, the corner belongs to the touch buttons.
+  Counters: `__view.gate.stats` (full, freeze, live, timeouts). The server sends a new region 16 tiles before the edge of the old one and we draw up to 33 tiles, so far
+  ground can still appear late for about a second on a cold cache (reported by the benchmark as "uncovered with squares missing").
+- Loading ahead: map files (`m`, `l`) of the 5x5 squares around the player go into the persistent store undecoded (`SceneData.warmMapFiles`; loc keys only come with the
+  region packet). Lean mode builds squares up to 14 tiles ahead in the walking direction and keeps at most `RegionStreamer.leanMaxSquares` (4): the farthest square out of
+  view is dropped first, its changed locs are remembered because the server does not send them again inside the window.
+- Benchmark: `bun tests/load-bench.ts --dist=<build> --relay=<host:port> [--mobile] [--again]` walks Lumbridge -> Draynor -> Falador, teleports, and times the interface
+  after entry with 40 ms of added round trip; `--trace --route=none` lists cache groups the interface preloader missed. Tests: `tests/loading-gate.test.ts`.
 - Roof removal (`src/scene/roofs.ts`, client `mn.a` + `hw.a`): flood fill over flag-4 tiles from the player's tile (and, with camera pitch < 320/2048 turn, from the first
   flagged tile on the camera -> player line) hides those tiles plus a 1-tile fringe on every level above the player's plane. Every triangle carries its tile tag
   (`VertexWriter.tag`), cells containing hidden tiles draw from a filtered element buffer (`MeshCell.idx`), swapped per batch when the set changes.
@@ -174,7 +186,7 @@ Follow-up (same day): the device still crashed with 2cb28db. No Xcode on this Ma
   load (UA, viewport, DPR, profile, build chunk), the previous load's crumb, every crumb phase (with the memory report) and sample, JS errors,
   unhandled rejections, WebGL context loss / restore, worker failures, page hide / show. No credentials, names or chat.
 - **Lean profile** (`?lean=1|0`, default on iOS WebKit in mobile mode): near squares only (`RegionStreamer.nearOnly`: the window's squares
-  within the visible radius, the rest as the player walks into range), the Safe preset for the session (not stored), no animated title scene,
+  within the visible radius and those ahead of the player, at most four), the Safe preset for the session (not stored), no animated title scene,
   3D canvas DPR <= 1.5, smaller pools / caches. Bisect a retest with `?lean=0` (previous low-memory build), `?lean=0&lowmem=0` (desktop
   budget), `?noworkers`, `?quality=high`. Assumption behind the default: iOS attributes the GPU process' WebGL allocations of a page to its
   WebContent jetsam footprint, so GPU bytes (here ~350 MB of vertex buffers for 9 squares) count toward the kill limit; not verified.

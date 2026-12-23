@@ -36,6 +36,14 @@ number of sectors); a group that grew leaves its old sectors unused (`wasted` in
 4. Unavailable storage never breaks the game: quota errors stop writes (reads keep working), a locked store (second tab owns the files) or a
    stalled worker means network-only, a failed backend falls back OPFS -> IndexedDB -> none.
 
+Interface preloading (`src/ui/preload.ts`): the interface runtime awaits one group at a time, so a cold interface cost one round trip per script,
+sprite and enum. In the lobby (or with a direct login) `UiPreloader.gameFrame` walks the interfaces the server opens at entry (components -> hook scripts -> called
+scripts, sprites, fonts, enums) with 48 requests in flight, plus the ids only running scripts reveal (`src/ui/login-extras.ts`); any other interface is walked when
+its open packet arrives. The group LRU is bounded by bytes with a 2048-group ceiling on the main thread (it was 256 groups, fewer than the game frame reads).
+
+WebKit runs the storage inside the scene worker (`src/workers/shared.ts`, `src/cache/storage-host.ts`): with a separate storage worker beside it the page
+deadlocked in the JavaScript engine's garbage collector in 3 of 10 boots (`tests/boot-loop.ts`), 0 of 14 with one worker. Other browsers keep `storage-worker.ts`.
+
 Multiple tabs: OPFS sync handles are exclusive, so one tab owns the file cache; another tab starts on the network alone (reported as
 `locked`), it never makes a second copy. A reloading page retries the lock for ~1.5 s while its predecessor's worker shuts down.
 
