@@ -43,7 +43,7 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | --- | --- |
 | Title, login, lobby, world entry, logout, display modes (fixed / resizable) | flows `login-boot`, `core-login`, `lobby-flow`, `layout-modes` |
 | Walking, right-click menus, chat, a fight, examine, console | flows `movement`, `menu-flow`, `chat-gating`, `fight-double`, `examine-flow`, `console-flow` |
-| Dialogue (continue, options, number / space keys), make-X, bank, shop, equip, item drag | `interaction-flow` checks pass on a good run (see "Test reliability") |
+| Dialogue (continue, options, number / space keys), make-X, bank, shop, equip, item drag | `interaction-flow` passes (2026-12-24) |
 | Spell and item selection outline | `spell-select-flow` except one stale coordinate; the highlighted component is the one clicked |
 | Autocast, projectiles / spot animations, journal, make-X | flows `autocast-flow`, `effects-flow`, `journal-flow`, `makex-flow` |
 | Friends / private messages, chat UI | flows `social-flow`, `social-ui` |
@@ -84,8 +84,6 @@ not traced.
 
 On 2026-12-22 these flows did not pass cleanly, both on a build from before this pass and after it:
 
-- `interaction-flow`: the dialogue steps fail on some runs (NPC click misses) and pass on others; the drop / take step
-  after equipping failed on the one full run.
 - `ground-item-flow`: "diagonal 6 NE: picked up" failed; cause not diagnosed (only run on the old build).
 - `spell-select-flow`: the fixed click position now lands on Confuse (component 26), the flow expects component 25.
 - `worldmap-flow` and `interfaces-audit-lib.ts` hardcode port 59331.

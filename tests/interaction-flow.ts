@@ -4,6 +4,7 @@
  * Shots: local/interaction-<name>.png. Each section prints PASS/FAIL lines; exit code 1 on any FAIL.
  */
 import { start } from './interaction-helpers.ts';
+import { clickFrame } from './helpers/login.ts';
 const only = process.argv.slice(3);
 const t = await start('intf' + Math.floor(Math.random() * 1e5));
 const { p } = t;
@@ -43,7 +44,7 @@ const sections: Record<string, () => Promise<void>> = {
     d = await t.dialogue();
     check('last page closes the chatbox (IfCloseSub)', d.group === -1, d); await t.shot('dialogue-closed');
     // talk again, pick option 1 by number key
-    check('second conversation', await t.talkTo(0, 'Talk-to', 0));
+    check('second conversation', await t.talkTo(0));   // not onto Hans's own tile: the client hides an actor sharing the player's tile (client.h)
     await p.keyboard.press('Space'); await p.waitForTimeout(2500);
     await t.sent(true);
     await p.keyboard.press('Digit1'); await p.waitForTimeout(2500);
@@ -143,8 +144,7 @@ const sections: Record<string, () => Promise<void>> = {
     await p.mouse.move(5, 5); await p.waitForTimeout(300);
     // drag the sword (slot 0) onto the logs (slot 1): packet 46. The inventory grid (CS2 1613) has 56 children; the drop target under the
     // pointer is the empty overlay child 28 + slot (server IfSetEvents 28..55 = drop target), so the original sends target slot 29 / item -1.
-    // CS2 1616 swaps the two icons locally at once; this scratch server's swap handler (drag.ts) rejects toSlot >= 28 and refreshes, which
-    // reverts the swap about a second later: the original client does exactly the same (tests/interaction-ref-drag.ts, screenshots).
+    // CS2 1616 swaps the two icons locally at once; the server maps target slots 28..55 back to 0..27 and keeps the swap.
     const slotsNow = () => p.evaluate(() => { const st = (window as any).__view.ui.runtime.state, w = st.all().find((w: any) => w.id === (149 << 16)); return [w.children[0]?.itemId, w.children[1]?.itemId]; });
     await t.sent(true);
     await p.mouse.move(sw.x, sw.y); await p.mouse.down();
@@ -155,12 +155,12 @@ const sections: Record<string, () => Promise<void>> = {
     const drag = bytes(await t.sent(true), 46);
     check('drag sent packet 46 with the exact layout (149:0 slot0 item1277 -> target 149:0 slot29 item-1)', JSON.stringify(drag) === JSON.stringify([[0, 149, 0, 0, 255, 255, 0, 29, 128, 0, 253, 4, 0, 0, 149, 0]]), drag);
     check('CS2 swapped the icons locally on release (as the original does)', JSON.stringify(local) === JSON.stringify([1511, 1277]), local);
-    check('server refresh restored the order (its swap handler rejects slot 29; same as the original client)', JSON.stringify(await slotsNow()) === JSON.stringify([1277, 1511]), await slotsNow());
-    // left click = default op (Wield = option 2): IfButton2 (22) for 149:0 slot 0 item 1277; equipment container 94 gets the sword
+    check('the server kept the swap (backpack and widgets still agree)', JSON.stringify(await slotsNow()) === JSON.stringify([1511, 1277]) && JSON.stringify((await itemsOf(93)).slice(0, 2)) === '[1511,1277]', { widgets: await slotsNow(), inv: await itemsOf(93) });
+    // left click = default op (Wield = option 2): IfButton2 (22) for 149:0 slot 1 item 1277 (after the drag); equipment container 94 gets the sword
     const sw2 = (await t.widgetPoint('h.widget.itemId === 1277'))!;
     await t.sent(true); await p.mouse.click(sw2.x, sw2.y); await p.waitForTimeout(1500);
     const wield = await t.sent(true);
-    check('left click on the sword sent IfButton2 (22) for 149:0 slot 0 item 1277', wield.some(x => x.op === 22 && x.body.join() === '0,149,0,0,0,128,125,4'), wield);
+    check('left click on the sword sent IfButton2 (22) for 149:0 slot 1 item 1277', wield.some(x => x.op === 22 && x.body.join() === '0,149,0,0,0,129,125,4'), wield);
     check('sword now in equipment (94)', (await itemsOf(94)).includes(1277), await itemsOf(94));
     // Drop via menu, then Take the ground item
     const lg2 = (await t.widgetPoint('h.widget.itemId === 1511'))!;
@@ -193,9 +193,9 @@ const sections: Record<string, () => Promise<void>> = {
     await t.cmd('tele 3185 3437'); await p.waitForTimeout(4000);
     await t.npcOption(44, 'Bank', -1, 0); await p.waitForTimeout(2500);
     check('bank open before walking', (await t.groups()).includes(762), await t.groups());
-    await t.sent(true); await p.mouse.click(905, 135); await p.waitForTimeout(3500); // minimap: walk
+    await t.sent(true); await clickFrame(p, 676, 101); await p.waitForTimeout(3500); // minimap: walk
     const sent = await t.sent(true);
-    check('the client sent a walk and no CloseInterface (42) of its own', sent.some(x => x.op === 39 || x.op === 26) && !sent.some(x => x.op === 42), ops(sent));
+    check('the client sent a minimap walk (45) and no CloseInterface (42) of its own', sent.some(x => x.op === 45) && !sent.some(x => x.op === 42), ops(sent));
     check('the server closed the bank when the player moved (IfCloseSub)', !(await t.groups()).includes(762) && !(await t.groups()).includes(763), await t.groups()); await t.shot('walk-closed');
   },
 
@@ -208,21 +208,23 @@ const sections: Record<string, () => Promise<void>> = {
     const sent = await t.sent(true);
     check('public chat sent packet 34', sent.some(x => x.op === 34), ops(sent));
     const l1 = await lines();
-    check('the echoed public message is in the chat history as type 2', l1.some((l: any) => l.type === 2 && l.text.trim() === 'hello world'), l1); await t.shot('chat-public');
+    // the test account has rights 2, so its own line is a ModPublic (1) with the crown, not a plain Public (2)
+    check('the echoed public message is in the chat history as a moderator public line (type 1)', l1.some((l: any) => l.type === 1 && l.text.trim() === 'hello world'), l1); await t.shot('chat-public');
     // game message: Examine on an inventory item (server answers with a game message)
     const lg = (await t.widgetPoint('h.widget.itemId === 1511'))!;
     await t.menuPick(lg.x, lg.y, 'Examine'); await p.waitForTimeout(1500);
     const l2 = await lines();
     check('Examine produced a game message (type 0 or 99-class text)', l2.some((l: any) => l.text.toLowerCase().includes('logs')), l2); await t.shot('chat-game');
     // chat filter: right-click the Public tab -> Friends / On (CS2 options "On"/"Friends"/"Off"/"Hide"); the client reports packet 20 [public, private, trade]
-    await t.sent(true); await t.menuPick(197, 705, 'Friends'); await p.waitForTimeout(1200);
+    const tab = (await t.widgetPoint('h.widget.id === (751 << 16 | 24)'))!;   // the Public filter button
+    await t.sent(true); await t.menuPick(tab.x, tab.y, 'Friends'); await p.waitForTimeout(1200);
     const f = bytes(await t.sent(true), 20);
     check('Public -> Friends sent packet 20 with public = 1', f.length === 1 && f[0].length === 3 && f[0][0] === 1, f); await t.shot('chat-filter-friends');
-    await t.sent(true); await t.menuPick(197, 705, 'On'); await p.waitForTimeout(1200);
+    await t.sent(true); await t.menuPick(tab.x, tab.y, 'On'); await p.waitForTimeout(1200);
     const f2 = bytes(await t.sent(true), 20);
     check('Public -> On sent packet 20 with public = 0', f2.length === 1 && f2[0][0] === 0, f2);
-    await p.mouse.click(120, 698); await p.waitForTimeout(1000); await t.shot('chat-tab-game'); // Game tab hides the public line
-    await p.mouse.click(43, 705); await p.waitForTimeout(500);
+    await clickFrame(p, 90, 492); await p.waitForTimeout(1000); await t.shot('chat-tab-game'); // Game tab hides the public line
+    await clickFrame(p, 32, 492); await p.waitForTimeout(500);
   },
 };
 for (const [name, fn] of Object.entries(sections)) {
