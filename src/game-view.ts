@@ -573,7 +573,11 @@ export class GameView {
     client.host.graphicsMode = () => this.quality === 'safe' ? 0 : 1;
     // 6031 selects the renderer (0 = safe/low detail, 1 = GL/high detail; other toolkits do not exist here, so 6131 stays and the script reports it);
     // 7001-7004 are the presets highest..lowest (fp.f/h/c): the top two map to high detail, the bottom two to low detail.
-    client.host.preference = (op, v) => { if (op === 6031) { if (v === 0) this.setQuality('safe'); else if (v === 1) this.setQuality('high'); } };
+    client.seedPreference(6132, this.quality === 'safe' ? 0 : 1); // preferred renderer (fp.F): what an unconfirmed switch reverts to
+    client.host.preference = (op, v) => {
+      if (op === 6031 && (v === 0 || v === 1)) this.setQuality(v === 0 ? 'safe' : 'high', false); // in use only, until Confirm
+      else if (op === 6032 && (v === 0 || v === 1) && !budget.forceQuality) clientPrefs.setQuality(v === 0 ? 'safe' : 'high');
+    };
     client.host.request = (op) => { if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
     this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
   }
@@ -598,15 +602,17 @@ export class GameView {
     const detail = get(6123); scene.particles.detail = detail === 0 || detail === 1 ? detail : 2;
   }
   /** Switches the renderer preset at runtime (no reload) and remembers the choice. */
-  setQuality(q: Quality) {
+  setQuality(q: Quality, persist = true) {
     if (q === this.quality) return;
     if (budget.forceQuality && q !== budget.forceQuality) return; // the lean profile (iOS survival setting) keeps its preset whatever the options page asks for
-    this.quality = q; this.scene?.setQuality(q); clientPrefs.setQuality(q); }
+    this.quality = q; this.scene?.setQuality(q);
+    if (persist) { clientPrefs.setQuality(q); this.ui.commands.client.seedPreference(6132, q === 'safe' ? 0 : 1); } }
   /** CS2 display-mode commands (ot.java 5300-5309), the part of ds.a/la.a that is browser-visible. */
   private displayCommand(op: number, s: ScriptStacks): boolean {
     switch (op) {
       case 5300: { s.popInt(); s.popInt(); s.pushInt(this.enterFullscreen() ? 1 : 0); return true; }
       case 5301: if (this.mode === 3) { void document.exitFullscreen?.().catch(() => {}); this.setDisplayMode(this.screenPref()); } return true;
+      case 3325: s.pushInt(this.session.world.accountFlag ? 1 : 0); return true; // lt.t: members account; script 2698 refuses fullscreen without it
       case 5302: s.pushInt(1); return true; // one fullscreen "resolution": this screen
       case 5303: { s.popInt(); s.pushInt(window.screen.width); s.pushInt(window.screen.height); return true; }
       case 5305: s.pushInt(0); return true;
@@ -626,6 +632,7 @@ export class GameView {
   setDisplayMode(mode: DisplayMode) {
     if (isLayoutFill() && mode === 1) mode = 2; // the phone layout has no 765x503 fixed frame: "Fixed" keeps the (resizable) mobile frame
     if (mode === this.mode) return;
+    if (this.mode === 3 && document.fullscreenElement) void document.exitFullscreen?.().catch(() => {}); // Cancel / timeout revert through 5307
     this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, mode); clientPrefs.set(SCREEN_SIZE_KEY, mode); } this.layout(); this.reportSize(true);
   }
   private reportSize(immediate = false) {

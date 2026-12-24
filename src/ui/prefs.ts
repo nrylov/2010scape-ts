@@ -7,6 +7,12 @@
 export type Quality = 'high' | 'safe';
 /** Store key of the screen-size mode (1 fixed, 2 resizable): the id of its CS2 getter 5308 (it has no 61xx preference getter; 6101 is the brightness level 1..4). */
 export const SCREEN_SIZE_KEY = 5308;
+/**
+ * Values the original holds for the running client only, not in its preferences file: the renderer (6031, taa.G) and anti-aliasing (6016, fp.D) in use.
+ * "Accept this setting?" (clientscripts 2700-2705) applies these first and writes the preferred ones (6032 = fp.F, 6024 = fp.y) only on Confirm,
+ * so a reload during the countdown starts with the previous setting.
+ */
+const CURRENT_ONLY = new Set([6031, 6116]);
 interface Stored { v: Record<string, number>; quality?: Quality; fps?: boolean; }
 const KEY = 'rs623-prefs';
 
@@ -25,9 +31,14 @@ export class ClientPrefs {
       }
     } catch { /* corrupt or unavailable: defaults */ }
   }
-  get(getter: number): number | undefined { return this.data.v[getter]; }
-  all(): Record<number, number> { return Object.fromEntries(Object.entries(this.data.v).map(([k, v]) => [Number(k), v])); }
-  set(getter: number, value: number) { if (this.data.v[getter] === value) return; this.data.v[getter] = value; this.save(); }
+  get(getter: number): number | undefined { return this.data.v[getter === 6116 ? 6124 : getter]; } // at start the AA in use is the preferred one (fp: D = y)
+  all(): Record<number, number> {
+    const out: Record<number, number> = Object.fromEntries(Object.entries(this.data.v).map(([k, v]) => [Number(k), v]));
+    for (const k of CURRENT_ONLY) delete out[k]; // earlier builds stored them
+    if (out[6124] !== undefined) out[6116] = out[6124];
+    return out;
+  }
+  set(getter: number, value: number) { if (CURRENT_ONLY.has(getter) || this.data.v[getter] === value) return; this.data.v[getter] = value; this.save(); }
   get quality(): Quality | undefined { return this.data.quality; }
   setQuality(q: Quality) { if (this.data.quality === q) return; this.data.quality = q; this.save(); }
   get fps(): boolean | undefined { return this.data.fps; }

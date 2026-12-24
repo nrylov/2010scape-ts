@@ -60,6 +60,13 @@ Presets and rows write the preference getters below (set by the CS2 setters 6001
 | Custom cursors | 6028 / 6128 (`C`, default on), capability 6133 | `sm.java:191`: the cache cursor picture (config 2:33) of the top menu entry replaces the arrow | FIXED: row was greyed out and no cursors were shown; now CSS cursors built from the cache sprites with their hotspots (desktop browsers; not on coarse pointers). 6027 / 6127 (`A`) is a separate field, stored | settings-graphics |
 | Textures / `6034` (preset field only) | 6034 / 6136 (`t`) | texture detail | stored with the presets; the renderer always textures | n/a (no row) |
 
+## "Accept this setting?" (interface 883, clientscripts 2700-2705)
+
+15 s countdown (750 cycles). Opened by: anti-aliasing turned above Off (6016), bloom turned on (6027), fullscreen (5300), a renderer switch (6031) and
+Re-Run Auto Setup (7000). Fixed / Resizeable asks nothing. Confirm writes the preferred values (6032, 5309, 6024); Cancel, the timeout and leaving
+fullscreen restore them. The values in use (6031, 6016) are never stored, so a reload during the countdown keeps the old setting (bloom is stored at
+once, as in the original). Flow: `tests/settings-accept.ts` (anti-aliasing and fullscreen, with a stand-in Fullscreen API).
+
 ## Audio Options (743) and the login-screen Options (744 / 882)
 
 | Setting | Setter / getter | Original effect | Status | Test |

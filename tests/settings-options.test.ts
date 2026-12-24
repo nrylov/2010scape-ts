@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { ClientCommands } from '../src/ui/clientCommands.ts';
 import { PRESET_FIELDS } from '../src/ui/graphicsPresets.ts';
+import { ClientPrefs } from '../src/ui/prefs.ts';
 import { graphicsOverrides, frameCapFor } from '../src/render/options.ts';
 import { QUALITY_PRESETS } from '../src/render/index.ts';
 import type { ScriptStacks } from '../src/ui/vm.ts';
@@ -76,5 +77,23 @@ describe('custom cursors (config archive 2 group 33)', () => {
     expect(loads).toBe(1);
     const broken = new CursorStore({ files: async () => { throw new Error('down'); }, sprite: async () => { throw new Error('x'); } });
     expect(await broken.cssFor(1)).toBe('');
+  });
+});
+
+describe('"Accept this setting?": only confirmed renderer / anti-aliasing / window mode survive a reload (scripts 2700-2705)', () => {
+  const memory = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) }; };
+  test('the setting in use (6016, 6031) is not stored; the preferred one (6024) is, and a reload starts from it', async () => {
+    const storage = memory(), prefs = new ClientPrefs(storage), c = new ClientCommands();
+    c.onPreference = (k, v) => prefs.set(k, v);
+    await run(c, 6024, 1); await run(c, 6016, 2); await run(c, 6031, 0);
+    expect((await run(c, 6116)).out).toEqual([2]);
+    const reloaded = new ClientPrefs(storage);
+    expect([reloaded.get(6116), reloaded.all()[6116], reloaded.all()[6124], reloaded.all()[6031]]).toEqual([1, 1, 1, undefined]);
+    await run(c, 6024, 2); // Confirm
+    expect(new ClientPrefs(storage).all()[6116]).toBe(2);
+  });
+  test('an AA value stored by an earlier build without a confirmed one is dropped', () => {
+    const storage = memory(); storage.setItem('rs623-prefs', JSON.stringify({ v: { 6116: 0, 6031: 1 } }));
+    expect(new ClientPrefs(storage).all()).toEqual({});
   });
 });
