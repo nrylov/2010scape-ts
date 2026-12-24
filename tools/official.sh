@@ -73,7 +73,7 @@ cmd_run() { # foreground supervisor (what launchd runs); no build
   echo $$ > "$O/pids/super.pid"
   # Client addresses for the login limits, if this server copy knows the preface.
   local named=0; [ -f local/server-src/packages/server/src/proxy-protocol.ts ] && named=1
-  (cd local/server-src && exec env TRUSTED_PROXY_CIDRS=127.0.0.1 LOCAL_PATH=$O/lp DATA_PATH=$O/data CACHE_PATH=$SRC/local/cache XTEA_PATH=$SRC/local/assets/623keys.json HOST=127.0.0.1 PORT=$GAME_PORT HTTP_PORT=$HTTP_PORT WORLD_ID=$WORLD_ID bun packages/server/src/main.ts) >> "$O/logs/server.log" 2>&1 & echo $! > "$O/pids/server.pid"
+  (cd local/server-src && exec env TRUSTED_PROXY_CIDRS=127.0.0.1 TUTORIAL_ISLAND=${OFFICIAL_TUTORIAL_ISLAND:-1} LOCAL_PATH=$O/lp DATA_PATH=$O/data CACHE_PATH=$SRC/local/cache XTEA_PATH=$SRC/local/assets/623keys.json HOST=127.0.0.1 PORT=$GAME_PORT HTTP_PORT=$HTTP_PORT WORLD_ID=$WORLD_ID bun packages/server/src/main.ts) >> "$O/logs/server.log" 2>&1 & echo $! > "$O/pids/server.pid"
   env XTEA_PATH=$SRC/local/assets/623keys.json PROXY_PROTOCOL=$named TARGET=127.0.0.1:$GAME_PORT RSA_JSON=$O/data/rsa.json RELAY_PORT=$RELAY_PORT bun tools/relay.ts >> "$O/logs/relay.log" 2>&1 & echo $! > "$O/pids/relay.pid"
   env PORT=$HTTPS_PORT WWW_DIR=$O/www RELAY=127.0.0.1:$RELAY_PORT TLS_CERT=$O/tls/leaf-chain.crt TLS_KEY=$O/tls/leaf.key bun tools/official-proxy.ts >> "$O/logs/proxy.log" 2>&1 & echo $! > "$O/pids/proxy.pid"
   # The server counts down on SIGTERM; relay and proxy carry the players' connections until it is gone.
