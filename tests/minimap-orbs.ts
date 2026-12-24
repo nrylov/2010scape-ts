@@ -1,5 +1,5 @@
 /** WebKit flow: the minimap orbs (748 health, 749 prayer, 750 run, 747 summoning) follow their values. Values are fed as server packets to the
- *  interface runtime (life points = varbit 7198, poison = varp 102, prayer / summoning = the Skill packet).
+ *  interface runtime (life points = varbit 7198 (text and colour), Hitpoints level = the Skill packet (health fill), poison = varp 102, prayer / summoning = the Skill packet).
  *  usage: BASE=http://127.0.0.1:<port>/ bun tests/minimap-orbs.ts */
 import { launch, desktopWorld, check, shot } from './helpers/settings.ts';
 import { main } from './helpers/login.ts';
@@ -21,12 +21,15 @@ await main(async () => {
   const { ServerOp } = await import('../src/ui/protocol.ts');
   const skill = (id: number, level: number) => send(p, ServerOp.Skill, [id, level, ...inv(xp99)]);
   await skill(3, 99); await skill(5, 99); await skill(23, 99);
-  const lp = async (v: number) => { await send(p, ServerOp.VarbitLarge, varbit(7198, v)); return { text: await at(p, 748, 8), fill: await at(p, 748, 4), cover: await at(p, 748, 5) }; };
+  const lp = async (v: number) => { await send(p, ServerOp.VarbitLarge, varbit(7198, v)); return { text: await at(p, 748, 8), fill: await at(p, 748, 4), cover: await at(p, 748, 6) }; };
   const full = await lp(990), half = await lp(400), low = await lp(100);
   console.log('health', JSON.stringify({ full, half, low }));
   check('health orb text follows the life points', full.text.text === '990' && half.text.text === '400' && low.text.text === '100');
   check('health orb colour: green, then orange, then red', full.text.color !== half.text.color && half.text.color !== low.text.color);
-  check('health orb fill drains', full.cover.h < half.cover.h && half.cover.h < low.cover.h);
+  // the dark cover (748:6, sprite 1245) is sized from the Hitpoints stat's current level (Skill packet), not from varbit 7198
+  check('varbit 7198 alone leaves the health orb full', low.cover.h === full.cover.h && low.cover.h === 0);
+  await skill(3, 40); const c40 = await at(p, 748, 6); await skill(3, 10); const c10 = await at(p, 748, 6);
+  check('health orb drains with the Hitpoints level', c40.h > 0 && c10.h > c40.h, `${c40.h} ${c10.h}`);
   await shot(p, 'orbs-low');
   await send(p, ServerOp.VarpSmall, [(128 - 30) & 255, 102, 0]);
   const poisoned = await at(p, 748, 4);
