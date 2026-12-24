@@ -7,7 +7,7 @@ modular; nothing in the cache is replaced and no interface is re-implemented in 
 ## 1. Research
 
 ### Scorpia (the design we follow, 2026-12-21)
-Scorpia's web client (`~/Repositories/newserver/packages/client-web`, read only) has a real mobile implementation. The earlier pass of
+Scorpia's web client (`<scorpia-repo>/packages/client-web`, read only) has a real mobile implementation. The earlier pass of
 this plan missed it (it searched the web, not the repository). How it works:
 - **The OSRS cache's own mobile top level** `toplevel_osm` (interface 601) replaces the desktop frame on phones; the server's mount table
   is redirected onto its 601 counterparts (`game/widgets/gameframePanes.ts`). The 3D view fills the screen; the chatbox (601:49) sits
@@ -178,7 +178,7 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
   switcher (the lobby world list is reached through Exit to Lobby). Not wired: `app-icon-*` (PWA manifest uses our own committed icons); `stone-bg*` (the stones are the original
   623 widgets now, drawn by the interface painter, not shell copies).
 - **Extracting the OSRS art (operator-local)**: `bun tools/extract-osrs-sprites.ts --mobile` reads the OSRS flat-file cache (default
-  `~/Repositories/newserver/caches/osrs-243_2026-11-26`, read only) and writes named PNGs to ignored `local/mobile-assets-src/osrs/`; then
+  `<scorpia-repo>/caches/osrs-243_2026-11-26`, read only) and writes named PNGs to ignored `local/mobile-assets-src/osrs/`; then
   `bun tools/import-mobile-assets.ts local/mobile-assets-src/osrs` imports them. `--list`, `--ids 1612-1621` (raw `<group>-<frame>.png`) and
   `--interfaces 601,892,897` (sprite ids used by OSRS interface components) help find more. Sources of the ids: interface 601 `TOPLEVEL_OSM`
   (stone backgrounds 5767 idle / 5769 open; side-tab icons 898-910, 168, 1709, 4795, 3560), 897/898 `ORBS_OSM` (round buttons 5794-5796),
@@ -186,8 +186,8 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
   Families imported as `tab-<group>`, `prayer-<group>` (100-154: prayer on/off/disabled variants, names not decoded), `status-<group>` (502-577,
   1059-1069: orb, poison/venom/status and similar icons). No OSRS sprite was found for chat, panel/enlarge, drag, more or collapse/expand
   (code-drawn glyphs stay); `OSM_*` 1615-1621 are tutorial overlays (large illustrations) and were not imported.
-- **Sources searched (Dec 2026, read only)**: `~/Repositories/newserver/packages/client-web` (Scorpia web client: `public/runelite/` RuneLite sidebar
-  + 24 skill icons incl. sailing, `build/gameframe317/` 317-era frame pieces, `mode-icons/` chat crowns), `~/Repositories/tsps/client/public/runelite`
+- **Sources searched (Dec 2026, read only)**: `<scorpia-repo>/packages/client-web` (Scorpia web client: `public/runelite/` RuneLite sidebar
+  + 24 skill icons incl. sailing, `build/gameframe317/` 317-era frame pieces, `mode-icons/` chat crowns), `<tsps-repo>/client/public/runelite`
   (same plus Quest Helper icons), `scorpia-web` (site logo/favicon/banners only), `2010scape-client-mobile-osrs` (PWA icons 192/512, docs
   screenshots), `rs2011-ts` (docs screenshots only). **None contains the OSRS-Mobile art as files**: the Scorpia client reads it at run time from the Jagex OSRS cache in `newserver/caches/`
   (`runelite/api/gameval/SpriteID.ts` names only a few ids); `tools/extract-osrs-sprites.ts` (above) decodes it from there.

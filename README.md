@@ -1,49 +1,164 @@
 # 2010scape-ts
 
-TypeScript browser client for the revision-623 2010scape server. See docs/REQUIREMENTS.md and the research report
-in ~/Repositories/2010scape-client-research/REPORT.md. License: AGPL-3.0-only (code under src/cache and src/net is
-copied from the project-authored 2010scape-client, itself AGPL-3.0).
+A browser client, written in TypeScript, for a revision-623 (October 2010) 2010scape server. It runs the original interfaces and client scripts from
+the game cache, renders the world with WebGL2, and works on desktop and touch devices.
 
-## Milestone 1 probe (JS5 + cache)
-`bun tools/js5-probe.ts <host> <port> <rsa.json>` does the real 623 JS5 handshake over TCP, verifies the RSA/Whirlpool
-signed master index, fetches every archive's reference table (CRC + Whirlpool checked) and decodes sampled groups.
-Test server: a scratch copy of 2010scape HEAD under local/server-src (git archive, ignored) with its own fresh
-keys/data dir, on ports 59310/59311 (it also binds 40000+WORLD_ID=40007). Never use the owner's ports.
+**This repository contains no Jagex code or assets.** You supply your own revision-623 cache and map XTEA keys, on the server side.
 
-## Milestone 2 demo (login screen)
-`tools/demo.sh` starts the isolated stack, then open http://127.0.0.1:59330/ (`?debug` keeps the status line).
-`bun tests/login-screen.ts` drives it in the local Playwright WebKit build and writes local/login-webkit.png.
-The page loads the cache over JS5 through the relay, verifies the signed master index, and runs the original
-cache interfaces 744/596 with the CS2 VM.
-UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0, see that repo's notices).
+## Features
 
-## Demo (login -> world)
-`tools/demo.sh`, then open http://127.0.0.1:59331/ . Log in with any new username and a password of 8+ characters
-(the scratch server creates accounts on first login). Arrow keys or WASD rotate the camera (Enter toggles chat typing,
-Q/E zoom), `?quality=safe` selects the reduced graphics mode. **Ctrl+Shift+F** (or the `fps-meter` plugin, or `?fps=1`) toggles an fps / dropped-frame overlay on the login screen and in game; the choice persists in `rs623-prefs`. **Plugins**: a RuneLite-style sidebar on the right edge (login screen and game; the game is narrowed to fit beside it, in fixed and resizable mode). Its toolbar has the plugin configuration (gear, or **Alt+P**: search, switches, per-plugin settings, key-conflict warnings, export/import, loader) and the panels plugins add (XP Tracker, Ground markers); **Alt+Shift+P** or the `»` button hides it. Shipped: mouse tooltips, status indicators (potion timers, boosted levels), XP tracker, tile indicators, ground markers, WASD camera, view distance, shift-drop, FPS meter and more; Alt+drag moves overlays and info boxes. See docs/PLUGINS.md. `bun tests/demo-flow.ts` runs the same flow in WebKit.
+- Login screen, lobby, world, instanced regions, native interfaces (CS2), menus, chat, audio and world map.
+- WebGL2 3D renderer with a reduced "Safe" mode (`?quality=safe`); 2D interfaces are drawn with Canvas2D.
+- Real 623 protocol (JS5, RSA login, ISAAC), carried over a WebSocket to TCP relay.
+- The cache is downloaded from the server once and kept on the device ([docs/CACHE.md](docs/CACHE.md)).
+- Mobile layout with touch controls, installable as a PWA.
+- RuneLite-style plugins ([docs/PLUGINS.md](docs/PLUGINS.md)).
 
-## Cache
-The game cache is downloaded once and kept on the device (OPFS `.2010scape/` in the genuine Jagex store format, IndexedDB fallback, optional disk folder on Chromium; service worker for the bundles). `?clearcache=1`, Ctrl+Shift+K panel. See docs/CACHE.md.
+Parity with the original client is not complete. Known gaps are listed in [docs/PARITY-STATUS.md](docs/PARITY-STATUS.md).
 
-## Tests and checks
+## Requirements
 
-- `bun run check` - typecheck + all unit tests (`tests/*.test.ts`); no stack needed.
-- `bun run check:all` (`tools/check.sh`) - the above plus the core WebKit flows, run serially against the running demo stack
-  (`tools/demo.sh`, preview http://127.0.0.1:59331/, override with `BASE=`): login boot, login -> lobby -> world, movement, menus, chat,
-  one fight, display modes. `bun run check:full` (`tools/check.sh --full`) runs every maintained flow.
-- Flow sets and per-flow timeouts live in `tools/flow-sets.ts`; `bun tools/run-flows.ts [--set core|full] [name[:seconds]...]` runs a
-  subset. A flow passes when it exits 0, prints at least one `PASS` line and no `FAIL` line; failed flows get one retry (dist may be
-  rebuilding). The runner never starts, stops or rebuilds the stack; build with `tools/build.sh`.
-- Writing a flow: `import { launch, openGame, enterWorld, check, main } from './helpers/login.ts'` (`tests/helpers/login.ts`). `enterWorld`
-  logs in through the real UI (title -> lobby -> "Click here to play", or directly with `directlogin=1`) using coordinates relative to
-  the 765x503 frame, and waits on host/game state, not sleeps. `check(name, ok)` prints `PASS`/`FAIL`; wrap the body in `main()` for
-  a timeout, exceptions -> FAIL and a non-zero exit. Plain top-level scripts that import the helper get an implicit verdict (uncaught error or
-  page error -> FAIL, clean end -> `PASS smoke`).
-- Scratch scripts named `tests/_*.ts` are excluded from tsc and from every set. Diagnostic/screenshot tools (fps, perf, flicker-*,
-  media-*, ref-shot, worn-models-*, npc-facing-*, ...) are not flows and are not run by the checks.
+- [Bun](https://bun.sh)
+- A browser with WebGL2
+- A compatible revision-623 server. The client is developed against [nrylov/2010scape](https://github.com/nrylov/2010scape), which is currently a
+  private repository and not publicly available. Another server must speak the same 623 JS5 and game protocol over TCP.
+- From the server: its TCP address, its RSA keys (a JSON file of the form `{"js5":{"modulus","exponent"},"login":{"modulus","exponent"}}`) and,
+  for the animated 3D login background, the map XTEA keys (`[{"mapsquare": n, "key": [4 ints]}, ...]`).
 
-## Status
-Login, lobby, world, the native interfaces, menus, chat, audio and the world map work against the server; instanced
-regions render. "Stay logged in" on the login screen: docs/STAY-LOGGED-IN.md. What is still missing or partial, ranked by player impact, with evidence: docs/PARITY-STATUS.md.
-2D widgets are painted with Canvas2D. Boot shows the original loading sequence (`bun tests/loading-flow.ts`).
-Frame-time numbers are from headless WebKit on an Apple GPU only.
+Keep caches, keys, certificates and other private files under `local/`, which is ignored by Git. The server holds the cache; the client fetches it
+over JS5, so you do not copy it into this repository.
+
+## Build
+
+```sh
+bun install
+bunx vite build          # writes dist/
+```
+
+## Run
+
+Start your game server first (see its own documentation). Then, from this directory, start the relay:
+
+```sh
+TARGET=<server-host>:<game-port> \
+RSA_JSON=local/rsa.json \
+XTEA_PATH=local/623keys.json \
+RELAY_PORT=8081 bun run relay
+```
+
+In a second terminal, serve the built client:
+
+```sh
+RELAY_PORT=8081 PREVIEW_PORT=8080 bunx vite preview
+```
+
+Open `http://localhost:8080/` and log in. Account creation and password rules are the server's.
+
+For development with hot reload, use `RELAY_PORT=8081 WEB_PORT=8080 bun run dev` instead of the preview server.
+
+## Configuration
+
+The browser has no server address setting: it connects to the origin it was loaded from (`/config.json` and `/socket`), and that server forwards to
+the relay. The relay has one fixed target.
+
+### Relay (`tools/relay.ts`)
+
+| Variable | Meaning |
+| --- | --- |
+| `TARGET` | Game server as `host:port`. Required. |
+| `RSA_JSON` | RSA key file. Only the moduli and exponents of `js5` and `login` are published, at `/config.json`. Needed to log in. |
+| `XTEA_PATH` | Map key file. Optional; only the keys for the login-screen scenes are published. |
+| `RELAY_PORT` | Listening port on `127.0.0.1` (default `59320`). |
+| `PROXY_PROTOCOL` | `1` sends each player's address to the server (PROXY protocol v2). The server must support it and trust the relay, or it will close connections. |
+| `PROXY_SECRET` | Shared secret for the above; must match the server's. |
+| `TRUSTED_PROXY_CIDRS` | Peers whose `X-Forwarded-For` is believed (default: loopback). |
+
+### Vite (`vite.config.ts`)
+
+`RELAY_PORT` (where to proxy), `WEB_PORT` (dev server, default `59330`), `PREVIEW_PORT` (default `59331`) and `PREVIEW_HOST` (default `127.0.0.1`).
+
+### URL options
+
+`?quality=safe|high`, `?mobile=1|0`, `?mode=` (display mode), `?fps=1`, `?debug` (status line), `?nosw` (no service worker), `?clearcache=1`.
+
+## HTTPS
+
+A page loaded from anywhere but `localhost` needs HTTPS for the service worker, PWA installation and full performance on some mobile browsers.
+`tools/official-proxy.ts` serves the built client over HTTPS and forwards `/socket` and `/config.json` to the relay:
+
+```sh
+WWW_DIR=dist RELAY=127.0.0.1:8081 PORT=8443 \
+TLS_CERT=local/tls/fullchain.pem TLS_KEY=local/tls/key.pem \
+bun tools/official-proxy.ts
+```
+
+It listens on all interfaces. Bring a certificate your devices trust. It writes access logs and accepts client diagnostics at `POST /__diag`; both go
+to `LOG_DIR` (default `local/official/logs`). If a load balancer sits in front, list it in `TRUSTED_PROXY_CIDRS`. Any other HTTPS reverse proxy that
+serves `dist/` and forwards those two paths (with WebSocket upgrade) to the relay should also work.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Arrow keys, or W/A/S/D | Rotate the camera |
+| Q / E | Zoom (`wasd-camera` plugin) |
+| Enter | Toggle chat typing |
+| Alt+P | Plugin settings |
+| Alt+Shift+P | Hide or show the plugin sidebar |
+| Alt+drag | Move overlays and info boxes |
+| Ctrl+Shift+F | FPS meter |
+| Ctrl+Shift+K | Cache panel |
+
+On touch devices: tap to act, long-press for the menu, drag to turn the camera and pinch to zoom. Camera inversion, list dragging and other options
+are in the on-screen **More** menu.
+
+## Mobile and PWA
+
+Phones and tablets get the mobile layout automatically; override it with `?mobile=1|0` or in the **More** menu. Over trusted HTTPS (or on
+`localhost`), a production build can be installed: from the address bar in desktop Chrome or Edge, from the browser menu on Android, or with
+Share → Add to Home Screen in iOS Safari.
+
+An optional overlay icon pack can be placed in `local/mobile-assets/` (see `tools/import-mobile-assets.ts`). Without it the client draws its own icons.
+Check the licence of any artwork you import before distributing it.
+
+## Plugins
+
+Plugins can draw overlays, add side panels and change menus. The sidebar lets you enable, configure, export and import them, and load your own from a
+file, URL or pasted source. Only load code you trust: the sandbox for pasted code is not a security boundary. The API and the shipped plugins are
+documented in [docs/PLUGINS.md](docs/PLUGINS.md).
+
+## Deployment
+
+`deploy/k8s/` contains a Dockerfile, manifests (app and Envoy Gateway) and a redeploy script. They are one specific setup, with fixed namespace,
+resource names, port and certificate handling: treat them as examples and adapt them before use. See [docs/ORBSTACK.md](docs/ORBSTACK.md).
+[docs/OFFICIAL-INSTANCE.md](docs/OFFICIAL-INSTANCE.md) describes a persistent single-machine instance on macOS (`tools/official.sh`).
+
+Do not publish an image that contains assets you have no right to redistribute.
+
+## Tests
+
+```sh
+bun run check         # type check and unit tests
+```
+
+Unit tests that need a game server or its cache are skipped when these are unavailable.
+
+The browser flows (`bun run check:all`, `bun run check:full`) use Playwright WebKit and a running stack with a disposable test server.
+`tools/demo.sh` creates such a stack from a checkout of the server repository, including its cache and keys:
+
+```sh
+SCAPE_REPO=/path/to/2010scape tools/demo.sh
+bun run check:all
+tools/demo-stop.sh
+```
+
+The script uses the fixed ports written in it. The flows look for WebKit at a macOS Playwright path; set `WEBKIT` to the location of your
+`pw_run.sh` otherwise, and `BASE` to test another URL.
+
+## Licence and attribution
+
+AGPL-3.0-only; see [LICENSE](LICENSE). Code under `src/cache` and `src/net` is copied from the project-authored 2010scape-client, itself AGPL-3.0.
+The UI layer is ported from 2010scape-tsps `client/rs623` (AGPL-3.0; see that repository's notices). Parts of the audio code carry the BSD 2-Clause notice in
+`src/audio/TSPS-LICENSE.txt` (dennisdev, xrsps).
+
+This project is not affiliated with or endorsed by Jagex.

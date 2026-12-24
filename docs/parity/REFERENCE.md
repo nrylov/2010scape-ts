@@ -1,17 +1,17 @@
 # Reference harness: original 623 client vs ours
 
-The original revision-623 Java client (TeaVM-compiled to JS, WebGL2, from `~/Repositories/2010scape-client`,
+The original revision-623 Java client (TeaVM-compiled to JS, WebGL2, from `<client-repo>`,
 read-only; we only `git archive` it) runs against our scratch 623 server so every parity workstream can compare
 screenshots of the same state side by side. Nothing here touches the owner's world, pods or ports.
 
 ## How it is wired
 - Copy: `local/ref-client/` (git archive of the client repo HEAD, node_modules symlinked). Ignored, never committed.
-- Inputs (read-only): `~/Repositories/2010scape/local/assets/623client.jar`, `local/cache`, `local/tools` (JDK21 + ASM).
+- Inputs (read-only): `<server-repo>/local/assets/623client.jar`, `local/cache`, `local/tools` (JDK21 + ASM).
 - Keys: public login/js5 moduli from `local/data/rsa.json` (our scratch server) -> `local/ref-client/local/public-keys.json`.
 - Host: `127.0.0.1:59340`, one allowed destination `127.0.0.1:59310` (`CLIENT_ALLOW_ANY_TARGET=0`).
 - Two edits in the COPY only (the source repo is untouched): `scripts/full-client.ts` accepts a 512-bit login
   modulus (`{128,2048}`; our scratch login key is 512-bit) and imports `FileStore` from
-  `~/Repositories/2010scape/packages/cache/src/store.ts` (the server repo moved it from `src/cache/store.ts`).
+  `<server-repo>/packages/cache/src/store.ts` (the server repo moved it from `src/cache/store.ts`).
 - Build toolchain (Maven 3.9.9, Gradle 9.4, TeaVM 0.16 `m2` repo, ~850 MB) was copied from the Codex checkout
   `~/Documents/Codex/.../work/client/local/{native-accel,native-toolchain}` into `local/ref-client/local/`;
   `local/ref-build.env` exports `BROWSER_GRADLE`, `BROWSER_MAVEN`, `BROWSER_MAVEN_REPO`. No downloads were needed.

@@ -1,7 +1,7 @@
 # Parity plan: TypeScript web client vs the regular revision-623 client
 
 Planner output, 2026-12-19. Read with `docs/WORKER-BRIEF.md`, `docs/REQUIREMENTS.md`, `README.md`, `docs/RENDERER.md`.
-Model routing follows `~/Repositories/2010scape/docs/agent-efficiency.md` (haiku = mechanical/high volume, sonnet =
+Model routing follows `<server-repo>/docs/agent-efficiency.md` (haiku = mechanical/high volume, sonnet =
 standard multi-step, opus = hard protocol/renderer reasoning for a narrow problem, fable = design questions only).
 Everything below marked "measured" was counted with `rg`/`wc` on HEAD `ae39de4`; nothing was run.
 
@@ -9,7 +9,7 @@ Everything below marked "measured" was counted with `rg`/`wc` on HEAD `ae39de4`;
 
 | Area | Measured state | Source |
 | --- | --- | --- |
-| Server opcodes | Size table knows 118 (0-117). 67 are named in our `ServerOp`; the server's enum names 70. | `src/game/shared/packet-sizes.ts`, `src/game/shared/protocol.ts`, `~/Repositories/2010scape/packages/shared/src/protocol.ts` |
+| Server opcodes | Size table knows 118 (0-117). 67 are named in our `ServerOp`; the server's enum names 70. | `src/game/shared/packet-sizes.ts`, `src/game/shared/protocol.ts`, `<server-repo>/packages/shared/src/protocol.ts` |
 | Named but never handled (24) | CameraMove 24, CameraLookAt 67, CameraReset 21, CameraShake 0, ClanMember 46, ClanMembers 80, ClanMessage 109, GroundItemUpdate 68, IgnoreList 57, IgnoreUpdate 108, Jingle 85, Music 62, ObjectAnim 16, PlayerOption 11, PrivateMessageTo 103, PrivateStatus 89, PublicChat 61, PublicTradeStatus 44, SpotGraphic 101, SystemUpdate 5, Weight 14, WorldList 76; Logout 19 / LogoutToLobby 45 only close the socket (`src/game/session.ts:181`) | no `case ServerOp.X` in `src/game/world.ts`, absent from `PACKETS` in `src/ui/runtime.ts:23` |
 | Sent by the server, not even named here (3) | IfSetAngle 66, IfSetPosition 91, MinimapState 13 | server enum; `docs/protocol-623.md` sections "Interface pixel position (opcode91)", "Interface model angle (opcode 66)" |
 | Unnamed opcodes | 48 of 118 have a size but no name in either repo (the server never sends them today). | derive only when a feature needs one |
@@ -42,7 +42,7 @@ ids and custom layouts never count. A feature is "at parity" only when all appli
    opcode and per mask bit; `tools/audit-cs2.ts` decodes every script in the cache and prints opcodes used vs
    `NativeInterfaces.supports()` (`src/ui/runtime.ts:232`) vs STUB, grouped by interface. Both write
    `docs/coverage/*.md`. Target: 0 unsupported opcodes, 0 stubs, 0 named-unhandled packets.
-3. **Side-by-side reference shots.** The reference is the shipped original engine in `~/Repositories/2010scape-client`
+3. **Side-by-side reference shots.** The reference is the shipped original engine in `<client-repo>`
    (TeaVM build of the 623 gamepack), run read-only from that repo on a port in 59340-59399 against the *scratch*
    server (never the owner's world or pods). `tools/parity/shot.ts` (W00) logs the same scratch account into both
    clients at the same tile, plane and camera (console `tele x y`; fixed yaw/pitch/zoom), freezes on a tick
@@ -128,7 +128,7 @@ There is no code that sends ObjectExamine 16, NpcExamine 75 or GroundItemExamine
 enum). `menu.ts:17` declares `Cancel: 1006`, while the decompiled client adds Cancel with action 1003 (`nr.java:124`)
 and uses 1006 for NPC Examine (`fe.java:124`): M0 must settle this before anything keys on those numbers.
 
-**Authority** (read-only): `~/Repositories/2010scape/local/reference/623-clean-cfr/` and
+**Authority** (read-only): `<server-repo>/local/reference/623-clean-cfr/` and
 `local/reference/notes/client-packets.md`. Entry add = `oca.a` (entry class `rm`); builders: `uv.java` (scene walk:
 Walk here 60, selected-item/spell on tile 57/17, ground items 58 + ops + Examine 1009, locs 44 + ops + Examine 1011),
 `fe.java` (NPCs: use-on 20, ops, Examine 1006), `mga.java` (players: use-on 16, self 50, ops from the server option
@@ -136,7 +136,7 @@ table `pca.K`, greyed non-interactive name line), `rw.java` (inventory-style wid
 `ag.java` (widget ops, `"X -> Y"` at line 123), `client.java:1550-1558`; dispatch `uba.java` (1,154 lines); layout
 `ir.java`; hover text `eh.java:59`; draw `fg.java`; level colours `rn.java:107-131`; strings `wr.java:283-291`
 ("Examine", "Choose Option", " more options", "Walk here", "level: ", "rating: "). The shipped client in
-`~/Repositories/2010scape-client` runs this same code compiled, so it is the visual reference, not a second spec.
+`<client-repo>` runs this same code compiled, so it is the visual reference, not a second spec.
 
 **Tasks**
 

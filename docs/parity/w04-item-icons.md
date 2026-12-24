@@ -2,7 +2,7 @@
 
 Item sprites (36x32) are built by the original client's software toolkit even in OpenGL mode (`ut.a` creates a
 software `cb` toolkit for them). Ours reproduces that pipeline from the decompiled client
-(`~/Repositories/2010scape/local/reference/623-clean-cfr`):
+(`<server-repo>/local/reference/623-clean-cfr`):
 
 - `src/media/item623.ts`: native model units (`kk.a(2)`: pre-v13 geometry << 2), resize `daa.R`, normals `daa.n`,
   lighting `daa.b(boolean)` (light -50,-10,-50 at 65535, ambient 64+def, contrast 768+def), item camera `oba.a`

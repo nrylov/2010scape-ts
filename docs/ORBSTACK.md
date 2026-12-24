@@ -3,7 +3,7 @@
 Runs next to the regular webclient (`2010scape-client-https`, port 54964) in namespace `2010scape-webclient` and plays on the same world
 (`2010scape-game`, same saves). It is separate from the local instance in OFFICIAL-INSTANCE.md (8460, scratch world).
 
-- **URL:** `https://studio.tail55357d.ts.net:8470/` (Tailscale), `https://192.168.50.100:8470/` (LAN), also `https://macstudio.local:8470/`.
+- **URL:** `https://<tailnet-host>:8470/` (Tailscale), `https://<lan-ip>:8470/` (LAN), also `https://<hostname>.local:8470/`.
 - The device must trust the LAN development CA (`~/.lan-tls/ca.pem`, public part), the same one as port 8460.
 
 ## Operate

@@ -1,7 +1,7 @@
 # World renderer (src/scene, src/render)
 
 WebGL2 renderer for revision-623 map regions. Harness page: `render.html` (dev server: `/render.html?actors&quality=high|safe&x=&y=&yaw=&pitch=&dist=&rx=&ry=&radius=`; the dev-only
-route `/__dev/623keys.json` in `vite.config.ts` serves the map XTEA keys from `~/Repositories/2010scape/local/assets/623keys.json`, never committed).
+route `/__dev/623keys.json` in `vite.config.ts` serves the map XTEA keys from `<server-repo>/local/assets/623keys.json`, never committed).
 Screenshots/timing: `bun tests/render-shot.ts out.png "query"` (local WebKit via Playwright; `MINIMAP=file.png` also dumps the minimap; `SETTLE_MS` lets actors move first).
 
 ## API (`src/render/index.ts`)
@@ -196,7 +196,7 @@ Follow-up (same day): the device still crashed with 2cb28db. No Xcode on this Ma
   budget), `?noworkers`, `?quality=high`. Assumption behind the default: iOS attributes the GPU process' WebGL allocations of a page to its
   WebContent jetsam footprint, so GPU bytes (here ~350 MB of vertex buffers for 9 squares) count toward the kill limit; not verified.
 
-Retest 2026-12-21 (phone 192.168.50.230, `sid us47kzog` in diag.log, lean level 1): stayed in the world (~1 min, logout normal) at 4 squares,
+Retest 2026-12-21 (phone <phone-ip>, `sid us47kzog` in diag.log, lean level 1): stayed in the world (~1 min, logout normal) at 4 squares,
 GPU est. 252 MB (vertices 192 MB, pick meshes 22 MB, worker pool 0, worker meshes 7 MB). The crashing builds held 9 squares / ~450-480 MB
 (no device crumb of those crashes reached diag.log: the phone's saved crumb was overwritten by loads in between). So the device limit lies
 between ~250 and ~450 MB of GPU estimate on this page. One `"Script error."` at t=55.8 s (`:0:0`, no stack, 36 s into the world) is WebKit's

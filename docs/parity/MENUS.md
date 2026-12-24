@@ -1,7 +1,7 @@
 # MENUS.md: right-click menus and targeting (revision 623), task M0
 
 Authoritative spec for the WM workstream (PARITY-PLAN 3a). Every rule cites the decompiled original client in
-`~/Repositories/2010scape/local/reference/623-clean-cfr/` as `file.method:line` (line numbers of that tree).
+`<server-repo>/local/reference/623-clean-cfr/` as `file.method:line` (line numbers of that tree).
 Packet field names come from `local/reference/notes/client-packets.md` (each `jk(opcode,size)` field was
 spot-checked against its `new jk(...)` declaration, e.g. `jg.java:91 new jk(75, 2)`, `eo.java:6 new jk(39, 5)`).
 Anything not provable from source is marked **unverified**. Nothing here is from memory of other revisions.
@@ -357,7 +357,7 @@ Buffer writers (class `un`): `a(byte,int)` u24; `a(int,-17414)` u16le; `a(int,by
 | 1011 | loc Examine | 16 (2) | u16 transformed loc id (key) | 16:2 ok |
 | 2000+X | de-prioritised X (NPC Attack, player ops) | same as X | - | - |
 
-Server decoder cross-check (`~/Repositories/2010scape/packages/engine/src/game/world.ts`): Walk/MinimapWalk
+Server decoder cross-check (`<server-repo>/packages/engine/src/game/world.ts`): Walk/MinimapWalk
 (39/45, `world.ts:560-576`), examines 16/75/68 read `u16` (`world.ts:591-605`), ItemOnItem 70 (`world.ts:606-608`),
 ItemOnGroundItem 29 (`world.ts:640-642`), InterfaceOnPlayer 48 (`world.ts:655-658`), ItemOnNpc 60 (`world.ts:667-668`),
 ItemOnObject 62 (`world.ts:954-956`) all match the layouts above. `CLIENT_PACKET_SIZES`
@@ -547,7 +547,7 @@ Every packet row in section 2 also needs one byte-assert fixture (M7). F81: x = 
 
 ## Appendix A: how script 51 values were obtained
 
-Read-only scan of `~/Repositories/2010scape/local/cache` index 12 with the server's
+Read-only scan of `<server-repo>/local/cache` index 12 with the server's
 `packages/cache/src/store.ts` + `clientscript.ts` (scratch script, not committed): script 51 pushes the 11 ints
 `2828060, 0, 7301469, 0, 2026, 2027, 2029, 2028, 2030, 13023381, 15656390` then op 5424; script 1129 pushes
 `36, 41` -> 5426 and `46, -1` -> 5427. No script uses 5425. Mapping of the 11 ints to fields: `ot.java:913-924`
