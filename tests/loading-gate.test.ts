@@ -89,6 +89,15 @@ describe('lean square streaming', () => {
   });
 });
 
+describe('loc changes known before the streamer exists', () => {
+  test('the login zone state (an open door) is taken over at construction', () => {
+    const loc = { id: 36848, x: 3227, y: 3214, plane: 0, shape: 0, rotation: 3, removed: false }, live: unknown[] = [];
+    const scene = { data: { options: {}, setLive: (o: unknown) => { live.push(o); return []; } } };
+    new RegionStreamer(scene as never, { x: 0, y: 0, plane: 0, varps: new Map(), varbits: new Map(), objects: new Map([['0:3227:3214:0', loc]]) });
+    expect(live).toEqual([loc]);
+  });
+});
+
 describe('interface preloading', () => {
   /** one text component (font 7) and one sprite (9) in group 5 are enough; scripts are encoded by hand */
   const script = (ops: [number, number][]) => { const b: number[] = [0]; for (const [op, v] of ops) { b.push(op >> 8, op & 255); if (op < 100 && op !== 21) b.push(v >>> 24, v >> 16 & 255, v >> 8 & 255, v & 255); else b.push(v); } const n = ops.length; b.push(n >>> 24, n >> 16 & 255, n >> 8 & 255, n & 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1); return Uint8Array.from(b); };

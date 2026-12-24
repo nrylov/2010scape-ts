@@ -28,7 +28,7 @@ export interface StreamRebuild {
   dynamic?: boolean;
   templates?: readonly (number | null)[];
 }
-export interface StreamSource { x: number; y: number; plane: number; lastRebuild?: StreamRebuild; readonly varps: ReadonlyMap<number, number>; readonly varbits: ReadonlyMap<number, number>; }
+export interface StreamSource { x: number; y: number; plane: number; lastRebuild?: StreamRebuild; readonly varps: ReadonlyMap<number, number>; readonly varbits: ReadonlyMap<number, number>; readonly objects?: ReadonlyMap<string, LiveLoc>; }
 /** `relight`: a rebuild only because a neighbouring square's locs became readable (ground occlusion across the edge) */
 type Task = { kind: 'build' | 'rebuild'; sx: number; sy: number; level: number; relight?: boolean };
 type ChangedTile = { x: number; y: number; plane: number };
@@ -71,6 +71,9 @@ export class RegionStreamer {
     o.varbit = id => src.varbits.get(id);
     o.varp = id => src.varps.get(id) ?? 0;
     o.vars = () => ({ varps: src.varps, varbits: src.varbits });
+    // The zone packets of a login arrive before the view (and this streamer) exists, and the server does not send them again until the
+    // next region rebuild: take over what the world model already holds, or an open door / felled tree shows in its original state.
+    for (const loc of src.objects?.values() ?? []) scene.data.setLive(loc);
   }
 
   /** walking direction (tiles, decayed) for the build priority of squares outside the visible radius */
