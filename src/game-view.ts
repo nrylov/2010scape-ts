@@ -452,7 +452,10 @@ export class GameView {
     this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
+    // the first worn item (another player, or wielding) needs the wearable list, i.e. every item group: fetch it once the scene is up
+    this.wearablesTimer = window.setTimeout(() => scene.actors.prefetchWearables(), 4000);
   }
+  private wearablesTimer?: number;
   // ---- loading screen (src/scene/gate.ts: black for the first scene, a small box over the last picture for a new place, nothing while walking) ----
   private loadingEl?: HTMLDivElement;
   readonly gate = new LoadingGate();
@@ -677,5 +680,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.ambient?.dispose(); this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.ambient?.dispose(); this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); clearTimeout(this.wearablesTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

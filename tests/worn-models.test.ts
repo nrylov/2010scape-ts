@@ -9,6 +9,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { openCache } from './audio-cache.ts';
 import { auditWorn } from './worn-models-audit.ts';
 import { decodeModel } from '../src/scene/model.ts';
+import { ActorModels } from '../src/render/actors/defs.ts';
 
 const cache = await openCache();
 const cached = cache ? test : test.skip;
@@ -27,3 +28,15 @@ cached('shortbow model 512 keeps six exact type-2 projected mappings with finite
   expect(m.texMaps!.map(t => t.type)).toEqual([2, 2, 2, 2, 2, 2]);
   for (let f = 0; f < m.a.length; f++) if (m.textures![f] >= 0) for (let k = 0; k < 6; k++) expect(Number.isFinite(m.faceUv![f * 6 + k])).toBe(true);
 }, 30000);
+
+test('the wearable list is scanned once per cache and shared by every ActorModels (scene, widgets, appearance host)', async () => {
+  let reads = 0;
+  const fake = {
+    table: async () => ({ groups: new Map([[0, { files: [0, 1, 2] }]]) }),
+    files: async () => { reads++; return new Map([[0, Uint8Array.of(23, 0, 5, 0)], [1, Uint8Array.of(0)], [2, Uint8Array.of(25, 0, 6, 0)]]); },
+  } as any;
+  const scene = new ActorModels(fake), widgets = new ActorModels(fake);
+  expect(await Promise.all([scene.wearableIndex(2), widgets.wearableIndex(0), widgets.wearableIndex(1)])).toEqual([1, 0, -1]);
+  await scene.wearables();
+  expect(reads).toBe(1);
+});

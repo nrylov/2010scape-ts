@@ -42,20 +42,20 @@ export class PlayerHeads {
             for (const id of n?.headModels ?? []) { const m = id >= 0 ? await this.defs.model(id) : null; if (m) parts.push(adjustModel(m, { recolorFrom: n!.recolorFrom, recolorTo: n!.recolorTo, retextureFrom: n!.retextureFrom, retextureTo: n!.retextureTo })); }
             return parts.length ? mergeParts(parts) : null;
         }
-        const parts: DecodedModel[] = [];
-        for (let slot = 0; slot < 12; slot++) {
-            const v = p.slots[slot];
+        // all slots and their head models at once (one cache round trip each); slot order is kept
+        const slots = await Promise.all(p.slots.slice(0, 12).map(async (v, slot): Promise<DecodedModel[]> => {
             if (v >= 256 && v < 0x8000) {
                 const kit = await this.kit(v - 256);
-                for (const id of kit.head) { const m = await this.defs.model(id); if (m) parts.push(adjustModel(m, kit)); }
-            } else if (v >= 0x8000) {
-                const index = p.wearableIndices?.[slot] ?? -1;
-                const itemId = index >= 0 ? await (this.actors as unknown as { wearableId(i: number): Promise<number> }).wearableId(index) : v - 0x8000;
-                let item = await this.defs.item(itemId);
-                if (item.lendTemplate !== -1 && item.lendId !== -1) item = await this.defs.item(item.lendId);
-                for (const id of p.gender ? item.femaleHead : item.maleHead) { const m = await this.defs.model(id); if (m) parts.push(adjustModel(m, item)); }
+                return (await Promise.all(kit.head.map(id => this.defs.model(id)))).flatMap(m => m ? [adjustModel(m, kit)] : []);
             }
-        }
+            if (v < 0x8000) return [];
+            const index = p.wearableIndices?.[slot] ?? -1;
+            const itemId = index >= 0 ? await (this.actors as unknown as { wearableId(i: number): Promise<number> }).wearableId(index) : v - 0x8000;
+            let item = await this.defs.item(itemId);
+            if (item.lendTemplate !== -1 && item.lendId !== -1) item = await this.defs.item(item.lendId);
+            return (await Promise.all((p.gender ? item.femaleHead : item.maleHead).map(id => this.defs.model(id)))).flatMap(m => m ? [adjustModel(m, item)] : []);
+        }));
+        const parts = slots.flat();
         if (!parts.length) return null;
         const merged = mergeParts(parts);
         for (let c = 0; c < 5; c++) {

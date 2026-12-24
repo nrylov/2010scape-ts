@@ -11,7 +11,7 @@ import { hslPalette } from '../../scene/color.ts';
 import { VERTEX_STRIDE, VertexWriter } from '../../scene/mesh.ts';
 import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
-import { ActorModels } from './defs.ts';
+import { ActorModels, parseAppearance } from './defs.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
 import type { Gait } from '../../audio/ambient.ts';
 import type { NpcType } from '../../defs/npc.ts';
@@ -117,6 +117,8 @@ export class ActorSystem {
     this.anims = new Animations(cache);
   }
 
+  /** Scans the wearable-item list ahead of the first worn item (every item group: seconds on a cold cache). */
+  prefetchWearables() { void this.models.wearables().catch(() => {}); }
   /** NPC type (archive 18) as the actor models decode it. */
   npcType(id: number) { return this.models.npcType(id); }
   /** Sequence lookup of the motion state: undefined definitions count as empty (client: no frames). */
@@ -233,7 +235,10 @@ export class ActorSystem {
     try {
       const a = e.input;
       let mesh: DecodedModel, size = 1, bas: Bas, turnSpeed = 256, slowTurns = true, flags: { stackBb: boolean; stackC: boolean; stackL: boolean } | undefined;
+      // the movement set's sequences load beside the model, not after it (basFor / ensure are cached: awaited again below)
+      const warm = (renderAnim: number) => { if (renderAnim >= 0) void this.anims.basFor(renderAnim).then(b => b && Promise.all(basSeqs(b).map(s => this.anims.ensure(s)))).catch(() => {}); };
       if (a.kind === 'player') {
+        warm(parseAppearance(a.appearance!).renderAnim);
         const p = await this.models.player(a.appearance!);
         mesh = p.mesh;
         if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; bas = await this.npcBas(n, p.renderAnim); }
@@ -244,6 +249,7 @@ export class ActorSystem {
         if (!this.alive(e, gen)) return;
         e.rid = res.id; e.multi = res.multi; e.checked = performance.now();
         if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; e.headIcon = e.bars = undefined; return; } // invisible form
+        void this.models.npcType(res.id).then(t => warm(t.renderAnim), () => {});
         const n = await this.models.npc(res.id);
         mesh = n.mesh; size = n.size; turnSpeed = n.turnSpeed << 3; slowTurns = n.rotates; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL };
         bas = await this.npcBas(n);

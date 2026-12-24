@@ -161,6 +161,9 @@ export class TextureAtlas extends TextureSource {
   prepareIds(wanted: number[], owner?: unknown): Promise<void> {
     this.pin(owner, wanted);
     for (const id of wanted) this.touched.set(id, ++this.clock);
+    // every material already resident (the usual case for actors and effects): nothing to do, and no queueing behind a busy main thread
+    const done = (id: number) => this.layerOf.has(id) || this.failed.has(id) || id >= MAP_SLOTS;
+    if (wanted.every(done)) return Promise.resolve();
     // definitions + sprite dependencies of every missing material are requested at once (one JS5 round trip each, ~10 ms; fetched one by one
     // inside the serial generation loop they cost seconds per square); generation below stays serial and time-sliced
     for (const id of wanted) if (!this.layerOf.has(id) && !this.failed.has(id) && id < MAP_SLOTS && !this.defs.has(id)) void this.load(id);
@@ -187,8 +190,9 @@ export class TextureAtlas extends TextureSource {
         offloaded.set(id, p);
       }
       for (const id of wanted) {
+        if (done(id)) continue;
         await slice();
-        if (this.layerOf.has(id) || this.failed.has(id) || id >= MAP_SLOTS) continue;
+        if (done(id)) continue;
         const def = await this.load(id);
         if (!def) continue;
         const t0 = performance.now();

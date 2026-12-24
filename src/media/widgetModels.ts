@@ -159,8 +159,7 @@ export class WidgetModels implements WidgetModelRenderer {
             const def = id >= 0 ? await s.actors.npcType(id) : null;
             if (def && def.headModels.length) {
                 const parts: DecodedModel[] = [];
-                for (const hid of def.headModels) {
-                    const m = hid >= 0 && hid !== 0xffff ? await s.defs.model(hid) : null;
+                for (const m of await Promise.all(def.headModels.map(hid => hid >= 0 && hid !== 0xffff ? s.defs.model(hid) : null))) {
                     if (m) parts.push(adjustModel(m, { recolorFrom: def.recolors.map(p => p[0]), recolorTo: def.recolors.map(p => p[1]), retextureFrom: def.retextures.map(p => p[0]), retextureTo: def.retextures.map(p => p[1]) }));
                 }
                 if (parts.length) model = mergeParts(parts);

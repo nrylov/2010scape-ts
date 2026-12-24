@@ -12,6 +12,10 @@ export interface EquipmentItem { id: number; amount: number; }
 export interface NpcActorModel { mesh: DecodedModel; name: string; options: (string | null)[]; size: number; standSeq: number; walkSeq: number; /** NPC definition opcode 103 turn speed (client rb.j, default 32); 0 = the client never turns the NPC to a target or tile */ turnSpeed: number; /** NPC opcode 109 clears it (client rb.sb): the NPC slows down while turning into a step */ rotates: boolean; /** BAS (cache 2/32) id from NPC opcode 127, -1 if none */ renderAnim: number; /** client rb.bb / rb.C / rb.L (opcodes 141 / 143 / 99): stacked-tile draw priority terms (client.a) */ stackBb: boolean; stackC: boolean; stackL: boolean; /** NPC opcode 102 head icon (client rb.W, index into headicons_prayer; 0xffff = none) */ headIcon?: number; /** NPC opcodes 122 / 139 (rb.o / rb.c): own health-bar / timer-bar sprite group, -1 = none */ hpBarSprite?: number; timerBarSprite?: number; }
 export interface PlayerActorModel { mesh: DecodedModel; renderAnim: number; npcId?: number }
 
+/** The wearable-item list per cache: it needs every item group, so the scene actors and the interface models share one scan. */
+const WEARABLES = new WeakMap<object, Promise<number[]>>();
+/** Item groups fetched at once by the wearable scan (latency-bound; decompression runs in the scene workers). */
+const WEARABLE_FETCHES = 24;
 const MAX_CACHED = 128;
 const MAX_PARTS = 128;
 const MAX_MERGED_VERTICES = 250_000;
@@ -42,7 +46,6 @@ export class ActorModels {
   private readonly items = new Map<number, Promise<ItemDefinition>>();
   private readonly npcs = new Map<number, Promise<NpcActorModel>>();
   private readonly npcTypes = new Map<number, Promise<NpcType>>();
-  private wearableIds?: Promise<number[]>;
 
   constructor(private readonly cache: Pick<CacheRepository, 'files'> & Partial<Pick<CacheRepository, 'table'>>) {}
 
@@ -51,34 +54,25 @@ export class ActorModels {
     const parsed = parseAppearance(appearance, equipment);
     if (hands) applySequenceHands(parsed, hands);
     if (parsed.npcId !== undefined) { const n = await this.npc(parsed.npcId); return { mesh: n.mesh, renderAnim: parsed.renderAnim, npcId: parsed.npcId }; }
-    const parts: DecodedModel[] = [];
-    for (let slot = 0; slot < parsed.slots.length; slot++) {
-      const value = parsed.slots[slot];
-      if (!value) continue;
-      if (value >= 256 && value < 0x8000) { // client rda: every value below 32768 is kit value - 256 (female kits pass 512)
-        const kit = await this.kit(value - 256);
-        try {
+    // Every slot and every part model loads at once (each is its own cache group: one round trip each); slot order is kept.
+    const slots = await Promise.all(parsed.slots.map(async (value, slot): Promise<DecodedModel[]> => {
+      if (!value) return [];
+      // One unresolvable kit or worn item drops only its own part, never the whole player.
+      try {
+        if (value < 0x8000) { // client rda: every value below 32768 is kit value - 256 (female kits pass 512)
+          if (value < 256) return [];
           const kit = await this.kit(value - 256);
-          for (const id of kit.models.slice(0, MAX_PARTS - parts.length)) {
-            if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), kit.recolors, kit.retextures));
-          }
-        } catch (err) { console.warn('player part skipped', slot, value, err); }
-      } else if (value >= 0x8000) {
-        // One unresolvable worn item drops only its own part, never the whole player.
-        try {
-          const wearableIndex = parsed.wearableIndices?.[slot] ?? -1;
-          const itemId = wearableIndex >= 0 ? await this.wearableId(wearableIndex) : value - 0x8000;
-          const item = await this.wearableItem(itemId);
-          const female = parsed.gender !== 0;
-          const modelIds = female ? item.femaleModels : item.maleModels;
-          const offset = female ? item.femaleOffset : item.maleOffset;
-          for (const id of modelIds.slice(0, MAX_PARTS - parts.length)) {
-            if (id !== NO_MODEL) parts.push(await this.recolored(await this.model(id), item.recolors, item.retextures, offset));
-          }
-        } catch (err) { console.warn('player part skipped', slot, value, err); }
-      }
-      if (parts.length >= MAX_PARTS) break;
-    }
+          return await Promise.all(kit.models.filter(id => id !== NO_MODEL).map(async id => this.recolored(await this.model(id), kit.recolors, kit.retextures)));
+        }
+        const wearableIndex = parsed.wearableIndices?.[slot] ?? -1;
+        const itemId = wearableIndex >= 0 ? await this.wearableId(wearableIndex) : value - 0x8000;
+        const item = await this.wearableItem(itemId);
+        const female = parsed.gender !== 0;
+        const offset = female ? item.femaleOffset : item.maleOffset;
+        return await Promise.all((female ? item.femaleModels : item.maleModels).filter(id => id !== NO_MODEL).map(async id => this.recolored(await this.model(id), item.recolors, item.retextures, offset)));
+      } catch (err) { console.warn('player part skipped', slot, value, err); return []; }
+    }));
+    const parts = slots.flat().slice(0, MAX_PARTS);
     const merged = mergeModels(parts);
     // jaa.a: per colour slot and palette set, recolour the whole merged model (kits and worn items alike)
     for (let c = 0; c < 5; c++) {
@@ -118,17 +112,19 @@ export class ActorModels {
 
   /** Appearance index of an item (inverse of the wire value - 0x8000), or -1 when it is not wearable. */
   wearableIndex(id: number): Promise<number> {
-    this.wearableIds ??= this.loadWearableIds();
-    return this.wearableIds.then(ids => ids.indexOf(id), error => { this.wearableIds = undefined; throw error; });
+    return this.wearables().then(ids => ids.indexOf(id));
+  }
+
+  /** The wearable list, scanned once per cache (also the prefetch hook: the first worn item would otherwise wait for every item group). */
+  wearables(): Promise<number[]> {
+    let p = WEARABLES.get(this.cache);
+    if (!p) { WEARABLES.set(this.cache, p = this.loadWearableIds()); p.catch(() => WEARABLES.delete(this.cache)); }
+    return p;
   }
 
   private wearableId(index: number): Promise<number> {
     if (!Number.isInteger(index) || index < 0 || index >= MAX_WEARABLES) return Promise.reject(new RangeError(`Invalid wearable appearance index ${index}`));
-    if (!this.wearableIds) {
-      this.wearableIds = this.loadWearableIds();
-      this.wearableIds.catch(() => { this.wearableIds = undefined; });
-    }
-    return this.wearableIds.then(ids => {
+    return this.wearables().then(ids => {
       const id = ids[index];
       if (id === undefined) throw new RangeError(`Wearable appearance index ${index} is outside the cache wearable list (${ids.length} entries)`);
       return id;
@@ -156,7 +152,7 @@ export class ActorModels {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, Math.max(1, groups.length)) }, worker));
+    await Promise.all(Array.from({ length: Math.min(WEARABLE_FETCHES, Math.max(1, groups.length)) }, worker));
     const ids: number[] = [];
     for (const [id, item] of definitions) {
       const source = item.lendTemplate === -1 ? item : definitions.get(item.lendId);
@@ -206,12 +202,8 @@ export class ActorModels {
 
   private async loadNpc(id: number): Promise<NpcActorModel> {
     const definition = await this.npcType(id);
-    const parts: DecodedModel[] = [];
-    for (const modelId of definition.models.slice(0, MAX_PARTS)) {
-      if (modelId < 0 || modelId === NO_MODEL) continue;
-      const base = await this.model(modelId);
-      parts.push(await this.recolored(base, definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY));
-    }
+    const parts = await Promise.all(definition.models.slice(0, MAX_PARTS).filter(m => m >= 0 && m !== NO_MODEL)
+      .map(async m => this.recolored(await this.model(m), definition.recolors, definition.retextures, [0, 0, 0], definition.resizeX, definition.resizeY)));
     return { mesh: mergeModels(parts), name: definition.name, options: definition.options.map(o => (o === null ? null : visibleOption(o))), size: clampInt(definition.size, 1, 16), standSeq: -1, walkSeq: -1, turnSpeed: definition.rotationSpeed, rotates: definition.rotates, renderAnim: definition.renderAnim, stackBb: definition.flag141, stackC: definition.flag143, stackL: definition.priorityRender, headIcon: definition.headIcon, hpBarSprite: definition.hpBarSprite, timerBarSprite: definition.timerBarSprite };
   }
 

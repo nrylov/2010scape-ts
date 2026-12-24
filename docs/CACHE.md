@@ -79,6 +79,14 @@ revision (exactly 1 refetch, stored afterwards), a damaged group (CRC rejected, 
 IndexedDB fallback of an ephemeral context (no OPFS there, like Private Browsing). `bun tests/cache-net.ts [--mobile] [--world] [--urls]`
 prints the bytes/requests table (set `ACCESS_LOG` + `WWW_DIR` with a proxy run with `LOG_ALL=1` for server-side counts).
 
+## Entity models (pop-in)
+
+An actor / effect model is a chain of cache groups (definition, models, textures; sequences, frame sets, frame bases), each a round trip when cold,
+so independent steps are requested together: all slots and part models of a player, NPC parts, the movement set's sequences beside the model,
+frame bases of a frame set, a spot animation's sequence and model. The wearable-item list (every item group) is scanned once per cache, a few
+seconds after the world is up. `bun tests/popin-bench.ts --dist=<build> --relay=<scratch relay> [--rtt=60] [--stages] [--hitches]` measures
+announce-to-model times (WebKit).
+
 ## Not done / limits
 
 - The cache fills on demand (what you play); there is no background download of the whole 173 MB cache (an opt-in prefetch would be the next step).

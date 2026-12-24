@@ -43,9 +43,8 @@ export class EffectLibrary {
         const def = await this.spotDef(id); if (!def) return undefined;
         let tpl: ModelTemplate | undefined;
         try {
-          const seq0 = def.seq >= 0 ? await this.anims.ensure(def.seq) : undefined;
+          const [seq0, model] = await Promise.all([def.seq >= 0 ? this.anims.ensure(def.seq) : undefined, def.model >= 0 ? this.data.model(def.model) : undefined]);
           const animAlpha = !!seq0 && seq0.frameIds.some(fid => { const fr = this.anims.frame(fid); return !!fr && frameHasAlpha(fr); });
-          const model = def.model >= 0 ? await this.data.model(def.model) : undefined;
           if (model) {
             const m = cloneModel(model);
             for (const [from, to] of def.recolor) for (let i = 0; i < m.colors.length; i++) if (m.colors[i] === from) m.colors[i] = to;
@@ -54,7 +53,6 @@ export class EffectLibrary {
             if (def.rotation) rotateYaw(m.x, m.z, -def.rotation * Math.PI / 180);
             tpl = await ModelTemplate.build(this.textures, { mesh: m, animAlpha, ambient: 64 + def.ambient, contrast: 850 + def.contrast }, this.materials);
           }
-          if (def.seq >= 0) await this.anims.ensure(def.seq);
         } catch (e) { console.warn('spot animation model', id, e); }
         const r = { def, tpl }; this.spotSync.set(id, r); return r;
       })();

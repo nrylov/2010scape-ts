@@ -155,8 +155,9 @@ export class Animations {
       p = (async () => {
         try {
           const files = await this.cache.files(0, id), out = new Map<number, Frame>();
+          const ids = [...new Set([...files.values()].map(d => (d[1] << 8) | d[2]))], bases = new Map(await Promise.all(ids.map(async b => [b, await this.base(b)] as const)));
           for (const [fid, data] of files) {
-            const baseId = (data[1] << 8) | data[2]; const base = await this.base(baseId); if (!base) continue;
+            const base = bases.get((data[1] << 8) | data[2]); if (!base) continue;
             out.set(fid, decodeFrame(base, data));
           }
           this.frameSync.set(id, out); return out;
