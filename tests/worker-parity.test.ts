@@ -2,23 +2,24 @@
  * Worker meshing parity: a map-square level meshed by a scene worker (src/workers, real Worker thread) must be byte-identical to the
  * main-thread path (SceneData.buildSquare + bucketIntoCells): vertex buffer, cells, triangle tags, shadow map, material ids, and the side
  * outputs the main thread installs (picking entries with their loc meshes, animated locs, multi-state loc deps). Covers ground + upper
- * levels, the underwater scene (Draynor/Lumbridge river), a live loc override and the var state. Needs the scratch server's JS5 (59310)
+ * levels, the underwater scene (Draynor/Lumbridge river), a live loc override and the var state. Needs the scratch server's JS5 (59310, or JS5_PORT / JS5_RSA)
  * and the map keys; skipped when they are unavailable.
  */
 import { test, expect } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { CacheStream, cacheHandshake, cacheRequest } from '../src/net/js5.ts';
 import { CacheRepository } from '../src/cache/repository.ts';
-import { SceneData, type LocMesh } from '../src/scene/region.ts';
+import { SceneData, locClass, pickOnlyMesh, shadeLoc, type LocMesh } from '../src/scene/region.ts';
 import { MaterialTable } from '../src/scene/materials.ts';
-import { bucketIntoCells } from '../src/scene/mesh.ts';
+import { TAG_LOC, VERTEX_STRIDE, bucketIntoCells } from '../src/scene/mesh.ts';
 import { ScenePool } from '../src/workers/pool.ts';
 import { installBuild, type BuildState } from '../src/workers/scene-wire.ts';
 import { TextureSource } from '../src/render/texture-source.ts';
 
-const RSA = new URL('../local/data/rsa.json', import.meta.url).pathname, KEYS = `${process.env.HOME}/Repositories/2010scape/local/assets/623keys.json`;
+const RSA = process.env.JS5_RSA ?? new URL('../local/data/rsa.json', import.meta.url).pathname, KEYS = `${process.env.HOME}/Repositories/2010scape/local/assets/623keys.json`;
 
-async function openCache(port = 59310) {
+const PORT = Number(process.env.JS5_PORT ?? 59310);
+async function openCache(port = PORT) {
   const key = JSON.parse(await Bun.file(RSA).text()).js5;
   const pending = new Map<string, (b: Uint8Array) => void>();
   let ready!: () => void; const handshake = new Promise<void>(r => (ready = r));
@@ -36,7 +37,7 @@ async function openCache(port = 59310) {
   return { repo, cache: { files: (a: number, g: number, k?: readonly number[]) => repo.files(a, g, k), table: (a: number) => repo.table(a), remote: () => repo.remote() }, close() { socket.end(); } };
 }
 
-const reachable = existsSync(RSA) && existsSync(KEYS) && await new Promise<boolean>(res => { Bun.connect({ hostname: '127.0.0.1', port: 59310, socket: { open(s) { s.end(); res(true); }, data() {}, error() { res(false); }, connectError() { res(false); } } }).catch(() => res(false)); });
+const reachable = existsSync(RSA) && existsSync(KEYS) && await new Promise<boolean>(res => { Bun.connect({ hostname: '127.0.0.1', port: PORT, socket: { open(s) { s.end(); res(true); }, data() {}, error() { res(false); }, connectError() { res(false); } } }).catch(() => res(false)); });
 
 const sameBytes = (a: ArrayBufferView | undefined, b: ArrayBufferView | undefined) => {
   if (!a || !b) return a === b;
@@ -111,3 +112,45 @@ test.skipIf(!reachable)('worker build output and textures are byte-identical to 
   expect(compared).toBeGreaterThan(100000);
   close();
 }, 240000);
+
+test.skipIf(!reachable)('a changed tile meshed on its own equals what a new mesh of the level has there', async () => {
+  const { cache, close } = await openCache();
+  const keys = new Map<number, number[]>((JSON.parse(await Bun.file(KEYS).text()) as { mapsquare: number; key: number[] }[]).map(e => [e.mapsquare, e.key]));
+  const materials = MaterialTable.decode((await cache.files(26, 0)).get(0)!);
+  type Mesh = { data: Uint8Array; totalVertices: number; tags?: Uint16Array };
+  /** triangles as strings, sorted; `skip`: without the locs of these tiles */
+  const triangles = (m: Mesh, skip?: Set<number>) => {
+    const out: string[] = [], T = VERTEX_STRIDE * 3;
+    for (let t = 0; t < m.totalVertices / 3; t++) if (!skip || !(m.tags![t * 3] & TAG_LOC && skip.has(m.tags![t * 3] & 4095))) out.push(Buffer.from(m.data.buffer, m.data.byteOffset + t * T, T).toString('latin1'));
+    return out.sort();
+  };
+  for (const [sx, sy, level] of [[50, 50, 0], [50, 53, 1]]) {
+    const d = new SceneData(cache, { keys, materials }), k = (level << 16) | (sx << 8) | sy;
+    await d.prefetch(sx - 1, sy - 1, sx + 1, sy + 1); await d.syncTerrain(sx, sy, sx, sy);
+    const all = (await d.effectivePlacements(sx, sy)).filter(p => d.levelOf(p.plane, p.x, p.y) === level), before = await d.buildSquare(sx, sy, level);
+    before.data = before.data.slice(); // pooled store
+    const on = (p: { x: number; y: number }) => all.filter(q => q.x === p.x && q.y === p.y), wall = (s: number) => s <= 3, decor = (s: number) => s >= 4 && s <= 8;
+    const decorated = all.find(p => decor(p.shape) && on(p).some(q => wall(q.shape)))!, scenery = all.filter(p => p.shape === 10 && !on(p).some(q => decor(q.shape))), first = scenery[0], second = scenery[scenery.length >> 1];
+    // the wall behind a decoration goes (the decoration moves), one object goes, another one becomes a tree
+    const changes = [{ ...on(decorated).find(q => wall(q.shape))!, removed: true }, { ...first, removed: true }, { ...second, id: 1276, removed: false }];
+    const tiles = new Set(changes.map(c => (c.x & 63) | ((c.y & 63) << 6)));
+    // the main thread holds pick-only meshes of a worker build: enough to take the old shadows out
+    d.pickLocs.set(k, d.pickLocs.get(k)!.map(l => ({ ...l, mesh: pickOnlyMesh(l.mesh) })));
+    for (const c of changes) expect(d.setLive(c)).toEqual([(sx << 8) | sy]);
+    const expected = triangles(before, tiles), shadow = before.shadow?.slice();
+    for (const c of changes) {
+      const t = await d.buildTile(level, c.x, c.y), old = d.replaceTileSide(k, c.x, c.y, t.side); expected.push(...triangles(t));
+      expect(old.some(l => locClass(l.p.shape) === locClass(c.shape))).toBe(true);
+      if (shadow) for (const [list, delta] of [[old, -1], [t.side.pick, 1]] as const) for (const l of list) if (l.shadow) shadeLoc(shadow, l, sx, sy, before.shadowLight!, delta);
+    }
+    const list = (v: unknown[] | undefined) => (v ?? []).map(e => { const { mesh, contour, lt, ...rest } = e as Record<string, any>; return JSON.stringify([rest, mesh?.faces, lt?.id, contour?.type]); }).sort();
+    const patched = [list(d.pickLocs.get(k)), list(d.locDeps.get(k)), list(d.animLocs.get(k))];
+    const after = await d.buildSquare(sx, sy, level);
+    expected.sort(); const now = triangles(after);
+    expect(now.length).toBe(expected.length); expect(now.every((t, i) => t === expected[i])).toBe(true);
+    expect(patched).toEqual([list(d.pickLocs.get(k)), list(d.locDeps.get(k)), list(d.animLocs.get(k))]);
+    expect(sameBytes(shadow, after.shadow)).toBe(true);
+    expect(triangles(before).join() === now.join()).toBe(false);
+  }
+  close();
+}, 120000);

@@ -31,6 +31,10 @@ export interface StreamRebuild {
 export interface StreamSource { x: number; y: number; plane: number; lastRebuild?: StreamRebuild; readonly varps: ReadonlyMap<number, number>; readonly varbits: ReadonlyMap<number, number>; }
 /** `relight`: a rebuild only because a neighbouring square's locs became readable (ground occlusion across the edge) */
 type Task = { kind: 'build' | 'rebuild'; sx: number; sy: number; level: number; relight?: boolean };
+type ChangedTile = { x: number; y: number; plane: number };
+/** changed tiles prepared at once; a larger wave (a whole area switching state) is only meshed again with its levels */
+const MAX_PATCHING = 64;
+const PATCH_LEAD_MS = 250;
 const tkey = (level: number, sx: number, sy: number) => (level << 16) | (sx << 8) | sy;
 
 export interface StreamStats { window: number[]; built: number; evicted: number; rebuilt: number; composed: number; failed: number; maxTaskMs: number; lastBuildMs: number; queue: number; sqLoaded: number; lastEvent: string; }
@@ -151,6 +155,7 @@ export class RegionStreamer {
   /** Resolves once every queued build finished (the window applied and meshed). */
   async settled(): Promise<void> {
     await this.windowRun;
+    while (this.patching.size) await Promise.all(this.patching);
     if (!this.running && !this.queue.size) return;
     await new Promise<void>(r => this.waiters.push(r));
   }
@@ -190,20 +195,39 @@ export class RegionStreamer {
   objectChanged(o: LiveLoc) {
     const data = this.scene.data, sqs = data.setLive(o);
     if (!sqs.length) return;
-    this.markDirty(sqs, [data.levelOf(o.plane, o.x, o.y)], false);
+    this.showNow([o], () => this.markDirty(sqs, [data.levelOf(o.plane, o.x, o.y)], false));
     this.stats.lastEvent = `loc ${o.removed ? 'remove' : 'add'} ${o.id} @${o.x},${o.y},${o.plane}`;
   }
   /** ZoneClear: the server dropped every dynamic loc of the zone, the static map is back. */
   zoneCleared(x: number, y: number, plane: number) {
-    const data = this.scene.data, sqs = data.clearLiveZone(x, y, plane);
-    if (sqs.length) this.markDirty(sqs, [0, 1, 2, 3], false);
+    const data = this.scene.data, tiles: ChangedTile[] = [], sqs = data.clearLiveZone(x, y, plane, tiles);
+    if (sqs.length) this.showNow(tiles, () => this.markDirty(sqs, [0, 1, 2, 3], false));
   }
   /** varp / varbit changed: re-mesh the squares whose multi-state locs now resolve to another state. */
   async varChanged(kind: 'varp' | 'varbit', id: number) {
     const data = this.scene.data; if (!data.locDeps.size) return;
-    const sqs = await data.varChanged(kind, id);
-    if (sqs.length) { this.markDirty(sqs, [0, 1, 2, 3], true); this.stats.lastEvent = `${kind} ${id} -> ${sqs.length} squares`; }
+    const tiles: ChangedTile[] = [], sqs = await data.varChanged(kind, id, tiles);
+    if (sqs.length) { this.showNow(tiles, () => this.markDirty(sqs, [0, 1, 2, 3], true)); this.stats.lastEvent = `${kind} ${id} -> ${sqs.length} squares`; }
   }
+  /**
+   * Draws the changed tiles on their own at once (SceneRenderer.patchTile), then lets `remesh` queue their levels: in this order the few cache
+   * reads and the meshing of one tile do not wait behind the worker's build of a whole level (WebKit has one worker, which also serves the
+   * persistent store). A tile that takes longer than PATCH_LEAD_MS (cold cache) does not hold the builds up. Levels not built yet need no patch.
+   */
+  private showNow(tiles: readonly ChangedTile[], remesh: () => void) {
+    const scene = this.scene as { patchTile?: SceneRenderer['patchTile'] }, jobs = new Map<string, Promise<void>>();
+    if (scene.patchTile && this.patching.size + tiles.length <= MAX_PATCHING) for (const t of tiles) {
+      const level = this.scene.data.levelOf(t.plane, t.x, t.y), k = `${level}:${t.x}:${t.y}`;
+      if (jobs.has(k) || !this.attempted.has(tkey(level, t.x >> 6, t.y >> 6))) continue;
+      const job: Promise<void> = this.scene.patchTile(level, t.x, t.y).catch(e => console.warn('changed loc', t.x, t.y, e)).finally(() => this.patching.delete(job));
+      this.patching.add(job); jobs.set(k, job);
+    }
+    if (!jobs.size) { remesh(); return; }
+    let done = false; const once = () => { if (!done) { done = true; clearTimeout(timer); remesh(); } }, timer = setTimeout(once, PATCH_LEAD_MS);
+    const all: Promise<void> = Promise.all(jobs.values()).then(once).finally(() => this.patching.delete(all)); this.patching.add(all);
+  }
+  /** changed tiles being prepared, and the re-meshing that waits for them */
+  private patching = new Set<Promise<void>>();
   /** Queues re-meshing of levels of squares in the window (also creates a level that was empty before). `force`: rebuild even if the loc overrides are unchanged. */
   private markDirty(sqs: number[], levels: number[], force: boolean) {
     for (const sq of sqs) {

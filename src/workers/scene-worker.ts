@@ -16,7 +16,7 @@ import { TextureSource } from '../render/texture-source.ts';
 import { bunzip2 } from '../cache/bzip2.ts';
 import { createStorageHost } from '../cache/storage-host.ts';
 import { CacheConnection } from '../net/js5.ts';
-import { wireContour, type BuildState, type FromWorker, type ToWorker, type WireAnim, type WireBuild, type WireContour } from './scene-wire.ts';
+import { PICK_INTS, wireContour, type BuildState, type FromWorker, type ToWorker, type WireAnim, type WireBuild, type WireContour } from './scene-wire.ts';
 
 /** sync time per prof.ts bucket inside this worker (decode, decompression, meshing), reported with each build */
 const prof: Record<string, number> = {};
@@ -68,23 +68,21 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   await d.prefetch(m.sx, m.sy, m.sx, m.sy); await d.syncTerrain(m.sx, m.sy, m.sx, m.sy);
   await d.warmModels(m.sx, m.sy, m.level); // the I/O part (definitions, models), timed apart from the meshing
   const tIo = performance.now();
-  const bed = d.bedScene(), bedBefore = bed.animLocs.get(sq);
+  const bed = d.bedScene();
   const mesh = await d.buildSquare(m.sx, m.sy, m.level);
   const k = (m.level << 16) | sq;
   // side outputs
-  const bedList = m.level === 0 ? bed.animLocs.get(sq) : undefined, bedSet = new Set(bedList ?? []);
-  void bedBefore;
   const anim = d.animLocs.get(k);
-  const wanim: WireAnim[] | null = anim ? anim.map(a => ({ p: a.p, lt: a.lt, modelType: a.modelType, rotation: a.rotation, px: a.px, py: a.py, pz: a.pz, level: a.level, contour: wireContour(a.contour, a.p.plane, bedSet.has(a)) })) : null;
+  const wanim: WireAnim[] | null = anim ? anim.map(a => ({ p: a.p, lt: a.lt, modelType: a.modelType, rotation: a.rotation, px: a.px, py: a.py, pz: a.pz, level: a.level, contour: wireContour(a.contour, a.p.plane, !!a.bed), ...(a.bed ? { bed: true } : {}) })) : null;
   const pickRaw = d.pickLocs.get(k) ?? [];
-  const pick = new Int32Array(pickRaw.length * 10), pickKeys: string[] = [], keyIndex = new Map<string, number>(), pickContours: [number, WireContour][] = [];
+  const pick = new Int32Array(pickRaw.length * PICK_INTS), pickKeys: string[] = [], keyIndex = new Map<string, number>(), pickContours: [number, WireContour][] = [];
   const fresh: [string, LocMesh][] = [];
   pickRaw.forEach((r, i) => {
     const key = d.locMeshKeys.get(r.mesh)!;
     let mi = keyIndex.get(key);
     if (mi === undefined) { keyIndex.set(key, mi = pickKeys.length); pickKeys.push(key); if (!c.sent.has(key)) { c.sent.add(key); fresh.push([key, pickOnlyMesh(r.mesh)]); } }
-    const o = i * 10;
-    pick[o] = r.p.id; pick[o + 1] = r.p.x; pick[o + 2] = r.p.y; pick[o + 3] = r.p.plane; pick[o + 4] = r.p.shape; pick[o + 5] = r.p.rotation; pick[o + 6] = r.px; pick[o + 7] = r.py; pick[o + 8] = r.pz; pick[o + 9] = mi;
+    const o = i * PICK_INTS;
+    pick[o] = r.p.id; pick[o + 1] = r.p.x; pick[o + 2] = r.p.y; pick[o + 3] = r.p.plane; pick[o + 4] = r.p.shape; pick[o + 5] = r.p.rotation; pick[o + 6] = r.px; pick[o + 7] = r.py; pick[o + 8] = r.pz; pick[o + 9] = mi; pick[o + 10] = r.shadow ? 1 : 0;
     const wc = wireContour(r.contour, r.p.plane, false); if (wc) pickContours.push([i, wc]);
   });
   // new loc meshes for main-thread picking, in ~1 MB messages (each is one structured-clone task on the main thread)

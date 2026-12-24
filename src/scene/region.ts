@@ -17,7 +17,7 @@ import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type Contou
 import { time } from './prof.ts';
 import { slice } from './sched.ts';
 import { COVER_POINT, FAN, FAN_BLEND, POINT_X, POINT_Z, SIMPLE, buildRing, type Neighbour, type TriTable } from './tiletables.ts';
-import { FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, FLAG_WATER_TEX, VertexWriter, takeVertexBuffer, type SquareMesh } from './mesh.ts';
+import { VERTEX_STRIDE, FLAG_BLEND_SHIFT, FLAG_DECAL, FLAG_FLOOR_NORM, FLAG_GROUND, FLAG_UNDERWATER, FLAG_WATER, FLAG_WATER_TEX, TAG_LOC, VertexWriter, takeVertexBuffer, type SquareMesh } from './mesh.ts';
 import type { Material, MaterialTable } from './materials.ts';
 
 export interface SceneCache {
@@ -139,9 +139,9 @@ export interface LocMesh {
   pickOnly?: boolean;
 }
 const EMPTY_F = new Float32Array(0), EMPTY_I = new Int32Array(0);
-/** The part of a loc mesh main-thread picking reads (corner positions, src/pick): about a quarter of the full mesh's bytes. */
+/** The part of a loc mesh the main thread reads: corner positions (picking, src/pick) and face alphas (taking its shadow back out, shadeLoc); about a quarter of the full mesh's bytes. */
 export function pickOnlyMesh(m: LocMesh): LocMesh {
-  return { x: m.x, y: m.y, z: m.z, nx: EMPTY_F, ny: EMPTY_F, nz: EMPTY_F, unlit: EMPTY_I, baked: EMPTY_I, alpha: new Uint8Array(0), material: new Int16Array(0), u: EMPTY_F, v: EMPTY_F,
+  return { x: m.x, y: m.y, z: m.z, nx: EMPTY_F, ny: EMPTY_F, nz: EMPTY_F, unlit: EMPTY_I, baked: EMPTY_I, alpha: m.alpha, material: new Int16Array(0), u: EMPTY_F, v: EMPTY_F,
     faces: m.faces, radius: m.radius, lightScale: m.lightScale, corner: EMPTY_I, pickOnly: true };
 }
 
@@ -149,6 +149,14 @@ function limited<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<
   const out = new Array<R>(items.length); let next = 0;
   return Promise.all(Array.from({ length: Math.min(items.length, n) }, async () => { for (;;) { const i = next++; if (i >= items.length) return; out[i] = await fn(items[i]); } })).then(() => out);
 }
+
+/** One model of a loc placement as it is drawn (a placement can draw two: corner walls, double wall decorations). */
+interface LocDraw { p: Placement; lt: LocType; level: number; mesh: LocMesh | null; px: number; py: number; pz: number; modelType: number; rotation: number; contour: ContourSpec | null }
+/** What a level build yields besides vertices: installed into the scene data (installSide) when the mesh goes on screen. */
+export interface LevelSide { deps: LocDep[]; anim: import('../effects/types.ts').AnimLoc[]; pick: import('../pick/types.ts').PickLocRaw[] }
+/** The locs of one tile of a level, meshed on their own (SceneData.buildTile): opaque triangles first; positions relative to the square's origin. */
+export interface TileMesh { data: Uint8Array; opaqueVertices: number; totalVertices: number; wanted: number[]; side: LevelSide; emitters: NonNullable<SquareMesh['emitters']> }
+const animLayer = (shape: number) => (shape <= 3 ? 0 : shape <= 8 ? 1 : shape <= 21 ? 2 : 3);
 
 export class SceneData {
   private mapTable?: Promise<ReferenceTable>;
@@ -494,10 +502,10 @@ export class SceneData {
     if (!m.size) this.live.delete(sq);
     return before === this.liveSignature(o.x >> 6, o.y >> 6) ? [] : [sq];
   }
-  /** Drops all live loc changes inside a zone (ZoneClear restores the static map). */
-  clearLiveZone(x0: number, y0: number, plane: number): number[] {
+  /** Drops all live loc changes inside a zone (ZoneClear restores the static map). `tiles` receives the tiles that had one. */
+  clearLiveZone(x0: number, y0: number, plane: number, tiles?: { x: number; y: number; plane: number }[]): number[] {
     const hit = new Set<number>();
-    for (const [sq, m] of this.live) for (const [k, v] of [...m]) if (v.plane === plane && v.x >= x0 && v.x < x0 + 8 && v.y >= y0 && v.y < y0 + 8) { m.delete(k); hit.add(sq); }
+    for (const [sq, m] of this.live) for (const [k, v] of [...m]) if (v.plane === plane && v.x >= x0 && v.x < x0 + 8 && v.y >= y0 && v.y < y0 + 8) { m.delete(k); hit.add(sq); tiles?.push(v); }
     for (const sq of hit) if (!this.live.get(sq)?.size) this.live.delete(sq);
     return [...hit];
   }
@@ -517,26 +525,137 @@ export class SceneData {
   }
   /**
    * Multi-state locs affected by a variable change, as the squares (key `sx << 8 | sy`) that must be rebuilt. `varp` changes also reach
-   * varbit-driven locs when the varbit lives in that varp and the server did not send the varbit itself.
+   * varbit-driven locs when the varbit lives in that varp and the server did not send the varbit itself. `tiles` receives the locs' tiles.
    */
-  async varChanged(kind: 'varp' | 'varbit', id: number): Promise<number[]> {
+  async varChanged(kind: 'varp' | 'varbit', id: number, tiles?: { x: number; y: number; plane: number }[]): Promise<number[]> {
     const out = new Set<number>();
     for (const [mk, list] of this.locDeps) for (const d of list) {
       let hit = kind === 'varbit' ? d.varbit === id : d.varp === id && d.varbit === -1;
       if (!hit && kind === 'varp' && d.varbit !== -1) { const def = await this.varbitDef(d.varbit); hit = def?.varp === id; }
       if (!hit) continue;
       const now = (await this.resolveLoc(d.base))?.id ?? -1;
-      if (now !== d.resolved) out.add(mk & 0xffff);
+      if (now !== d.resolved) { out.add(mk & 0xffff); tiles?.push(d); }
     }
     return [...out];
+  }
+
+  // ---- locs of a level ------------------------------------------------------------------------------------------
+  /** Resolves the locs of a level to their current types, in the deterministic draw order; `deps` receives the variables they depend on. */
+  private async resolveLocs(placements: readonly Placement[], deps: LocDep[]): Promise<{ p: Placement; lt: LocType }[]> {
+    const out: { p: Placement; lt: LocType }[] = [];
+    await limited(placements, 8, async p => {
+      const chain: { varbit: number; varp: number }[] = [];
+      const lt = await this.resolveLoc(p.id, chain); if (!lt) return;
+      for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: lt.id, varbit: c.varbit, varp: c.varp });
+      out.push({ p, lt });
+    });
+    return out.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x || a.p.shape - b.p.shape || a.p.id - b.p.id);
+  }
+  /** The placed models of one loc (`wall`: the wall on its tile, wall decorations are displaced by it); drawn at mesh level `level`, on its own plane's heights. */
+  private locDraws(p: Placement, lt: LocType, level: number, wall: LocType | undefined): LocDraw[] {
+    const draw: LocDraw[] = [];
+    let sizeX = lt.sizeX, sizeY = lt.sizeY;
+    if (p.rotation === 1 || p.rotation === 3) { sizeX = lt.sizeY; sizeY = lt.sizeX; }
+    const sX = (sizeX >> 1) + p.x, eX = ((sizeX + 1) >> 1) + p.x, sY = (sizeY >> 1) + p.y, eY = p.y + ((sizeY + 1) >> 1);
+    const hp = p.plane;
+    const centerHeight = (this.height(hp, eX, eY) + this.height(hp, sX, eY) + this.height(hp, sX, sY) + this.height(hp, eX, sY)) >> 2;
+    const tileCx = p.x * TILE + 64, tileCz = p.y * TILE + 64;
+    const shape = p.shape, rot = p.rotation;
+    const add = (modelType: number, rotation: number, px: number, pz: number) => {
+      const mesh = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
+      draw.push({ p, lt, level, mesh, px, pz, py: centerHeight, modelType, rotation, contour: contourSpec(lt, this.contourHeights(hp), px, centerHeight, pz) });
+    };
+    if (shape === 22) add(22, rot, tileCx, tileCz);
+    else if (shape === 10 || shape === 11) {
+      add(10, shape === 10 ? rot : rot + 4, p.x * TILE + sizeX * 64, p.y * TILE + sizeY * 64);
+    } else if (shape >= 12) add(shape, rot, tileCx, tileCz);
+    else if (shape === 0) {
+      add(0, rot, tileCx, tileCz);
+    } else if (shape === 1 || shape === 3) {
+      add(shape, rot, tileCx, tileCz);
+    } else if (shape === 2) { add(2, rot + 4, tileCx, tileCz); add(2, (rot + 1) & 3, tileCx, tileCz); }
+    else if (shape === 9) add(9, rot, tileCx, tileCz);
+    else if (shape === 4) add(4, rot, tileCx, tileCz);
+    else if (shape >= 5 && shape <= 8) {
+      const disp = wall ? wall.decorDisplacement : 16;
+      const dX = [1, 0, -1, 0], dY = [0, -1, 0, 1], gX = [1, -1, -1, 1], gY = [-1, -1, 1, 1];
+      if (shape === 5) add(4, rot, tileCx + disp * dX[rot], tileCz + disp * dY[rot]);
+      else if (shape === 6) add(4, rot + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]);
+      else if (shape === 7) add(4, ((rot + 2) & 3) + 4, tileCx, tileCz);
+      else { add(4, rot + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]); add(4, ((rot + 2) & 3) + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]); }
+    }
+    return draw;
+  }
+  /** Left out of the baked meshes: src/effects draws it (a default sequence, or an ObjectAnim on it). */
+  private animated(d: LocDraw): boolean { return d.lt.seqId >= 0 || this.animForce.has(`${d.p.plane}:${d.p.x}:${d.p.y}:${animLayer(d.p.shape)}`); }
+  private animLoc(d: LocDraw): import('../effects/types.ts').AnimLoc { return { p: d.p, lt: d.lt, modelType: d.modelType, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.level }; }
+  private locEmitters(d: LocDraw): NonNullable<SquareMesh['emitters']> {
+    return (d.mesh?.emitters ?? []).map(e => ({ type: e.type, tile: (d.p.x << 14) | d.p.y, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) }));
+  }
+  private pickEntries(draw: readonly LocDraw[]): LevelSide['pick'] {
+    return draw.filter(d => d.mesh).map(d => ({ p: d.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.level, ...(d.lt.castsShadow ? { shadow: true } : {}) }));
+  }
+  /** Installs the side outputs of a level build (key: `level << 16 | sx << 8 | sy`): the loc deps, animated locs and picking entries of what is drawn. */
+  installSide(key: number, s: LevelSide) {
+    this.locDeps.set(key, s.deps); this.pickLocs.set(key, s.pick);
+    if (s.anim.length) this.animLocs.set(key, s.anim); else if (!this.animLocs.delete(key)) return;
+    this.animRev++;
+  }
+  /** Replaces the part of a level's side outputs that belongs to the locs of tile (x, y); returns the picking entries it replaced. */
+  replaceTileSide(key: number, x: number, y: number, s: LevelSide): LevelSide['pick'] {
+    const pick = this.pickLocs.get(key) ?? [], here = (p: Placement) => p.x === x && p.y === y, old = pick.filter(l => here(l.p));
+    this.pickLocs.set(key, [...pick.filter(l => !here(l.p)), ...s.pick]);
+    this.locDeps.set(key, [...(this.locDeps.get(key) ?? []).filter(d => d.x !== x || d.y !== y), ...s.deps]);
+    const anim = this.animLocs.get(key) ?? [], rest = anim.filter(a => a.bed || !here(a.p));
+    if (rest.length !== anim.length || s.anim.length) { if (rest.length + s.anim.length) this.animLocs.set(key, [...rest, ...s.anim]); else this.animLocs.delete(key); this.animRev++; }
+    return old;
+  }
+  /** Set by src/effects: resolves once these animated locs can be drawn from the first frame after they are installed. */
+  prepareAnimated?: (list: LevelSide['anim']) => Promise<void>;
+  /**
+   * Meshes every loc that stands on tile (x, y) and belongs to render level `level`, as the current live and variable state has it: exactly the
+   * vertices buildSquare writes for them. A changed loc is drawn from this at once while its whole level is meshed again (SceneRenderer.patchTile).
+   * The ground does not depend on live locs (locOcclusion), so nothing else of the level changes except the scenery shadows.
+   */
+  async buildTile(level: number, x: number, y: number): Promise<TileMesh> {
+    const sx = x >> 6, sy = y >> 6, live = this.live.get((sx << 8) | sy), deps: LocDep[] = [];
+    const base = (await this.placements(sx, sy)).filter(p => p.x === x && p.y === y && !live?.has(`${p.plane}:${x}:${y}:${locClass(p.shape)}`));
+    if (live) for (const v of live.values()) if (v.x === x && v.y === y && !v.removed && v.id >= 0) base.push({ id: v.id, x, y, plane: v.plane, shape: v.shape, rotation: v.rotation });
+    const placements = base.filter(p => this.visibleOnPlane(p, level));
+    await this.warmModels(sx, sy, level, placements);
+    const locs = await this.resolveLocs(placements, deps);
+    let wall: LocType | undefined; for (const q of locs) if (q.p.shape <= 3) wall = q.lt;
+    const draw = locs.flatMap(q => this.locDraws(q.p, q.lt, level, wall));
+    const opaque = new VertexWriter(), alpha = new VertexWriter(), emit = this.emitter(sx * 64, sy * 64, { minY: 0, maxY: 0 });
+    const anim: LevelSide['anim'] = [], emitters: TileMesh['emitters'] = [];
+    for (const d of draw) {
+      if (!d.mesh) continue;
+      if (this.animated(d)) { anim.push(this.animLoc(d)); continue; }
+      emitters.push(...this.locEmitters(d));
+      this.emitLoc(d.mesh, d.px, d.py, d.pz, d.contour, opaque, alpha, emit, d.modelType === 22 ? FLAG_DECAL : 0);
+    }
+    const o = opaque.finish(), a = alpha.finish(), data = new Uint8Array(o.length + a.length); data.set(o); data.set(a, o.length);
+    const u16 = new Uint16Array(data.buffer), wanted = new Set<number>(); for (let i = 16; i < u16.length; i += VERTEX_STRIDE / 2) if (u16[i]) wanted.add(u16[i] - 1);
+    return { data, opaqueVertices: opaque.count, totalVertices: opaque.count + alpha.count, wanted: [...wanted], side: { deps, anim, pick: this.pickEntries(draw) }, emitters };
+  }
+  /** Writes scene-space vertices (RS axes) into a square's buffer (GL axes, relative to its origin tile) and tracks its height range. */
+  private emitter(ox: number, oy: number, mesh: { minY: number; maxY: number }) {
+    const originX = ox * TILE, originZ = oy * TILE;
+    return (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number, lightScale = 1) => {
+      if (this.bedOf) { baked = this.bedTint(ox + (w.tag & 63), oy + (w.tag >> 6), x, y, z); a = 255; flags |= FLAG_UNDERWATER; }
+      const gy = -y;
+      if (gy < mesh.minY) mesh.minY = gy; if (gy > mesh.maxY) mesh.maxY = gy;
+      w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags, lightScale);
+    };
   }
 
   // ---- square build --------------------------------------------------------------------------------------------
   /**
    * Meshes one render level of a map square (level = plane 0..3 after bridge / "ground level" flag adjustments, see levelOf): the tiles and
    * locs that belong to that level, each triangle tagged with its tile for roof removal. Level 0 also carries the scenery-shadow coverage.
+   * `side`: receives the side outputs instead of the scene data (the caller installs them when the mesh goes on screen).
    */
-  async buildSquare(sx: number, sy: number, plane = 0, into?: { opaque: VertexWriter; alpha: VertexWriter; mesh: { minY: number; maxY: number } }): Promise<SquareMesh> {
+  async buildSquare(sx: number, sy: number, plane = 0, into?: { opaque: VertexWriter; alpha: VertexWriter; mesh: { minY: number; maxY: number } }, side?: Partial<LevelSide>): Promise<SquareMesh> {
     const ox = sx * 64, oy = sy * 64;
     const [underlays, overlays] = await this.floors();
     const placements = (await this.effectivePlacements(sx, sy)).filter(p => this.visibleOnPlane(p, plane));
@@ -553,7 +672,7 @@ export class SceneData {
       try {
         await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy);
         await bed.buildSquare(sx, sy, 0, { opaque, alpha, mesh });
-        bedAnimated = bed.animLocs.get(sx << 8 | sy) ?? [];
+        bedAnimated = (bed.animLocs.get(sx << 8 | sy) ?? []).map(a => ({ ...a, bed: true }));
       } catch (e) { this.diagnostics.push(`underwater ${sx}_${sy}: ${(e as Error).message}`); }
     }
     const pal = hslPalette(0.8), palUnlit = hslPalette(UNLIT_BRIGHTNESS);
@@ -562,65 +681,14 @@ export class SceneData {
     // --- loc occlusion + loc meshes
     const getOcc = this.bedOf ? () => 0 : await this.locOcclusion(sx, sy, plane); // the bed's colours come from bedTint
 
-    interface Prepared { p: Placement; type: LocType; level: number; heightPlane: number; }
-    const prepared: Prepared[] = [], deps: LocDep[] = [];
-    await limited(placements, 8, async p => {
-      const chain: { varbit: number; varp: number }[] = [];
-      const type = await this.resolveLoc(p.id, chain); if (!type) return;
-      for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: type.id, varbit: c.varbit, varp: c.varp });
-      prepared.push({ p, type, level: plane, heightPlane: p.plane }); // drawn at this mesh's level, on its own plane's heights
-    });
-    this.locDeps.set((plane << 16) | (sx << 8) | sy, deps);
-    prepared.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x || a.p.shape - b.p.shape || a.p.id - b.p.id); // deterministic
+    const deps: LocDep[] = [], prepared = await this.resolveLocs(placements, deps);
     const wallsAt = new Map<number, LocType>();
-    for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.type);
-
-    const draw: { q: Prepared; mesh: LocMesh | null; px: number; pz: number; py: number; type: number; rotation: number; contour: ContourSpec | null }[] = [];
-    const heightAtCorner = (hp: number, x: number, y: number) => this.height(hp, x, y);
-    for (const q of prepared) {
-      await slice();
-      const { p, type: lt } = q;
-      let sizeX = lt.sizeX, sizeY = lt.sizeY;
-      if (p.rotation === 1 || p.rotation === 3) { sizeX = lt.sizeY; sizeY = lt.sizeX; }
-      const sX = (sizeX >> 1) + p.x, eX = ((sizeX + 1) >> 1) + p.x, sY = (sizeY >> 1) + p.y, eY = p.y + ((sizeY + 1) >> 1);
-      const hp = q.heightPlane;
-      const centerHeight = (heightAtCorner(hp, eX, eY) + heightAtCorner(hp, sX, eY) + heightAtCorner(hp, sX, sY) + heightAtCorner(hp, eX, sY)) >> 2;
-      const tileCx = p.x * TILE + 64, tileCz = p.y * TILE + 64;
-      const shape = p.shape, rot = p.rotation;
-      const add = (modelType: number, rotation: number, px: number, pz: number) => {
-        const m = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
-        draw.push({ q, mesh: m, px, pz, py: centerHeight, type: modelType, rotation, contour: contourSpec(lt, this.contourHeights(hp), px, centerHeight, pz) });
-      };
-      if (shape === 22) add(22, rot, tileCx, tileCz);
-      else if (shape === 10 || shape === 11) {
-        add(10, shape === 10 ? rot : rot + 4, p.x * TILE + sizeX * 64, p.y * TILE + sizeY * 64);
-      } else if (shape >= 12) add(shape, rot, tileCx, tileCz);
-      else if (shape === 0) {
-        add(0, rot, tileCx, tileCz);
-      } else if (shape === 1 || shape === 3) {
-        add(shape, rot, tileCx, tileCz);
-      } else if (shape === 2) { add(2, rot + 4, tileCx, tileCz); add(2, (rot + 1) & 3, tileCx, tileCz); }
-      else if (shape === 9) add(9, rot, tileCx, tileCz);
-      else if (shape === 4) add(4, rot, tileCx, tileCz);
-      else if (shape >= 5 && shape <= 8) {
-        const wall = wallsAt.get((p.x << 16) | p.y);
-        const disp = wall ? wall.decorDisplacement : 16;
-        const dX = [1, 0, -1, 0], dY = [0, -1, 0, 1], gX = [1, -1, -1, 1], gY = [-1, -1, 1, 1];
-        if (shape === 5) add(4, rot, tileCx + disp * dX[rot], tileCz + disp * dY[rot]);
-        else if (shape === 6) add(4, rot + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]);
-        else if (shape === 7) add(4, ((rot + 2) & 3) + 4, tileCx, tileCz);
-        else { add(4, rot + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]); add(4, ((rot + 2) & 3) + 4, tileCx + (disp >> 1) * gX[rot], tileCz + (disp >> 1) * gY[rot]); }
-      }
-    }
+    for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.lt);
+    const draw: LocDraw[] = [];
+    for (const q of prepared) { await slice(); draw.push(...this.locDraws(q.p, q.lt, plane, wallsAt.get((q.p.x << 16) | q.p.y))); }
 
     // --- terrain
-    const originX = ox * TILE, originZ = oy * TILE;
-    const emit = (w: VertexWriter, x: number, y: number, z: number, nx: number, ny: number, nz: number, unlit: number, baked: number, a: number, occ: number, u: number, v: number, mat: number, flags: number, lightScale = 1) => {
-      if (this.bedOf) { baked = this.bedTint(ox + (w.tag & 63), oy + (w.tag >> 6), x, y, z); a = 255; flags |= FLAG_UNDERWATER; }
-      const gy = -y;
-      if (gy < mesh.minY) mesh.minY = gy; if (gy > mesh.maxY) mesh.maxY = gy;
-      w.vertex(x - originX, gy, -(z - originZ), nx, -ny, -nz, unlit, baked, a, occ, u, v, mat, flags, lightScale);
-    };
+    const emit = this.emitter(ox, oy, mesh);
 
     // blended underlay colours for tiles ox-1..ox+65
     const NB = 68, bx0 = ox - 2, by0 = oy - 2;
@@ -679,25 +747,23 @@ export class SceneData {
     for (const d of draw) {
       if (!d.mesh) continue;
       await slice();
-      if (d.q.type.seqId >= 0 || this.animForce.has(`${d.q.p.plane}:${d.q.p.x}:${d.q.p.y}:${d.q.p.shape <= 3 ? 0 : d.q.p.shape <= 8 ? 1 : d.q.p.shape <= 21 ? 2 : 3}`)) { animated.push({ p: d.q.p, lt: d.q.type, modelType: d.type, rotation: d.rotation, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level }); continue; }
-      if (d.mesh.emitters) for (const e of d.mesh.emitters) particleEmitters.push({ type: e.type, tile: (d.q.p.x << 14) | d.q.p.y, tri: e.tri.map((v, i) => v + (i % 3 === 0 ? d.px : i % 3 === 1 ? d.py : d.pz)) });
-      opaque.tag = alpha.tag = (d.q.p.x & 63) | ((d.q.p.y & 63) << 6);
-      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit, d.type === 22 ? FLAG_DECAL : 0));
+      if (this.animated(d)) { animated.push(this.animLoc(d)); continue; }
+      particleEmitters.push(...this.locEmitters(d));
+      opaque.tag = alpha.tag = (d.p.x & 63) | ((d.p.y & 63) << 6) | (this.bedOf ? 0 : TAG_LOC);
+      time('mesh.emitLoc', () => this.emitLoc(d.mesh!, d.px, d.py, d.pz, d.contour, opaque, alpha, emit, d.modelType === 22 ? FLAG_DECAL : 0));
     }
-
-    if (animated.length || this.animLocs.has((plane << 16) | (sx << 8) | sy)) { if (animated.length) this.animLocs.set((plane << 16) | (sx << 8) | sy, animated); else this.animLocs.delete((plane << 16) | (sx << 8) | sy); this.animRev++; }
-    this.pickLocs.set((plane << 16) | (sx << 8) | sy, draw.filter(d => d.mesh).map(d => ({ p: d.q.p, mesh: d.mesh!, px: d.px, py: d.py, pz: d.pz, contour: d.contour, level: d.q.level })));
+    const sides: LevelSide = { deps, anim: animated, pick: this.pickEntries(draw) };
+    if (side) Object.assign(side, sides); else this.installSide((plane << 16) | (sx << 8) | sy, sides);
 
     // --- scenery shadows (GL toolkit only; plane 0 ground, ks.a: flag 0x10 for plane 0): silhouettes of shadow-casting locs
-    let shadow: Uint8Array | undefined;
+    let shadow: Uint8Array | undefined, shadowLight: [number, number, number] | undefined;
     if (into) return undefined as unknown as SquareMesh; // underwater scene: written into the surface square's buffers
     if (plane === 0 && this.shadows) {
       shadow = new Uint8Array(SHADOW_SIZE * SHADOW_SIZE);
-      const [dx, dy, dz] = this.shadowLight;
-      const fh = Math.trunc(dx * 256 / dy), zg = Math.trunc(dz * 256 / dy); // kga.VA: fh/Zg
+      shadowLight = [...this.shadowLight];
       for (const d of draw) {
         await slice();
-        if (d.mesh && d.q.type.castsShadow) time('mesh.shadow', () => rasterLocShadow(shadow!, d.mesh!, d.px - (ox - SHADOW_MARGIN_TILES) * TILE, d.pz - (oy - SHADOW_MARGIN_TILES) * TILE, fh, zg));
+        if (d.mesh && d.lt.castsShadow) time('mesh.shadow', () => shadeLoc(shadow!, d as LocDraw & { mesh: LocMesh }, sx, sy, shadowLight!, 1));
       }
     }
     const o = opaque.finish(), a = alpha.finish();
@@ -705,7 +771,7 @@ export class SceneData {
     const tags = new Uint16Array(opaque.count + alpha.count); tags.set(opaque.tags(), 0); tags.set(alpha.tags(), opaque.count);
     const opaqueCount = opaque.count, alphaCount = alpha.count;
     opaque.release(); alpha.release();
-    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
+    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, shadowLight, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
   }
 
   /** squares whose locs may be read as neighbours (the streamer's window); undefined: only those already read */
@@ -1138,10 +1204,12 @@ export class SceneData {
  * ji.S + ji.a(tm, boolean) + tm.a: a model's shadow sprite is the binary coverage of its faces with transparency <= 128 that face
  * the projection, every vertex projected along the sun onto the ground plane (x - y * fh >> 8, z - y * Zg >> 8, model-local y) and
  * quantised to 32 client units (8 scene units); cu/he.a add the sprites into the ground's shadow map. `ox`/`oz` = loc origin in
- * shadow-map space (scene units).
+ * shadow-map space (scene units). The map counts the locs covering each texel (up to 127), so one loc can be taken out again
+ * (`delta` -1); returns the texel rectangle [x0, y0, x1, y1) that may have changed.
  */
-export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: number, fh: number, zg: number) {
-  const T = 128 / SHADOW_TEXELS_PER_TILE, N = SHADOW_SIZE;
+export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: number, fh: number, zg: number, delta: 1 | -1 = 1): [number, number, number, number] | undefined {
+  const T = 128 / SHADOW_TEXELS_PER_TILE, N = SHADOW_SIZE, MARK = 128; // MARK: covered by this loc, counted once below
+  let rx0 = N, rz0 = N, rx1 = 0, rz1 = 0;
   const px = [0, 0, 0], pz = [0, 0, 0];
   for (let f = 0; f < m.faces; f++) {
     if (m.alpha[f] < 127) continue;
@@ -1151,14 +1219,24 @@ export function rasterLocShadow(map: Uint8Array, m: LocMesh, ox: number, oz: num
     if (!(area > 0)) continue;
     const x0 = Math.max(0, Math.floor(Math.min(px[0], px[1], px[2]))), x1 = Math.min(N - 1, Math.ceil(Math.max(px[0], px[1], px[2])));
     const z0 = Math.max(0, Math.floor(Math.min(pz[0], pz[1], pz[2]))), z1 = Math.min(N - 1, Math.ceil(Math.max(pz[0], pz[1], pz[2])));
+    if (x0 > x1 || z0 > z1) continue;
+    if (x0 < rx0) rx0 = x0; if (z0 < rz0) rz0 = z0; if (x1 >= rx1) rx1 = x1 + 1; if (z1 >= rz1) rz1 = z1 + 1;
     for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
       const cx = x + 0.5, cz = z + 0.5;
       const e0 = (px[1] - px[0]) * (cz - pz[0]) - (pz[1] - pz[0]) * (cx - px[0]);
       const e1 = (px[2] - px[1]) * (cz - pz[1]) - (pz[2] - pz[1]) * (cx - px[1]);
       const e2 = (px[0] - px[2]) * (cz - pz[2]) - (pz[0] - pz[2]) * (cx - px[2]);
-      if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) map[z * N + x] = 1;
+      if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) map[z * N + x] |= MARK;
     }
   }
+  if (rx0 >= rx1) return undefined;
+  for (let z = rz0; z < rz1; z++) for (let i = z * N + rx0, e = z * N + rx1; i < e; i++) if (map[i] & MARK) map[i] = Math.max(0, Math.min(127, (map[i] & 127) + delta));
+  return [rx0, rz0, rx1, rz1];
+}
+/** Adds (1) or removes (-1) one placed loc's silhouette in the coverage map of square (sx, sy), projected along `light` (kga.VA: fh / Zg). */
+export function shadeLoc(map: Uint8Array, d: { mesh: LocMesh; px: number; pz: number }, sx: number, sy: number, light: readonly number[], delta: 1 | -1) {
+  const [dx, dy, dz] = light;
+  return rasterLocShadow(map, d.mesh, d.px - (sx * 64 - SHADOW_MARGIN_TILES) * TILE, d.pz - (sy * 64 - SHADOW_MARGIN_TILES) * TILE, Math.trunc(dx * 256 / dy), Math.trunc(dz * 256 / dy), delta);
 }
 
 export interface LitInput {

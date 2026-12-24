@@ -49,16 +49,20 @@ export class LocBodies {
     return all;
   }
   /** Drops derived bodies (call when the interactive filter's definitions changed). */
-  invalidate() { this.cache.clear(); }
+  invalidate() { this.cache.clear(); this.derived = new WeakMap(); }
 
+  /** per entry: a changed loc replaces only the entries of its tile, the rest of the square keeps its bodies */
+  private derived = new WeakMap<PickLocRaw, Candidate>();
   private derive(src: PickLocRaw[]): Candidate[] {
     const out: Candidate[] = [];
     for (const r of src) {
+      const had = this.derived.get(r); if (had) { out.push(had); continue; }
       // contoured locs: the same vertex mover as the baked mesh (scene/contour.ts), on the loc's own plane
       const moved = r.contour ? contourVertices(r.contour, r.mesh.x, r.mesh.y, r.mesh.z, r.mesh.faces * 3) : null;
       const b = moved ? bodyFromVertices(moved.x, moved.y, moved.z) : boundsOf(r.mesh);
       const body: Body = { minX: b.minX, maxX: b.maxX, minY: b.minY, maxY: b.maxY, minZ: b.minZ, maxZ: b.maxZ, pc: b.pc, yaw: 0, ox: r.px, oy: -r.py, oz: -r.pz };
-      out.push({ hit: { kind: 'loc', id: r.p.id, x: r.p.x, y: r.p.y, plane: r.p.plane }, body, level: r.level, key: `${r.p.x},${r.p.y},${r.p.plane},${r.p.id},${r.p.shape},${r.p.rotation}` });
+      const c: Candidate = { hit: { kind: 'loc', id: r.p.id, x: r.p.x, y: r.p.y, plane: r.p.plane }, body, level: r.level, key: `${r.p.x},${r.p.y},${r.p.plane},${r.p.id},${r.p.shape},${r.p.rotation}` };
+      this.derived.set(r, c); out.push(c);
     }
     return out;
   }

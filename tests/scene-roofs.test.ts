@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { TAG_LOC, cutTiles, type MeshCell } from '../src/scene/mesh.ts';
 import { hiddenRoofTiles, ROOF_PITCH_LIMIT, roofRemovalFromPref, tileKey } from '../src/scene/roofs.ts';
 
 // a 5x5 room of flagged tiles (x 10..14, y 20..24) on plane 0
@@ -30,4 +31,20 @@ test("options 'Remove roofs' (6103): 1 Selectively and the unset default run the
   expect(roofRemovalFromPref(undefined)).toBe(true);
   expect(roofRemovalFromPref(1)).toBe(true);
   expect(roofRemovalFromPref(0)).toBe(false);
+});
+
+test('the locs of a changed tile are left out of the cells that hold them, with and without hidden roof tiles', () => {
+  // tile 5: ground, two loc runs; tile 6: a loc; tile 7: hidden roof
+  const tags = Uint16Array.of(5, 5 | TAG_LOC, 5 | TAG_LOC, 6 | TAG_LOC, 7 | TAG_LOC, 5 | TAG_LOC, 6, 6 | TAG_LOC, 5 | TAG_LOC);
+  const cell = (first: number, count: number): MeshCell => ({ first: first * 3, count: count * 3, alpha: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 });
+  const bits = (t: number) => { const b = new Uint8Array(4096); b[t] = 1; return b; };
+  const cells = [cell(0, 7), cell(7, 1), cell(8, 1)];
+  cutTiles(cells, tags, bits(5), undefined);
+  expect(cells.map(c => c.seg)).toEqual([[0, 3, 9, 6, 18, 3], undefined, []]);
+  // the cell drawn from an index range without tile 7: its triangles 0 1 2 3 5 6 at index 30
+  cells[0].idx = { first: 30, count: 18 };
+  cutTiles(cells, tags, bits(5), bits(7));
+  expect(cells[0].seg).toEqual([30, 3, 39, 3, 45, 3]);
+  cutTiles(cells, tags, undefined, bits(7));
+  expect(cells.map(c => c.seg)).toEqual([undefined, undefined, undefined]);
 });

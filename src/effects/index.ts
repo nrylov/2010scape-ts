@@ -95,11 +95,12 @@ export class EffectSystem {
   private objectAnim(x: number, y: number, plane: number, shape: number, anim: number) {
     const now = performance.now();
     if (this.locs.setOverride(plane, x, y, shape, anim, now)) return;
-    // a static loc: pull it out of the baked mesh (ObjectAnim of a loc without a default sequence) and rebuild its level
+    // a static loc: pull it out of the baked mesh (ObjectAnim of a loc without a default sequence) at once, then rebuild its level
     const data = this.scene.data, k = `${plane}:${x}:${y}:${shape <= 3 ? 0 : shape <= 8 ? 1 : shape <= 21 ? 2 : 3}`;
     if (data.animForce.has(k)) return;
     data.animForce.add(k);
-    void this.scene.buildLevel(x >> 6, y >> 6, data.levelOf(plane, x, y), true).catch(e => console.warn('object animation rebuild', e));
+    const level = data.levelOf(plane, x, y);
+    void this.scene.patchTile(level, x, y).catch(() => {}).then(() => this.scene.buildLevel(x >> 6, y >> 6, level, true)).catch(e => console.warn('object animation rebuild', e));
   }
 
   /** world entity id of a projectile target (positive = NPC index + 1, negative = -(player index + 1)) */

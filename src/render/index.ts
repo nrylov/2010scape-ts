@@ -9,15 +9,15 @@
  * One code path serves both quality presets (see QUALITY): 'safe' = no MSAA, baked classic vertex lighting, no fog,
  * short draw distance; 'high' = 4x MSAA, per-pixel environment lighting from the region's lighting record, fog, water.
  */
-import { SceneData, type RegionOptions, type SceneCache } from '../scene/region.ts';
+import { SceneData, type LevelSide, type RegionOptions, type SceneCache, type TileMesh } from '../scene/region.ts';
 import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
-import { VERTEX_STRIDE, bucketIntoCells, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
+import { TAG_TILE, VERTEX_STRIDE, bucketIntoCells, cutTiles, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
 import { FOG_DEFAULTS, fogRange, type FogOptions } from './fog.ts';
 import { time } from '../scene/prof.ts';
 import { scenePool, type ScenePool } from '../workers/pool.ts';
-import { installBuild, type BuildState } from '../workers/scene-wire.ts';
+import { unpackBuild, type BuildState } from '../workers/scene-wire.ts';
 import { MaterialTable } from '../scene/materials.ts';
 import { DEFAULT_CAMERA, cameraEye, invert, lookAt, multiply, perspective, rollView, type CameraState } from './camera.ts';
 import { WORLD_FRAG, WORLD_VERT } from './shaders.ts';
@@ -28,7 +28,7 @@ import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
-import { hiddenRoofTiles, sameTiles } from '../scene/roofs.ts';
+import { hiddenRoofTiles, sameTiles, tileKey } from '../scene/roofs.ts';
 import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
 import { budget } from './budget.ts';
 
@@ -56,7 +56,12 @@ export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh a
 export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; hiddenRoofTiles?: number; }
 
 /** One built (map square, render level) mesh. `triTags` (tile per triangle) + `ebo` implement roof removal: cells with hidden tiles draw from a filtered index list. */
-interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; level: number; triTags?: Uint16Array; ebo?: WebGLBuffer; vboBytes: number; eboBytes: number; roofVersion: number; }
+interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; level: number; triTags?: Uint16Array; ebo?: WebGLBuffer; vboBytes: number; eboBytes: number; roofVersion: number; /** hidden roof tiles (64x64) the cells' index ranges leave out */ roofBits?: Uint8Array; }
+/**
+ * The locs of one tile as they are now, drawn instead of the ones in the level's mesh until a mesh that knows the change replaces it.
+ * `seq`: when the change was asked for (a build whose inputs were read later includes it). `batch`: absent when nothing baked stands there.
+ */
+interface TilePatch { x: number; y: number; level: number; seq: number; side: LevelSide; emitters: TileMesh['emitters']; batch?: Batch }
 /** Batch key: render level, map square. Level 0 keys equal the plain `sx << 8 | sy` of earlier versions. */
 export const batchKey = (level: number, sx: number, sy: number) => (level << 16) | (sx << 8) | sy;
 
@@ -110,6 +115,15 @@ export class SceneRenderer {
   private visOpaque: VisList = { b: [], c: [], n: 0 };
   private visAlpha: VisList = { b: [], c: [], n: 0 };
   private actorProvider?: () => readonly ActorInput[];
+  /** changed tiles per batch key, by roofs.ts tileKey (patchTile) */
+  private patches = new Map<number, Map<number, TilePatch>>();
+  private patchSeq = 0;
+  /** newest patchTile request per batch key and tile that is still being prepared */
+  private patchWant = new Map<string, number>();
+  /** per batch key: the patchSeq its mesh on screen was built with */
+  private builtSeq = new Map<number, number>();
+  /** batches whose cells must be cut again before the next draw */
+  private cutKeys = new Set<number>();
   stats: RenderStats = { frameMs: 0, cpuMs: 0, drawCalls: 0, vertices: 0, batches: 0, visibleBatches: 0 };
   onFrame?: (dtMs: number) => void;
   /** Called each frame after the actors are interpolated and before the camera is read: the game view places the free camera here. */
@@ -203,11 +217,86 @@ export class SceneRenderer {
       try { return await this.buildInWorker(sx, sy, level, key); }
       catch (e) { console.warn(`worker build ${sx}_${sy}/${level} failed, meshing on the main thread`, e); }
     }
-    const mesh = await this.data.buildSquare(sx, sy, level);
-    if (mesh.totalVertices === 0) { recycleVertexBuffer(mesh.data.buffer); this.dropBatch(key); return false; }
+    const seq = this.patchSeq, side: Partial<LevelSide> = {}, mesh = await this.data.buildSquare(sx, sy, level, undefined, side);
+    const install = () => this.data.installSide(key, side as LevelSide);
+    if (mesh.totalVertices === 0) { recycleVertexBuffer(mesh.data.buffer); this.swapEmpty(key, seq, install); return false; }
     await this.textures.prepare(mesh.data, key);
-    await this.upload(mesh);
+    await this.upload(mesh, seq, install);
     return true;
+  }
+  /** A level turned out to have nothing to draw. */
+  private swapEmpty(key: number, seq: number, install: () => void) { if (this.disposed) return; this.dropBatch(key); install(); this.settlePatches(key, seq); }
+
+  // ---- changed locs ------------------------------------------------------------------------------------------------
+  /**
+   * Shows the current locs of tile (x, y) on render level `level` right away: they are meshed on their own, and the ones of that tile in the
+   * level's mesh are left out from the same frame on (cutTiles), together with their picking entries, animations, particles and shadows.
+   * Resolves when they are on screen (or a newer change / mesh took over). The caller still queues the level: its new mesh replaces the patch.
+   */
+  async patchTile(level: number, x: number, y: number): Promise<void> {
+    const key = batchKey(level, x >> 6, y >> 6), id = `${key}:${tileKey(x, y)}`, seq = ++this.patchSeq;
+    this.patchWant.set(id, seq);
+    const current = () => !this.disposed && this.patchWant.get(id) === seq && seq > (this.builtSeq.get(key) ?? 0);
+    try {
+      const m = await this.data.buildTile(level, x, y); if (!current()) return;
+      const p: TilePatch = { x, y, level, seq, side: m.side, emitters: m.emitters };
+      let shown = false;
+      try {
+        await Promise.all([m.wanted.length ? this.textures.prepareIds(m.wanted, p) : undefined, m.side.anim.length ? this.data.prepareAnimated?.(m.side.anim) : undefined]);
+        if (!current()) return;
+        if (m.totalVertices) p.batch = this.tileBatch(m, level, x >> 6, y >> 6);
+        let set = this.patches.get(key); if (!set) this.patches.set(key, set = new Map());
+        const old = set.get(tileKey(x, y)); if (old) this.freePatch(old);
+        set.set(tileKey(x, y), p); shown = true;
+        this.applyPatch(key, p);
+      } finally { if (!shown) this.textures.release(p); }
+    } finally { if (this.patchWant.get(id) === seq) this.patchWant.delete(id); }
+  }
+  private tileBatch(m: TileMesh, level: number, sx: number, sy: number): Batch {
+    const gl = this.gl, vbo = gl.createBuffer()!, f = new Float32Array(m.data.buffer), cells: MeshCell[] = [];
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.STATIC_DRAW);
+    for (const [first, end, alpha] of [[0, m.opaqueVertices, false], [m.opaqueVertices, m.totalVertices, true]] as const) {
+      if (first === end) continue;
+      const c: MeshCell = { first, count: end - first, alpha, x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, z0: 1e9, z1: -1e9 };
+      for (let v = first; v < end; v++) { const w = v * (VERTEX_STRIDE / 4); c.x0 = Math.min(c.x0, f[w]); c.x1 = Math.max(c.x1, f[w]); c.y0 = Math.min(c.y0, f[w + 1]); c.y1 = Math.max(c.y1, f[w + 1]); c.z0 = Math.min(c.z0, f[w + 2]); c.z1 = Math.max(c.z1, f[w + 2]); }
+      cells.push(c);
+    }
+    const mesh: SquareMesh = { sx, sy, plane: level, originX: sx * 64, originY: sy * 64, data: new Uint8Array(0), opaqueVertices: m.opaqueVertices, totalVertices: m.totalVertices, minY: Math.min(...cells.map(c => c.y0)), maxY: Math.max(...cells.map(c => c.y1)), diagnostics: [] };
+    return { mesh, vao: this.worldVao(vbo), vbo, cells, level, vboBytes: m.data.byteLength, eboBytes: 0, roofVersion: -1 };
+  }
+  /** Brings everything besides the vertices in line with a patch: what it replaces is what the level's mesh (or an older patch) put there. */
+  private applyPatch(key: number, p: TilePatch) {
+    const old = this.data.replaceTileSide(key, p.x, p.y, p.side);
+    if (p.level === 0) this.shadows.change(p.x >> 6, p.y >> 6, old.filter(l => l.shadow), p.side.pick.filter(l => l.shadow));
+    if (this.q.particles) void this.particles.setTile(key, tileKey(p.x, p.y), p.emitters, p.level).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
+    this.cutKeys.add(key);
+  }
+  private freePatch(p: TilePatch) {
+    this.textures.release(p);
+    if (p.batch) { this.gl.deleteBuffer(p.batch.vbo); this.gl.deleteVertexArray(p.batch.vao); p.batch = undefined; }
+  }
+  /** A new mesh of a level is on screen, built from the state at `seq`: patches it includes go, later ones apply to it. */
+  private settlePatches(key: number, seq: number) {
+    this.builtSeq.set(key, seq);
+    const set = this.patches.get(key); if (!set) return;
+    for (const [tile, p] of set) if (p.seq <= seq) { this.freePatch(p); set.delete(tile); } else this.applyPatch(key, p);
+    if (!set.size) this.patches.delete(key);
+    this.cutKeys.add(key);
+  }
+  private dropPatches(key: number) {
+    for (const p of this.patches.get(key)?.values() ?? []) this.freePatch(p);
+    this.patches.delete(key); this.builtSeq.delete(key); this.cutKeys.delete(key);
+    for (const id of [...this.patchWant.keys()]) if (id.startsWith(`${key}:`)) this.patchWant.delete(id);
+  }
+  /** Before drawing: leaves the patched tiles' own locs out of their level meshes. */
+  private cutPatched() {
+    for (const key of this.cutKeys) {
+      const b = this.batches.get(key), set = this.patches.get(key); if (!b?.triTags) continue;
+      let tiles: Uint8Array | undefined;
+      if (set) { tiles = new Uint8Array(4096); for (const p of set.values()) tiles[(p.x & 63) | ((p.y & 63) << 6)] = 1; }
+      time('scene.cutTiles', () => cutTiles(b.cells, b.triTags!, tiles, b.roofBits));
+    }
+    this.cutKeys.clear();
   }
   /** Scene workers (src/workers) or undefined (main-thread meshing); `noWorkers` forces the main-thread path (parity checks). */
   readonly pool?: ScenePool;
@@ -225,18 +314,19 @@ export class SceneRenderer {
     const d = this.data, sq = (sx << 8) | sy, vars = d.options.vars?.();
     await d.effectivePlacements(sx, sy); // the static placements setLive compares against (main thread)
     if (level === 0) await d.ensureWaterTable();
+    const seq = this.patchSeq; // changes asked for up to here are in the live locs read next
     const state: BuildState = { key: d.placementKeys.has(sq) ? d.placementKeys.get(sq) : d.options.keys?.get(sq), live: d.liveEntries(sx, sy), border: await d.borderOccluders(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
       animForce: [...d.animForce], shadows: d.shadows, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
     const t0 = performance.now();
     const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);
     const t1 = performance.now(), ws = this.workerStats; ws.builds++; ws.buildMs += t1 - t0; ws.workerMs += r.ms; ws.ioMs += r.ioMs ?? 0;
     if (r.anim?.some(a => a.contour?.bed)) { const bed = d.bedScene(); await bed.prefetch(sx, sy, sx, sy); await bed.syncTerrain(sx, sy, sx, sy); }
-    time('pool.install', () => installBuild(d, r, this.meshLimbo));
-    if (!r.mesh) { this.dropBatch(key); return false; }
+    const side = time('pool.install', () => unpackBuild(d, r, this.meshLimbo)), install = () => d.installSide(key, side); // together with the new mesh
+    if (!r.mesh) { this.swapEmpty(key, seq, install); return false; }
     const mesh: SquareMesh = { ...r.mesh };
     await this.textures.prepareIds(r.wanted ?? [], key);
     const t2 = performance.now(); ws.texMs += t2 - t1;
-    await this.uploadCells(mesh, r.mesh.data, r.cells!, r.triTags, buf => this.pool!.recycle(slot, buf));
+    await this.uploadCells(mesh, r.mesh.data, r.cells!, r.triTags, buf => this.pool!.recycle(slot, buf), seq, install);
     ws.uploadMs += performance.now() - t2;
     return true;
   }
@@ -261,7 +351,7 @@ export class SceneRenderer {
   loadedSquares(): number[] { return [...new Set([...this.batches.keys()].map(k => k & 0xffff))]; }
   /** Frees every level mesh of a square, its shadow map and its decode caches. */
   removeSquare(sx: number, sy: number) {
-    for (let level = 0; level < 4; level++) this.dropBatch(batchKey(level, sx, sy));
+    for (let level = 0; level < 4; level++) { this.dropBatch(batchKey(level, sx, sy)); this.dropPatches(batchKey(level, sx, sy)); }
     this.shadows.remove((sx << 8) | sy);
     this.data.evictSquare(sx, sy);
     this.pruneMeshes();
@@ -305,6 +395,7 @@ export class SceneRenderer {
   memory() {
     let vertexBytes = 0, indexBytes = 0, vertices = 0;
     for (const b of this.batches.values()) { vertexBytes += b.vboBytes; indexBytes += b.eboBytes; vertices += b.mesh.totalVertices; }
+    for (const set of this.patches.values()) for (const p of set.values()) vertexBytes += p.batch?.vboBytes ?? 0;
     return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats(), meshLimbo: this.meshLimbo.size,
       atlasLayers: this.textures.layerOf.size, pickLevels: this.data.pickLocs.size, animLevels: this.data.animLocs.size, workers: this.pool?.size ?? 0 };
   }
@@ -317,7 +408,7 @@ export class SceneRenderer {
   /** label in memory reports ('title', 'game', ...) */
   debugName = 'scene';
   /** Drops all loaded squares (e.g. before loading a different area). */
-  clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); this.shadows.clear(); }
+  clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); for (const k of new Set([...this.patches.keys(), ...this.builtSeq.keys()])) this.dropPatches(k); this.patchWant.clear(); this.shadows.clear(); }
   /** Loads the material table and floor definitions every square build needs. */
   async prepare(): Promise<void> { await this.ensureMaterials(); await this.data.floors(); }
   /** The material table (archive 26) drives water, floor/model blanch and brightness; loaded from the cache when not supplied. */
@@ -447,27 +538,16 @@ export class SceneRenderer {
     for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
-  private async upload(mesh: SquareMesh) {
-    const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
+  private async upload(mesh: SquareMesh, seq: number, install: () => void) {
     this.textures.remap(mesh.data); // material ids -> atlas layers (+1), 0 = none
     const built = mesh.data, { data, cells, triTags } = await bucketIntoCells(mesh.data, mesh.opaqueVertices, mesh.totalVertices, mesh.tags);
     recycleVertexBuffer(built.buffer); // the builder's concatenation (pooled, scene/mesh.ts): consumed by the cell reorder
-    await this.uploadCells(mesh, data, cells, triTags, recycleVertexBuffer);
+    await this.uploadCells(mesh, data, cells, triTags, recycleVertexBuffer, seq, install);
   }
-  /** Upload budget per task (ms of bufferSubData before yielding): a frame never waits on more than one chunk. */
-  static uploadSliceMs = 2;
-  /** GPU upload of a cell-ordered level buffer (time-sliced chunks) and the atomic swap of the level's batch. `recycle` takes the CPU copy afterwards. */
-  private async uploadCells(mesh: SquareMesh, data: Uint8Array, cells: MeshCell[], triTags: Uint16Array | undefined, recycle: (b: ArrayBufferLike) => void) {
-    if (this.disposed) { recycle(data.buffer); return; } // a build that finished after dispose()
-    const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
-    mesh.data = data; mesh.tags = undefined;
-    const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
-    // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
-    const CHUNK = 1 << 20;
-    for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(SceneRenderer.uploadSliceMs); }
+  /** Vertex array of a buffer in the static layout (scene/mesh.ts). */
+  private worldVao(vbo: WebGLBuffer): WebGLVertexArrayObject {
+    const gl = this.gl, vao = gl.createVertexArray()!, S = VERTEX_STRIDE;
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    const S = VERTEX_STRIDE;
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.BYTE, true, S, 12);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, S, 16);
@@ -475,13 +555,30 @@ export class SceneRenderer {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
+    return vao;
+  }
+  /** Upload budget per task (ms of bufferSubData before yielding): a frame never waits on more than one chunk. */
+  static uploadSliceMs = 2;
+  /** GPU upload of a cell-ordered level buffer (time-sliced chunks) and the atomic swap of the level's batch. `recycle` takes the CPU copy afterwards; `install` runs with the swap. */
+  private async uploadCells(mesh: SquareMesh, data: Uint8Array, cells: MeshCell[], triTags: Uint16Array | undefined, recycle: (b: ArrayBufferLike) => void, seq: number, install: () => void) {
+    if (this.disposed) { recycle(data.buffer); return; } // a build that finished after dispose()
+    const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
+    mesh.data = data; mesh.tags = undefined;
+    const vbo = gl.createBuffer()!;
+    // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
+    const CHUNK = 1 << 20;
+    for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(SceneRenderer.uploadSliceMs); }
+    const vao = this.worldVao(vbo);
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
     if (this.q.particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     recycle(data.buffer); // bufferSubData copied it
     this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
     this.roofDirty = true;
-    if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow); mesh.shadow = undefined; }
+    if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow, mesh.shadowLight!); mesh.shadow = undefined; }
+    install();
+    this.settlePatches(key, seq);
   }
 
   // ---- roof removal -----------------------------------------------------------------------------------------------
@@ -525,12 +622,12 @@ export class SceneRenderer {
       const tags = b.triTags!;
       for (const c of b.cells) {
         const t0 = c.first / 3, n = c.count / 3; let any = false;
-        for (let i = 0; i < n; i++) if (bitmap[tags[t0 + i]]) { any = true; break; }
+        for (let i = 0; i < n; i++) if (bitmap[tags[t0 + i] & TAG_TILE]) { any = true; break; }
         if (!any) { pending.set(c, undefined); continue; }
         indices ??= new Uint32Array(Math.min(b.mesh.totalVertices, 1 << 16));
         if (used + c.count > indices.length) { const g = new Uint32Array(Math.max(indices.length * 2, used + c.count)); g.set(indices); indices = g; }
         const first = used;
-        for (let i = 0; i < n; i++) if (!bitmap[tags[t0 + i]]) { const v = (t0 + i) * 3; indices[used++] = v; indices[used++] = v + 1; indices[used++] = v + 2; }
+        for (let i = 0; i < n; i++) if (!bitmap[tags[t0 + i] & TAG_TILE]) { const v = (t0 + i) * 3; indices[used++] = v; indices[used++] = v + 1; indices[used++] = v + 2; }
         pending.set(c, { first, count: used - first });
         await slice();
         if (version !== this.roofVersion || !this.batches.has(batchKey(b.level, b.mesh.sx, b.mesh.sy))) return;
@@ -545,7 +642,8 @@ export class SceneRenderer {
       b.eboBytes = used * 4;
     }
     for (const c of b.cells) c.idx = pending.get(c);
-    b.roofVersion = version;
+    b.roofVersion = version; b.roofBits = bitmap;
+    const key = batchKey(b.level, b.mesh.sx, b.mesh.sy); if (this.patches.has(key)) this.cutKeys.add(key);
   }
 
   private ensureTarget(w: number, h: number, samples: number) {
@@ -654,6 +752,7 @@ export class SceneRenderer {
       gl.activeTexture(gl.TEXTURE0);
     }
     this.updateRoofs(eye);
+    if (this.cutKeys.size) this.cutPatched();
     // visible cells (frustum + distance), per 16x16-tile cell of every loaded square
     const vp = this.viewProj;
     // Reused parallel lists (no per-frame tuple allocation: ~1000 short-lived arrays per frame fed periodic GC pauses while the camera turns).
@@ -676,6 +775,15 @@ export class SceneRenderer {
       }
       if (any) visibleBatches++;
     }
+    for (const set of this.patches.values()) for (const p of set.values()) {
+      const b = p.batch; if (!b || p.level > this.plane && this.roofHidden?.has(tileKey(p.x, p.y))) continue;
+      const ox = b.mesh.originX * 128, oz = -(b.mesh.originY * 128);
+      for (const c of b.cells) {
+        const x0 = ox + c.x0, x1 = ox + c.x1, z0 = oz + c.z0, z1 = oz + c.z1, dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1);
+        if (dx * dx + dz * dz > reach * reach || !aabbVisible(vp, x0, c.y0, z0, x1, c.y1 + 1, z1)) continue;
+        const L = c.alpha ? va : vo; L.b[L.n] = b; L.c[L.n++] = c;
+      }
+    }
     let draws = 0, verts = 0;
     gl.uniform1i(u.u_pass, 0);
     gl.disable(gl.BLEND);
@@ -693,7 +801,10 @@ export class SceneRenderer {
           bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128 - ex0, -ey0, -(b.mesh.originY * 128) - ez0); gl.uniform2f(u.u_groundOrigin, b.mesh.originX * 128, b.mesh.originY * 128);
           if (q.shadows) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.texture((b.mesh.sx << 8) | b.mesh.sy) ?? this.shadows.empty); gl.activeTexture(gl.TEXTURE0); }
         }
-        if (c.idx) { if (c.idx.count) gl.drawElements(gl.TRIANGLES, c.idx.count, gl.UNSIGNED_INT, c.idx.first * 4); draws++; verts += c.idx.count; }
+        if (c.seg) for (let k = 0; k < c.seg.length; k += 2) {
+          if (c.idx) gl.drawElements(gl.TRIANGLES, c.seg[k + 1], gl.UNSIGNED_INT, c.seg[k] * 4); else gl.drawArrays(gl.TRIANGLES, c.seg[k], c.seg[k + 1]);
+          draws++; verts += c.seg[k + 1];
+        } else if (c.idx) { if (c.idx.count) gl.drawElements(gl.TRIANGLES, c.idx.count, gl.UNSIGNED_INT, c.idx.first * 4); draws++; verts += c.idx.count; }
         else { gl.drawArrays(gl.TRIANGLES, c.first, c.count); draws++; verts += c.count; }
       }
       bound = undefined;

@@ -51,9 +51,16 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 - Live state: `world.onObject` (ObjectAdd/Remove) -> `SceneData.setLive` replaces/removes the static loc of the same class on that tile and re-meshes only that
   level of that square; `world.onZoneClear` restores the static map; `world.onVar` -> multi-state locs (`resolveLoc`: varbit via the server's varbit packet or the
   varbit definition (archive 22) over the varp, else varp) re-mesh only squares whose resolved state changed.
+- Changed locs show at once (`SceneRenderer.patchTile`): a changed tile's locs are meshed on their own on the main thread (`SceneData.buildTile`, the
+  same per-loc code as `buildSquare`) and drawn as a small batch, while the level's mesh leaves out that tile's own loc triangles (`TAG_LOC` in the
+  triangle tags; `cutTiles` draws the affected cells as the runs between them, no buffer is touched). Picking entries, animated locs, particle emitters
+  and the ground-shadow map (a count of silhouettes per texel, so one loc can be taken out) change in the same step (`replaceTileSide`,
+  `SquareShadows.change`); textures and animated models are loaded before it, so the old loc stays until the new one can be drawn. The level is still
+  meshed again after that (`RegionStreamer.showNow`), and its mesh replaces the patches it already includes; a change made while a build was running
+  keeps its patch until the next one. More than 64 pending tiles, and levels not built yet, go through the level build only.
+  `bun tests/loc-change-bench.ts --dist=<build> --relay=<scratch relay>` measures it from the drawn frames (WebKit): about 205-220 ms before, 8-15 ms (the next frame) after.
 - Diagnostics: `window.__stream.stats` (window, built, evicted, rebuilt, composed, queue), `__scene.memory()` (batches, squares, vertices, GPU bytes, decode-cache sizes), `stats.hiddenRoofTiles`.
-- Not done: loc animations (ObjectAnim, seq locs draw in rest pose), contour types 2-5, large locs overhanging into neighbour squares, incremental loc re-mesh (a door
-  change re-meshes its whole level of the square, ~300 ms in slices), exact fringe/overhang rules of the original roof removal (`hw.a` also keeps wall pieces of the building).
+- Not done: loc animations (ObjectAnim, seq locs draw in rest pose), contour types 2-5, large locs overhanging into neighbour squares, exact fringe/overhang rules of the original roof removal (`hw.a` also keeps wall pieces of the building).
 
 ## Scene workers (src/workers)
 - `ScenePool` (`pool.ts`): `navigator.hardwareConcurrency - 1` workers, at most 4, created with the first renderer; `?noworkers` (or a failed Worker) keeps every

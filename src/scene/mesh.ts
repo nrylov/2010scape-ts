@@ -26,6 +26,9 @@ export const FLAG_DECAL = 1 << 15;
 export const FLAG_UNDERWATER = 1 << 13;
 /** water surface of a material-shader-2 overlay (nn: opaque, textured), with FLAG_WATER */
 export const FLAG_WATER_TEX = 1 << 14;
+/** tile tags (VertexWriter.tag, triTags): bits 0..11 the tile, this bit: a loc of that origin tile (absent: ground, underwater scene) */
+export const TAG_LOC = 1 << 12;
+export const TAG_TILE = TAG_LOC - 1;
 
 /**
  * Reusable large backing stores for map-square builds. One square level is up to ~1.5M vertices (54 MB) and passed through three buffers
@@ -136,8 +139,10 @@ export interface SquareMesh {
   /** min/max y (GL, up) for culling */
   minY: number; maxY: number;
   diagnostics: string[];
-  /** scenery-shadow coverage of this square's shadow-casting locs (SHADOW_SIZE^2, 1 = covered), including a margin around the square */
+  /** scenery-shadow coverage of this square's shadow-casting locs (SHADOW_SIZE^2, number of locs covering the texel), including a margin around the square */
   shadow?: Uint8Array;
+  /** sun direction `shadow` was projected along (SceneData.shadowLight at build time) */
+  shadowLight?: [number, number, number];
   /** particle emitters of the locs in this mesh: type (archive 27 group 0) + the spawn triangle in absolute scene coordinates (x east, y down, z north; 128 per tile) */
   emitters?: { type: number; tri: number[]; /** absolute host tile (roofs.ts tileKey) */ tile?: number }[];
 }
@@ -145,7 +150,28 @@ export interface SquareMesh {
 import { slice } from './sched.ts';
 
 /** A spatial cell of a square's vertex buffer: a contiguous triangle range plus exact bounds (batch-relative GL units) for culling. */
-export interface MeshCell { first: number; count: number; alpha: boolean; /** roof removal: visible triangles of this cell as an index range (indices) of the batch's element buffer; absent = draw all */ idx?: { first: number; count: number }; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
+export interface MeshCell { first: number; count: number; alpha: boolean; /** roof removal: visible triangles of this cell as an index range (indices) of the batch's element buffer; absent = draw all */ idx?: { first: number; count: number }; /** drawn as these (first, count) pairs instead: the cell without the locs of changed tiles (cutTiles) */ seg?: number[]; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
+/**
+ * Leaves the locs of some tiles out of a cell-ordered mesh without touching its buffers: a loc's triangles are contiguous in a cell, so each
+ * affected cell is drawn as the runs between them. `tiles`: 64x64 bitmap (triangle tag & TAG_TILE), undefined: draw everything again.
+ * `hidden`: the roof bitmap the cells' index ranges were made with (they skip those triangles).
+ */
+export function cutTiles(cells: readonly MeshCell[], triTags: Uint16Array, tiles: Uint8Array | undefined, hidden: Uint8Array | undefined) {
+  for (const c of cells) {
+    c.seg = undefined; if (!tiles) continue;
+    const t0 = c.first / 3, t1 = t0 + c.count / 3, base = c.idx ? c.idx.first : c.first;
+    let seg: number[] | undefined, start = 0, pos = 0; // triangles as drawn (behind the index range's filter)
+    for (let t = t0; t < t1; t++) {
+      const tag = triTags[t], tile = tag & TAG_TILE;
+      if (c.idx && hidden && hidden[tile]) continue;
+      if (tag & TAG_LOC && tiles[tile]) { seg ??= []; if (pos > start) seg.push(base + start * 3, (pos - start) * 3); start = pos + 1; }
+      pos++;
+    }
+    if (seg && pos > start) seg.push(base + start * 3, (pos - start) * 3);
+    c.seg = seg;
+  }
+}
+
 export const CELL_TILES = 16;
 const CELL_UNITS = CELL_TILES * 128, CELLS_PER_SIDE = 64 / CELL_TILES;
 

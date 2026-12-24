@@ -67,7 +67,7 @@ export function placeLocVertices(lt: LocType, type: number, rotation: number, pr
 const ORIGIN: readonly number[] = [0, 0, 0];
 interface Entity {
   key: string; al: AnimLoc; fk: string;
-  state: 'loading' | 'ready' | 'failed';
+  state: 'loading' | 'ready' | 'failed'; loaded?: Promise<void>;
   tpl?: ModelTemplate; inst?: ModelInstance;
   pre?: { x: Int32Array; y: Int32Array; z: Int32Array }; posed?: { x: Int32Array; y: Int32Array; z: Int32Array }; fin?: { x: Int32Array; y: Int32Array; z: Int32Array };
   seqId: number; seq?: Seq; start: number; lastFrame: number;
@@ -94,7 +94,27 @@ export class AnimatedLocs {
     }
   }
   stats = { entities: 0, ready: 0, drawn: 0 };
-  constructor(private readonly gl: WebGL2RenderingContext, private readonly data: SceneData, private readonly textures: TextureAtlas, private readonly anims: Animations) {}
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly data: SceneData, private readonly textures: TextureAtlas, private readonly anims: Animations) {
+    data.prepareAnimated = list => this.prepare(list);
+  }
+  /** entities loaded ahead of their appearance in `data.animLocs` (a changed loc about to be installed), oldest first, bounded */
+  private readonly ahead = new Map<string, Entity>();
+  private keyOf(al: AnimLoc) { return `${al.level}:${al.p.plane}:${al.p.x}:${al.p.y}:${al.p.shape}:${al.modelType}:${al.rotation}:${al.lt.id}`; }
+  private create(k: string, al: AnimLoc, now: number): Entity {
+    const e: Entity = { key: k, al, fk: animKey(al.p.plane, al.p.x, al.p.y, al.p.shape), state: 'loading', seqId: -1, start: now, lastFrame: -1 };
+    const ov = this.overrides.get(e.fk);
+    this.setSeq(e, ov !== undefined ? ov : al.lt.seqId, now);
+    e.loaded = this.load(e);
+    return e;
+  }
+  /** Loads the models and sequences of locs that are about to be installed, so they are drawn from the first frame after it. */
+  private async prepare(list: readonly AnimLoc[]) {
+    await Promise.all(list.map(async al => {
+      const k = this.keyOf(al); let e = this.entities.get(k) ?? this.ahead.get(k);
+      if (!e) { this.ahead.set(k, e = this.create(k, al, performance.now())); if (this.ahead.size > 64) this.ahead.delete(this.ahead.keys().next().value!); }
+      await e.loaded; if (e.seqId >= 0) await this.anims.ensure(e.seqId);
+    }));
+  }
 
   /** Seq an entity at this placement currently plays (diagnostics / ObjectAnim of an already animated loc). */
   setOverride(plane: number, x: number, y: number, shape: number, anim: number, now: number) {
@@ -112,16 +132,14 @@ export class AnimatedLocs {
   private sync(now: number) {
     this.rev = this.data.animRev;
     const want = new Map<string, AnimLoc>();
-    for (const list of this.data.animLocs.values()) for (const al of list) want.set(`${al.level}:${al.p.plane}:${al.p.x}:${al.p.y}:${al.p.shape}:${al.modelType}:${al.rotation}:${al.lt.id}`, al);
+    for (const list of this.data.animLocs.values()) for (const al of list) want.set(this.keyOf(al), al);
     for (const [k, e] of this.entities) if (!want.has(k)) { e.inst?.free(); this.entities.delete(k); }
     for (const [k, al] of want) {
       const old = this.entities.get(k);
       if (old) { old.al = al; old.contour = undefined; continue; }
-      const e: Entity = { key: k, al, fk: animKey(al.p.plane, al.p.x, al.p.y, al.p.shape), state: 'loading', seqId: -1, start: now, lastFrame: -1 };
-      this.entities.set(k, e);
-      const ov = this.overrides.get(e.fk);
-      this.setSeq(e, ov !== undefined ? ov : al.lt.seqId, now);
-      void this.load(e);
+      const ahead = this.ahead.get(k); this.ahead.delete(k);
+      if (ahead) { ahead.al = al; ahead.contour = undefined; ahead.start = now; const ov = this.overrides.get(ahead.fk); if (ov !== undefined && ov !== ahead.seqId) this.setSeq(ahead, ov, now); }
+      this.entities.set(k, ahead ?? this.create(k, al, now));
     }
   }
 
