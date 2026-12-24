@@ -3,6 +3,7 @@
  * The scene leaves them out of its baked meshes (`SceneData.animLocs`); here they are posed per frame from the loc sequence, which loops
  * as the client's `wt` loop offset dictates. Vertex transforms replicate `SceneData.buildLocMesh` so the rest pose lines up with the baked one.
  */
+import { turn } from '../scene/sched.ts';
 import { freePoses, type PoseOwner } from '../render/poseCache.ts';
 import { budget } from '../render/budget.ts';
 import { GL_CONTRAST_BASE, type SceneData } from '../scene/region.ts';
@@ -151,6 +152,7 @@ export class AnimatedLocs {
       if (!ids?.length) { e.state = 'failed'; return; }
       const parts: DecodedModel[] = [];
       for (const id of ids) { const m = await this.data.model(id); if (!m) { e.state = 'failed'; return; } parts.push(m); }
+      const due = turn(); if (due) await due; // hundreds of locs share cached models: without this they all mesh in one task
       const mirrored = lt.isRotated || (type === 2 && rotation > 3);
       const merged = mergeLoc(parts, mirrored);
       for (let i = 0; i < merged.colors.length; i++) { const ri = lt.recolorFrom.indexOf(merged.colors[i]); if (ri >= 0) merged.colors[i] = lt.recolorTo[ri]; }

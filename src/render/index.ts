@@ -480,7 +480,7 @@ export class SceneRenderer {
    * (the original fixed minimap uses 4). Async because wall locs are resolved from the cache. Draw it rotated by the camera yaw.
    */
   mapIcons(sx: number, sy: number) { return squareMapIcons(this.data, sx, sy, this.plane); }
-  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return renderMinimap(this.data, centerTileX, centerTileY, sizePx, pxPerTile, this.plane, base); }
+  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const data = this.data, plane = this.plane; const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return Promise.resolve(base).then(b => renderMinimap(data, centerTileX, centerTileY, sizePx, pxPerTile, plane, b)); }
   setQuality(q: Quality) { this.quality = q; this.qCache = undefined; if (this.lastSize) this.resize(...this.lastSize); }
   /**
    * The user's Custom Graphics Options (fog, water detail, lighting detail, scenery shadows, anti-aliasing: src/render/options.ts) layered on the
@@ -855,7 +855,7 @@ export class SceneRenderer {
    * client's own lighting/materials into a `size`-px texture (4 px per tile; ea.java/eu.java render the level meshes into a
    * 512x512 texture). Only the player's plane is drawn, so roofs of upper levels are absent. Synchronous; call between frames.
    */
-  renderTopDown(sx: number, sy: number, pxPerTile = 4, plane = this.plane): HTMLCanvasElement | undefined {
+  renderTopDown(sx: number, sy: number, pxPerTile = 4, plane = this.plane): Promise<HTMLCanvasElement | undefined> | undefined {
     const gl = this.gl, q = QUALITY[this.quality], size = 64 * pxPerTile; // minimap tiles ignore the user's options
     const list = [...this.batches.values()].filter(b => b.level === plane && b.mesh.sx === sx && b.mesh.sy === sy);
     if (!list.length) return undefined;
@@ -906,9 +906,27 @@ export class SceneRenderer {
       }
     }
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
-    const px = new Uint8Array(size * size * 4);
-    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    // read back through a pixel buffer once the GPU is done: a direct readPixels stalls the main thread until then (25-80 ms)
+    const pbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, size * size * 4, gl.STREAM_READ);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this.readBack(pbo, size);
+  }
+  private async readBack(pbo: WebGLBuffer, size: number): Promise<HTMLCanvasElement | undefined> {
+    const gl = this.gl, sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    // the fence cannot signal before the task that made it has ended; a hidden tab or a slow GPU only delays the tile
+    if (sync) for (let i = 0; i < 500 && !this.disposed && !gl.isContextLost(); i++) {
+      await new Promise(r => setTimeout(r, 4));
+      if (gl.clientWaitSync(sync, 0, 0) !== gl.TIMEOUT_EXPIRED) break;
+    }
+    if (sync) gl.deleteSync(sync);
+    if (this.disposed || gl.isContextLost()) { gl.deleteBuffer(pbo); return undefined; }
+    const px = new Uint8Array(size * size * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteBuffer(pbo);
     const out = document.createElement('canvas'); out.width = size; out.height = size;
     const g = out.getContext('2d')!, img = g.createImageData(size, size);
     for (let y = 0; y < size; y++) img.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);

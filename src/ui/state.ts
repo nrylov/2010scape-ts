@@ -189,6 +189,9 @@ export class InterfaceState {
     this.layoutDirty = false; this.layoutNow();
   }
   private batchDepth = 0; private layoutDirty = false; private layoutPass = 0;
+  /** The caller will change more before anything can look: lay out at the next flush (NativeInterfaces.enqueue runs one when its queue
+   * drains) instead of once per queued packet. A login's packet burst was ~900 whole-tree passes in one task. */
+  deferLayout() { this.layoutDirty = true; }
   beginBatch() { this.batchDepth++; }
   endBatch() { if (--this.batchDepth === 0 && this.layoutDirty) { this.layoutDirty = false; this.layoutNow(); } }
   /** Bounds getters (cc/if_getx/y/width/height) inside a script batch: lays out just this widget and its hosts, as the client's

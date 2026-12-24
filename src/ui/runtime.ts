@@ -127,10 +127,16 @@ export class NativeInterfaces {
     if (this.closed) return Promise.reject(new Error('Native interfaces are closed'));
     if (this.pending >= 2048) return Promise.reject(new Error('Native interface event queue exceeded'));
     this.pending++;
-    const result = this.chain.then(async () => { this.controller.signal.throwIfAborted(); return operation(); });
+    const result = this.chain.then(async () => {
+      this.controller.signal.throwIfAborted();
+      try { return await operation(); }
+      finally { if (this.pending === 1) this.state.flushLayout(); } // the last queued event leaves a clean layout
+    });
     this.chain = result.catch(error => { this.options.onError?.(error); }).finally(() => { this.pending--; });
     return result;
   }
+  /** Layout after a queued event; left to the drain flush in enqueue() while more events are waiting. */
+  private relayout() { if (this.pending > 1) this.state.deferLayout(); else this.state.relayout(); }
   /** True when no interface event is queued or running and every opened group has run its onLoad. Hosts present frames only
    * then: the original client runs a script to completion inside one cycle, so a half-built component tree (cc_deleteall
    * followed by cc_create...) or a group whose onLoad has not run yet is never drawn. */
@@ -183,13 +189,13 @@ export class NativeInterfaces {
   private async loaded(group: number) {
     await this.state.load(group);
     this.pendingLoads.push(group);
-    this.state.relayout(); this.options.onChange?.();
+    this.relayout(); this.options.onChange?.();
   }
   /** Server IF_OPENTOP / IF_OPENSUB: qj.a -> ot.c(group) runs every onLoad of the group at once, inside the packet handler (later
    * packets of the batch then reach the group's transmit listeners). Only script-driven opens (3111, qj.a(true)) differ. */
   private async loadedNow(group: number) {
     await this.state.load(group);
-    this.state.relayout();
+    this.relayout();
     for (const widget of this.state.all().filter(widget => widget.id >>> 16 === group)) await this.hook(widget,0);
     this.options.onChange?.();
   }
@@ -238,7 +244,7 @@ export class NativeInterfaces {
     if (old === undefined) return;
     this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent);
     this.closeGroupDeferred(old);
-    this.state.relayout(); this.options.onChange?.();
+    this.relayout(); this.options.onChange?.();
   }
   /** Key event for every live widget with an onKey listener (1419): `keyCode` for key presses, `keyChar` for typed characters. */
   keyEvent(keyCode: number, keyChar: number) {
@@ -254,6 +260,7 @@ export class NativeInterfaces {
   /** Used by the host after a viewport/layout-mode change; resize listeners are queued, never re-enter the VM. */
   resize(width: number, height: number) {
     return this.enqueue(async () => {
+      this.state.flushLayout();
       const before = new Map(this.liveWidgets().map(widget => [widget,[widget.layout.width,widget.layout.height]]));
       this.state.resize(width,height);
       for (const [widget,size] of before) if (widget.layout.width !== size[0] || widget.layout.height !== size[1]) await this.hook(widget,1427,{},1);
@@ -292,7 +299,7 @@ export class NativeInterfaces {
       }
       for (const [widget,timer] of timers) await this.invoke(widget,timer);
       for (const [widget,command] of transmits) await this.hook(widget,command);
-      this.state.relayout(); this.options.onChange?.();
+      this.relayout(); this.options.onChange?.();
     }).finally(() => { this.tickPending = false; });
   }
   /** Static support probe (rs623 audit): true when some command family accepts the opcode. Runs on a dummy stack. */
@@ -327,7 +334,7 @@ export class NativeInterfaces {
         case ServerOp.IfCloseSub: { this.subChanged = true; counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
         case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
         // W14: signed add16 x, u16 counter, inverse32 id, signed le16 y: absolute offsets, both alignment modes reset (deferred state 11)
-        case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.state.relayout(); this.state.changed(widget); break; }
+        case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.relayout(); this.state.changed(widget); break; }
         case ServerOp.IfSetEvents: {
           const id = r.inverse32(), settings = r.i32(), from = sentinel(r.add16()); counter(r.addLe16()); const to = sentinel(r.add16());
           if (from > to) throw new Error('Invalid native widget event range');
@@ -378,7 +385,7 @@ export class NativeInterfaces {
         default: await applyExtraUiPacket({ state: this.state, closeGroup: group => this.closeGroup(group), counter, eventParams: this.eventParams }, opcode, body); r.take(r.remaining); break;
       }
       if (r.remaining) throw new Error(`Native interface packet ${opcode} has ${r.remaining} trailing bytes`);
-      this.state.relayout(); this.options.onChange?.(); return true;
+      this.relayout(); this.options.onChange?.(); return true;
     });
   }
   close() { if (this.closed) return; this.closed = true; this.controller.abort(new Error('Native interface session closed')); this.state.reset(); this.masks.clear(); this.changes.clear(); }

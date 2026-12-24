@@ -23,5 +23,14 @@ export async function slice(budgetMs = budget): Promise<void> {
   await macrotask();
   sliceStart = performance.now();
 }
+/**
+ * For work that resumes from many promise continuations at once (hundreds of animated locs becoming ready together): `await slice()` there
+ * checks the clock in every continuation before any of them has worked, so none yields. This returns nothing while the task is young - the
+ * caller then works at once, with no await in between - and a promise for a fresh task when the budget is used up.
+ */
+export function turn(budgetMs = budget): Promise<void> | undefined {
+  if (performance.now() - sliceStart < budgetMs) return undefined;
+  return macrotask().then(() => { sliceStart = performance.now(); });
+}
 /** Marks the start of a fresh task for callers that begin work outside `slice` (network callbacks etc.). */
 export function sliceReset() { sliceStart = performance.now(); }

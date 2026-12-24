@@ -1,7 +1,7 @@
 /** GPU side of the HD water (see water.ts): the 3D normal volume and the sky reflection cube of the current region environment. */
 import type { TextureAtlas } from './textures.ts';
 import { WATER_DEPTH, WATER_SIZE } from './water.ts';
-import { waterLumVolume } from './waterNoise.ts';
+import { waterLumVolumeSliced } from './waterNoise.ts';
 
 /** Sky materials of the title scene's region record; the sky cube of regions without a record of their own uses them too (the client's world default `qga.G` comes from a cache table not decoded here). */
 export const DEFAULT_SKY = [682, 683, 684, 685, 686, 687];
@@ -39,11 +39,10 @@ export class WaterResources {
     gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 1, gl.RGBA8, CUBE, CUBE);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_CUBE_MAP, w, gl.CLAMP_TO_EDGE);
-    // 80 ms of noise + 60 ms of normals, once, off the constructor's frame
-    setTimeout(() => {
+    // ~100 ms of noise, once per page, spread over time slices
+    void waterLumVolumeSliced().then(data => {
       // ap / nn sample the LUMINANCE_ALPHA volume hi.A (bs: ridged noise, luminance = alpha = v * 3 >> 5); the em/dca normal volume
       // (kw.Db -> wca.j, water.ts) is not used: dca.b() is false (shader 8 -> ap) and em (shader 9) has no material in the 623 cache
-      const data = waterLumVolume();
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.normals);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // 2-byte texels: rows of the small mips are not 4-byte aligned
       let level: Uint8Array = data;
@@ -53,7 +52,7 @@ export class WaterResources {
       }
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       this.ready = true;
-    }, 0);
+    });
   }
 
   private table?: WebGLTexture;

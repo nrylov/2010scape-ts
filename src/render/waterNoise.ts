@@ -7,6 +7,7 @@
  * counts are masked with `& 31` exactly as the JVM does (all obfuscated counts reduce to
  * 12, except bs's output shift (5), wm's (12/4/1)).
  */
+import { slice } from '../scene/sched.ts';
 import { JavaRandom } from './texgen/JavaRandom';
 
 const W = 128;   // x samples (n2 in bf.a)
@@ -72,7 +73,7 @@ interface Core {
  * bf.a(128, 16, 0, 128): iterate z (16 slices) -> y (128) -> x (128) -> octaves.
  * `a` receives (octave, noise) (fv.a / wm.a), `c` ends a sample (fv.c / wm.c).
  */
-function run(core: Core, a: (oct: number, noise: number) => void, c: () => void): void {
+function* run(core: Core, a: (oct: number, noise: number) => void, c: () => void): Generator<void, void> {
   const { octaves: j, g, n, k } = core;
   const f = permutation(core.seed);
   const b = new Int16Array(j);
@@ -141,6 +142,7 @@ function run(core: Core, a: (oct: number, noise: number) => void, c: () => void)
         c();
       }
     }
+    yield; // one z slice done: a caller may hand the main thread back
   }
 }
 
@@ -152,13 +154,27 @@ function run(core: Core, a: (oct: number, noise: number) => void, c: () => void)
  * by bs.a and are equal: (v*3)>>5 where v in 0..255 is the clamped fractal sum.
  */
 export function waterLumVolume(): Uint8Array {
+  const g = lumVolume();
+  for (;;) { const r = g.next(); if (r.done) return r.value; }
+}
+
+let sliced: Promise<Uint8Array> | undefined;
+/** The same bytes, computed one z slice per time slice (~100 ms of noise in one piece was a dropped-frame hitch at world entry) and once per page. */
+export function waterLumVolumeSliced(): Promise<Uint8Array> {
+  return sliced ??= (async () => {
+    const g = lumVolume();
+    for (;;) { await slice(); const r = g.next(); if (r.done) return r.value; }
+  })();
+}
+
+function* lumVolume(): Generator<void, Uint8Array> {
   const out = new Uint8Array(W * H * D * 2);
   // fv(8, 5, 8, 8, 2, 0.1f, 0.55f, 3.0f)
   const s = Math.trunc(Math.fround(4096 * Math.fround(0.55)));
   const t = Math.trunc(Math.fround(4096 * 3.0));
   const D0 = Math.trunc(4096.0 * Math.pow(0.5, -Math.fround(0.1)));
   let p = 0, B = 0, w = D0, x = 0, v = 0;
-  run({ seed: 8, octaves: 5, g: 8, n: 8, k: 2 }, (oct, n4) => {
+  yield* run({ seed: 8, octaves: 5, g: 8, n: 8, k: 2 }, (oct, n4) => {
     const ab = n4 < 0 ? -n4 : n4;
     if (oct === 0) {
       p = s - ab;
@@ -197,7 +213,7 @@ export function waterLumVolume2(): Uint8Array {
   const r = new Int32Array(5);
   for (let i = 0; i < 5; i++) r[i] = (Math.trunc(4096.0 * Math.pow(f2, i)) << 16) >> 16;
   let s = 0, p = 0;
-  run({ seed: 12, octaves: 5, g: 16, n: 2, k: 2 }, (oct, n4) => {
+  for (const _ of run({ seed: 12, octaves: 5, g: 16, n: 2, k: 2 }, (oct, n4) => {
     s = (s + (Math.imul(r[oct], n4) >> 12)) | 0;
   }, () => {
     s = Math.abs(s);
@@ -208,6 +224,6 @@ export function waterLumVolume2(): Uint8Array {
     out[p * 2 + 1] = by & 0xff;
     p++;
     s = 0;
-  });
+  })) { /* all slices at once */ }
   return out;
 }

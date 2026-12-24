@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { waterLumVolume, waterLumVolume2 } from '../src/render/waterNoise';
+import { waterLumVolume, waterLumVolume2, waterLumVolumeSliced } from '../src/render/waterNoise';
 
 function stats(a: Uint8Array, off: number) {
   let min = 255, max = 0, sum = 0, n = 0;
@@ -16,6 +16,12 @@ test('waterLumVolume shape, determinism, range', () => {
   expect(l.max).toBeGreaterThan(l.min);
   for (let i = 0; i < a.length; i += 2) expect(a[i]).toBe(a[i + 1]);
   console.log('water1 lum', l);
+});
+
+test('the time-sliced volume has the same bytes and is computed once', async () => {
+  const a = await waterLumVolumeSliced();
+  expect(Buffer.from(a).equals(Buffer.from(waterLumVolume()))).toBe(true);
+  expect(await waterLumVolumeSliced()).toBe(a);
 });
 
 test('waterLumVolume2 shape, determinism, range', () => {

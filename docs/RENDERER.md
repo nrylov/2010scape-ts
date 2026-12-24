@@ -83,6 +83,17 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   material textures byte-identical to the main-thread path; `tests/worker-pixels.ts` (dev server): rendered frames of three places pixel-identical.
 - Timing counters: `__scene.workerStats` (build/worker/io/tex/upload ms), `__scene.pool.stats`, `pool.prof` (per worker prof.ts buckets).
 
+## Frame hitches (world entry and teleports)
+Rules that came out of profiling (`tests/popin-bench.ts --hitches`; Chromium's CPU profiler names the functions, WebKit is what counts):
+- Interface layout is a whole-tree pass: queued interface events lay out once when the queue drains (`InterfaceState.deferLayout`), not once
+  per server packet (a login was ~3900 passes, ~1.8 s of CPU).
+- The water noise volume (~100 ms) is computed one z slice per time slice, once per page (`waterLumVolumeSliced`).
+- Minimap tiles are read back through a pixel buffer after a fence; a direct `readPixels` waited for the whole GPU queue.
+- Work that resumes from many promise continuations at once (animated locs whose shared model just arrived) must use `turn()`, not
+  `await slice()`: with `slice()` every continuation checks the clock before any has worked, so none yields.
+popin-bench at 60 ms round trip, three runs each, frames over 50 ms: cold 7 / 5 / 11 (worst 238 ms) -> 3 / 3 / 6 (worst 109 ms), warm
+4 / 5 / 9 (worst 211 ms) -> 3 / 3 / 5 (worst 121 ms). What is left is mostly GPU upload and first-time decoding at entry.
+
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).
 - Locs: all shapes (walls 0-3, wall decorations 4-8 incl. displacement/mirroring, diagonal 9, objects 10/11, roofs 12+, floor decoration 22), recolour/retexture, scale/offset, multi-state locs at var state 0, classic vertex lighting, contour-ground type 1, render-type 2/3 faces hidden, alpha faces in a second pass.
