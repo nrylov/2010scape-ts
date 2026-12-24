@@ -17,6 +17,8 @@ import type { PickLocRaw } from '../pick/types.ts';
 export interface BuildState {
   key?: readonly number[];
   live: [string, LiveLoc][];
+  /** locs of the neighbouring squares that darken this one's ground (SceneData.borderOccluders) */
+  border: Placement[];
   dyn?: { terrains: [number, Terrain][]; placements?: Placement[] };
   varps: ReadonlyMap<number, number>;
   varbits: ReadonlyMap<number, number>;

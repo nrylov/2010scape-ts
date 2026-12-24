@@ -70,7 +70,7 @@ test.skipIf(!reachable)('worker build output and textures are byte-identical to 
     if (first) for (const d of [main, viaWorker]) d.setLive({ ...first, removed: true });
     const m = await main.buildSquare(sx, sy, level);
     const ref = m.totalVertices ? await bucketIntoCells(m.data, m.opaqueVertices, m.totalVertices, m.tags) : undefined;
-    const state: BuildState = { key: keys.get((sx << 8) | sy), live: viaWorker.liveEntries(sx, sy), dyn: undefined, varps, varbits, animForce: [], shadows: true, underwaterScene: true, shadowLight: main.shadowLight, materials: true };
+    const state: BuildState = { key: keys.get((sx << 8) | sy), live: viaWorker.liveEntries(sx, sy), border: await viaWorker.borderOccluders(sx, sy), dyn: undefined, varps, varbits, animForce: [], shadows: true, underwaterScene: true, shadowLight: main.shadowLight, materials: true };
     const { result: r } = await pool.build(client, sx, sy, level, state);
     installBuild(viaWorker, r);
     expect(!!r.mesh).toBe(!!ref);

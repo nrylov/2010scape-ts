@@ -64,7 +64,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   d.shadows = s.shadows; d.underwaterScene = s.underwaterScene; d.shadowLight = s.shadowLight;
   d.animForce.clear(); for (const f of s.animForce) d.animForce.add(f);
   d.setLiveEntries(m.sx, m.sy, s.live);
-  d.setDynamicInputs(s.dyn, m.sx, m.sy);
+  d.setDynamicInputs(s.dyn, m.sx, m.sy); d.borderInput = s.border;
   await d.prefetch(m.sx, m.sy, m.sx, m.sy); await d.syncTerrain(m.sx, m.sy, m.sx, m.sy);
   await d.warmModels(m.sx, m.sy, m.level); // the I/O part (definitions, models), timed apart from the meshing
   const tIo = performance.now();

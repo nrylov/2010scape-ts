@@ -29,7 +29,8 @@ export interface StreamRebuild {
   templates?: readonly (number | null)[];
 }
 export interface StreamSource { x: number; y: number; plane: number; lastRebuild?: StreamRebuild; readonly varps: ReadonlyMap<number, number>; readonly varbits: ReadonlyMap<number, number>; }
-type Task = { kind: 'build' | 'rebuild'; sx: number; sy: number; level: number };
+/** `relight`: a rebuild only because a neighbouring square's locs became readable (ground occlusion across the edge) */
+type Task = { kind: 'build' | 'rebuild'; sx: number; sy: number; level: number; relight?: boolean };
 const tkey = (level: number, sx: number, sy: number) => (level << 16) | (sx << 8) | sy;
 
 export interface StreamStats { window: number[]; built: number; evicted: number; rebuilt: number; composed: number; failed: number; maxTaskMs: number; lastBuildMs: number; queue: number; sqLoaded: number; lastEvent: string; }
@@ -237,7 +238,8 @@ export class RegionStreamer {
     }
     const target = new Set(squares);
     // evict what left the window
-    this.target = target;
+    const entered = squares.filter(sq => !this.target.has(sq) || changedDyn.includes(sq));
+    this.target = target; data.window = target;
     for (const sq of [...this.known]) if (!target.has(sq)) this.drop(sq);
     for (const sq of changedDyn) if (this.known.has(sq)) this.onSquare?.(sq >> 8, sq & 255, 'removed'); // same square, new contents
     // inputs of the new squares: loc files, terrain of the squares and their one-square ring (blending, heights)
@@ -260,10 +262,25 @@ export class RegionStreamer {
     this.applied = rb; this.pump();
     if (far.length && token === this.windowToken && !RegionStreamer.nearOnly) { await load(far); this.queueSquares(far, changedDyn); }
     this.loadInputs = load;
+    await this.relight(entered, new Set(squares.filter(sq => !entered.includes(sq))));
     // drop decode caches outside the window ring
     for (const sq of data.cachedSquareKeys()) if (!need.has(sq) && !sources.has(sq) && !target.has(sq)) data.evictSquare(sq >> 8, sq & 255);
     this.stats.window = squares.slice(); this.stats.lastEvent = `window ${rb?.dynamic ? 'dynamic' : 'normal'} ${squares.length} squares (${near.length} near) in ${(performance.now() - t0).toFixed(0)}ms`;
     this.pump();
+  }
+  /** Squares meshed before a neighbour entered the window lack the occlusion of its locs along the shared edge: mesh their affected levels again. */
+  private async relight(entered: number[], stayed: ReadonlySet<number>) {
+    const data = this.scene.data, near = new Set<number>();
+    for (const sq of entered) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const n = (((sq >> 8) + dx) << 8) | ((sq & 255) + dy); if (stayed.has(n) && this.known.has(n)) near.add(n); }
+    for (const sq of near) {
+      const sx = sq >> 8, sy = sq & 255, levels = new Set<number>();
+      for (const p of await data.borderOccluders(sx, sy)) if (entered.includes(((p.x >> 6) << 8) | (p.y >> 6))) levels.add(data.levelOf(p.plane, p.x, p.y));
+      for (const level of levels) {
+        const k = tkey(level, sx, sy);
+        if (this.gone(sq) || this.queue.has(k) || !this.current.has(k) && !this.scene.hasSquare(sx, sy, level)) continue; // empty, or a queued build that will see the neighbour
+        this.forced.add(k); this.enqueue({ kind: 'rebuild', sx, sy, level, relight: true });
+      }
+    }
   }
   private queueSquares(squares: number[], changedDyn: number[]) {
     const scene = this.scene;
@@ -280,7 +297,7 @@ export class RegionStreamer {
   // ---- queue ---------------------------------------------------------------------------------------------------
   private enqueue(t: Task) {
     const k = tkey(t.level, t.sx, t.sy), old = this.queue.get(k);
-    if (old?.kind === 'rebuild') return;
+    if (old?.kind === 'rebuild') { if (!t.relight) old.relight = false; return; }
     this.queue.set(k, t);
   }
   /**
@@ -290,7 +307,7 @@ export class RegionStreamer {
    */
   private priority(t: Task): number {
     const w = this.src, d = squareDistance(t.sx, t.sy, w.x, w.y);
-    if (t.kind === 'rebuild') return d * 0.001;
+    if (t.kind === 'rebuild') return t.relight ? 5 + d * 0.01 : d * 0.001; // relight: after the squares in view, before the rest
     const lv = Math.abs(t.level - w.plane);
     if (d <= this.radius()) return 1 + d * 0.01 + (t.level === 0 ? 0 : 0.5 + lv * 0.1);
     const cx = t.sx * 64 + 32 - w.x, cy = t.sy * 64 + 32 - w.y, cl = Math.hypot(cx, cy) || 1;

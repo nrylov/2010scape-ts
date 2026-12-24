@@ -115,6 +115,11 @@ export interface LiveLoc { id: number; x: number; y: number; plane: number; shap
 /** Loc replacement classes: one wall, one decoration set, one diagonal, one object, one roof per shape, one floor decoration per tile (client loc layers). */
 export const locClass = (shape: number): number => shape <= 3 ? 0 : shape <= 8 ? 1 : shape === 9 ? 2 : shape <= 11 ? 3 : shape;
 
+/** loc shapes that darken the ground under them (walls 0, 1, 3 and scenery 10, 11) */
+const occludes = (shape: number): boolean => shape === 0 || shape === 1 || shape === 3 || shape === 10 || shape === 11;
+/** farthest origin tile west / south of a square whose footprint can still reach its edge */
+const OCCLUDER_REACH = 17;
+
 export interface LocMesh {
   // face corner arrays in RS coordinates (x east, y down, z north)
   x: Float32Array; y: Float32Array; z: Float32Array; // 3 per face
@@ -555,10 +560,7 @@ export class SceneData {
     const materials = this.options.materials;
 
     // --- loc occlusion + loc meshes
-    const occlusion = new Float32Array(66 * 66); // tiles (ox-1 .. ox+64)
-    const occIndex = (x: number, y: number) => (x - ox + 1) * 66 + (y - oy + 1);
-    const setOcc = (x: number, y: number, v: number) => { if (x >= ox - 1 && x <= ox + 64 && y >= oy - 1 && y <= oy + 64) occlusion[occIndex(x, y)] = v; };
-    const getOcc = (x: number, y: number) => (x >= ox - 1 && x <= ox + 64 && y >= oy - 1 && y <= oy + 64 ? occlusion[occIndex(x, y)] : 0);
+    const getOcc = this.bedOf ? () => 0 : await this.locOcclusion(sx, sy, plane); // the bed's colours come from bedTint
 
     interface Prepared { p: Placement; type: LocType; level: number; heightPlane: number; }
     const prepared: Prepared[] = [], deps: LocDep[] = [];
@@ -589,22 +591,14 @@ export class SceneData {
         const m = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
         draw.push({ q, mesh: m, px, pz, py: centerHeight, type: modelType, rotation, contour: contourSpec(lt, this.contourHeights(hp), px, centerHeight, pz) });
       };
-      const occ = (x: number, y: number, v: number) => setOcc(x, y, v);
       if (shape === 22) add(22, rot, tileCx, tileCz);
       else if (shape === 10 || shape === 11) {
         add(10, shape === 10 ? rot : rot + 4, p.x * TILE + sizeX * 64, p.y * TILE + sizeY * 64);
-        if (lt.clipped) {
-          const m = draw[draw.length - 1].mesh;
-          let o = 15; if (m) o = Math.min(30, (m.radius / 4) | 0);
-          for (let x = p.x; x <= p.x + sizeX; x++) for (let y = p.y; y <= p.y + sizeY; y++) if (o > getOcc(x, y)) setOcc(x, y, o);
-        }
       } else if (shape >= 12) add(shape, rot, tileCx, tileCz);
       else if (shape === 0) {
         add(0, rot, tileCx, tileCz);
-        if (lt.clipped) { if (rot === 0) { occ(p.x, p.y, 50); occ(p.x, p.y + 1, 50); } else if (rot === 1) { occ(p.x, p.y + 1, 50); occ(p.x + 1, p.y + 1, 50); } else if (rot === 2) { occ(p.x + 1, p.y, 50); occ(p.x + 1, p.y + 1, 50); } else { occ(p.x, p.y, 50); occ(p.x + 1, p.y, 50); } }
       } else if (shape === 1 || shape === 3) {
         add(shape, rot, tileCx, tileCz);
-        if (lt.clipped) { if (rot === 0) occ(p.x, p.y + 1, 50); else if (rot === 1) occ(p.x + 1, p.y + 1, 50); else if (rot === 2) occ(p.x + 1, p.y, 50); else occ(p.x, p.y, 50); }
       } else if (shape === 2) { add(2, rot + 4, tileCx, tileCz); add(2, (rot + 1) & 3, tileCx, tileCz); }
       else if (shape === 9) add(9, rot, tileCx, tileCz);
       else if (shape === 4) add(4, rot, tileCx, tileCz);
@@ -712,6 +706,52 @@ export class SceneData {
     const opaqueCount = opaque.count, alphaCount = alpha.count;
     opaque.release(); alpha.release();
     return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
+  }
+
+  /** squares whose locs may be read as neighbours (the streamer's window); undefined: only those already read */
+  window?: ReadonlySet<number>;
+  /** worker builds: the border occluders the main thread read (the worker has no keys of the neighbours) */
+  borderInput?: Placement[];
+  /** Static locs of the 8 neighbours that can darken ground vertices of square (sx, sy); see locOcclusion. */
+  async borderOccluders(sx: number, sy: number): Promise<Placement[]> {
+    const ox = sx * 64, oy = sy * 64, jobs: Promise<Placement[]>[] = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const k = ((sx + dx) << 8) | (sy + dy); if (!dx && !dy) continue;
+      if (this.window ? this.window.has(k) : this.placementsCache.has(k) || this.dynPlacements.has(k)) jobs.push(this.placements(sx + dx, sy + dy));
+    }
+    return (await Promise.all(jobs)).flat().filter(p => occludes(p.shape) && p.x >= ox - OCCLUDER_REACH && p.x <= ox + 65 && p.y >= oy - OCCLUDER_REACH && p.y <= oy + 65);
+  }
+  /**
+   * Ground occlusion by locs (js.a -> sm.a(x, y, v), the maximum per corner): walls 50, scenery radius / 4 up to 30, or 15 when it is animated or
+   * multi-state. The original fills one grid for the whole scene from the map's own locs before it lights the ground (sm.BA), so locs of the
+   * neighbouring squares count (without them the ground colour jumps along the square's edge) and later loc changes do not.
+   */
+  private async locOcclusion(sx: number, sy: number, plane: number): Promise<(x: number, y: number) => number> {
+    const N = 67, x0 = sx * 64 - 1, y0 = sy * 64 - 1, grid = new Uint8Array(N * N); // the blur reads one corner beyond the square's 65 x 65
+    const inside = (x: number, y: number) => x >= x0 && x < x0 + N && y >= y0 && y < y0 + N;
+    const set = (x: number, y: number, v: number) => { if (inside(x, y)) { const i = (x - x0) * N + y - y0; if (v > grid[i]) grid[i] = v; } };
+    const list = [...(await this.placements(sx, sy)).filter(p => occludes(p.shape)), ...(this.borderInput ?? await this.borderOccluders(sx, sy))].filter(p => this.visibleOnPlane(p, plane));
+    const types = new Map<number, LocType | undefined>();
+    await limited([...new Set(list.map(p => p.id))], this.fanOut, async id => { types.set(id, await this.locType(id)); });
+    const hits: { p: Placement; lt: LocType; w: number; h: number }[] = [];
+    for (const p of list) {
+      const lt = types.get(p.id); if (!lt?.clipped) continue;
+      const turned = (p.rotation & 1) === 1, w = turned ? lt.sizeY : lt.sizeX, h = turned ? lt.sizeX : lt.sizeY;
+      if (p.x + Math.max(w, 1) >= x0 && p.y + Math.max(h, 1) >= y0) hits.push({ p, lt, w, h });
+    }
+    const still = (lt: LocType) => !lt.transforms && lt.seqId < 0;
+    await this.warmModels(sx, sy, plane, hits.filter(o => o.p.shape >= 10 && still(o.lt)).map(o => o.p));
+    for (const { p, lt, w, h } of hits) {
+      const r = p.rotation, { x, y } = p;
+      if (p.shape >= 10) {
+        const m = still(lt) ? this.locMesh(lt, 10, p.shape === 10 ? r : r + 4) : null, v = m ? Math.min(30, (m.radius / 4) | 0) : 15;
+        for (let i = x; i <= x + w; i++) for (let j = y; j <= y + h; j++) set(i, j, v);
+      } else if (p.shape === 0) {
+        if (r === 0) { set(x, y, 50); set(x, y + 1, 50); } else if (r === 1) { set(x, y + 1, 50); set(x + 1, y + 1, 50); }
+        else if (r === 2) { set(x + 1, y, 50); set(x + 1, y + 1, 50); } else { set(x, y, 50); set(x + 1, y, 50); }
+      } else if (r === 0) set(x, y + 1, 50); else if (r === 1) set(x + 1, y + 1, 50); else if (r === 2) set(x + 1, y, 50); else set(x, y, 50);
+    }
+    return (x, y) => (inside(x, y) ? grid[(x - x0) * N + y - y0] : 0);
   }
 
   private visibleOnPlane(p: Placement, plane: number): boolean { return this.levelOf(p.plane, p.x, p.y) === plane; }

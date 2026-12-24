@@ -48,7 +48,7 @@ describe('lean square streaming', () => {
     const k = (sx: number, sy: number) => (sx << 8) | sy;
     const data = {
       options: {} as Record<string, unknown>, dynamicMode: false, terrainSync: new Map<number, unknown>(), locDeps: new Map(),
-      placements: async () => [], terrain: async (sx: number, sy: number) => ({ sx, sy }), cachedSquareKeys: () => [], evictSquare() {},
+      placements: async () => [], terrain: async (sx: number, sy: number) => ({ sx, sy }), cachedSquareKeys: () => [], evictSquare() {}, borderOccluders: async (): Promise<unknown[]> => [], levelOf: (plane: number) => plane,
       liveSignature: () => '', liveEntries: (sx: number, sy: number) => live.get(k(sx, sy)) ?? [], setLiveEntries: (sx: number, sy: number, l: [string, unknown][]) => { live.set(k(sx, sy), l); },
     };
     const scene = {

@@ -119,6 +119,9 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   different, larger model; the shadow raster itself matches ji.a(tm) / ki), darker ref road along Draynor's houses (shadow/occlusion), grass
   local contrast ~20 % lower in ours (tufts), and a raised textured mound beside the Draynor road (around 3106-3110, 3257-3266) that the
   reference does not draw; the decoded plane-0 heights there contain isolated -480 spikes between -240 neighbours (cause not found yet).
+- Ground occlusion (`SceneData.locOcclusion`, js.a / sm.a): one grid for the whole scene in the original, so a square also reads the static locs of its
+  neighbours in the window (`borderOccluders`; the main thread sends them to the workers), and `RegionStreamer.relight` re-meshes a square whose
+  neighbour enters later. Without it the ground colour jumped along map-square edges (x = 3072 beside the Draynor market).
 - Atlas paging (`render/textures.ts`): vertices carry the global material id (+1); an R32F map texture (`u_layerMap`) resolves id -> layer in the shader.
   512 layers, per-batch pins (`prepare(data, batchKey)` / `release`), least-recently-prepared unpinned layers are evicted when a new material needs one,
   a full atlas of pinned layers leaves the material untextured (counter `overflow`). Generation stays time-sliced through the atlas queue.
