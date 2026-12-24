@@ -25,6 +25,8 @@ export interface SceneCache {
   files(archive: number, group: number, xteaKey?: readonly number[]): Promise<Map<number, Uint8Array>>;
   /** puts a group's raw container into the persistent store without decoding it (CacheRepository.prefetch) */
   prefetch?(archive: number, group: number): Promise<void>;
+  /** the stored raw container, without keeping it in memory; undefined when nothing can be stored (CacheRepository.raw) */
+  raw?(archive: number, group: number): Promise<Uint8Array | undefined>;
   /** raw-container transport for the scene workers (CacheRepository.remote); absent = meshing stays on the main thread */
   remote?(): { source: import('../cache/repository.ts').GroupSource; key: import('../cache/repository.ts').PublicKey; store?: import('../cache/store.ts').GroupStore };
 }

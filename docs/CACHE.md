@@ -87,6 +87,13 @@ frame bases of a frame set, a spot animation's sequence and model. The wearable-
 seconds after the world is up. `bun tests/popin-bench.ts --dist=<build> --relay=<scratch relay> [--rtt=60] [--stages] [--hitches]` measures
 announce-to-model times (WebKit).
 
+## Spell and ammunition graphics
+`src/effects/prefetch.ts` downloads everything any spot animation / projectile needs into the persistent store, starting 6 s after world entry:
+4437 groups, ~5 MB, about 27 s at 60 ms round trip, ids taken alternately from both ends. Nothing is decoded into memory and it does nothing
+without a persistent store (the first use then still costs its round trips). WebKit, 26 spell / arrow graphics, cold cache, 60 ms round trip,
+time until the model can be drawn: before p50 131 ms / max 318 ms; after the prefetch finished p50 6 ms / max 28 ms (10 s after entry, while
+it still runs: p50 4 / max 106).
+
 ## Not done / limits
 
 - The cache fills on demand (what you play); there is no background download of the whole 173 MB cache (an opt-in prefetch would be the next step).

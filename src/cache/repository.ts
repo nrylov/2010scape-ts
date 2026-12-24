@@ -113,10 +113,12 @@ export class CacheRepository {
   /** and at most this many groups (interface groups are tiny: the game frame alone touches ~900 of them; the byte limit is what bounds memory) */
   static groupCountLimit = 256;
   /** Puts the raw container into the persistent store (nothing is decoded or kept in memory); no-op without a store. */
-  async prefetch(archive: number, group: number): Promise<void> {
-    if (!this.store || this.storeStalled) return;
-    const entry = (await this.table(archive)).groups.get(group); if (!entry) return;
-    await this.fetchRaw(archive, group, entry);
+  async prefetch(archive: number, group: number): Promise<void> { await this.raw(archive, group); }
+  /** The verified raw container of a group, stored but not kept in memory; undefined without a (working) persistent store. */
+  async raw(archive: number, group: number): Promise<Uint8Array | undefined> {
+    if (!this.store || this.storeStalled) return undefined;
+    const entry = (await this.table(archive)).groups.get(group);
+    return entry && this.fetchRaw(archive, group, entry);
   }
   private fetchRaw(archive: number, group: number, entry: { crc: number; version: number; whirlpool?: Uint8Array | null }) {
     const failed = () => new Error(`Cache group ${archive}:${group} checksum failed`);

@@ -90,7 +90,7 @@ async function boot() {
   // group requests started/finished: the real progress of the login interface load (sprites, fonts, scripts, interface groups)
   const fetches = { started: 0, done: 0 };
   const files = (a: number, g: number, k?: readonly number[]) => { fetches.started++; const r = repo.files(a, g, k); r.then(() => fetches.done++, () => fetches.done++); return r; };
-  const cache = { files, table: (a: number) => repo.table(a), prefetch: (a: number, g: number) => repo.prefetch(a, g), remote: () => repo.remote() } satisfies ScriptCache & SceneCache;
+  const cache = { files, table: (a: number) => repo.table(a), prefetch: (a: number, g: number) => repo.prefetch(a, g), raw: (a: number, g: number) => repo.raw(a, g), remote: () => repo.remote() } satisfies ScriptCache & SceneCache;
   (window as any).__cache = cache;
   // fc.o..fc.s: the loading screens (archives 32/33/13); until they are ready the AWT bar is shown
   try { overlay.useScreens(await LoadingScreens.load(cache)); } catch (e) { console.warn('loading screens unavailable, plain loading bar kept', e); }

@@ -1,4 +1,5 @@
 import type { Session } from './game/session.ts';
+import { prefetchSpotAssets } from './effects/prefetch.ts';
 import type { ScriptCache } from './ui/script.ts';
 import { Huffman, decodeText } from './game/shared/huffman.ts';
 import { Reader, Writer } from './game/shared/binary.ts';
@@ -454,8 +455,18 @@ export class GameView {
     await this.ensureRegion();
     // the first worn item (another player, or wielding) needs the wearable list, i.e. every item group: fetch it once the scene is up
     this.wearablesTimer = window.setTimeout(() => scene.actors.prefetchWearables(), 4000);
+    // spell and ammunition graphics, so a first cast is not invisible while its model downloads
+    this.spotTimer = window.setTimeout(() => void this.prefetchSpots(), 6000);
   }
   private wearablesTimer?: number;
+  private spotTimer?: number;
+  private disposed = false;
+  private async prefetchSpots() {
+    const c = this.cache, raw = c.raw?.bind(c); if (!raw) return;
+    const stats = (window as any).__spotPrefetch = { spots: 0, groups: 0, ms: 0 }, t0 = performance.now();
+    try { await prefetchSpotAssets({ table: a => c.table(a), raw }, () => this.disposed, 8, stats); stats.ms = Math.round(performance.now() - t0); }
+    catch (e) { console.debug('spot animation prefetch stopped', (e as Error).message); }
+  }
   // ---- loading screen (src/scene/gate.ts: black for the first scene, a small box over the last picture for a new place, nothing while walking) ----
   private loadingEl?: HTMLDivElement;
   readonly gate = new LoadingGate();
@@ -680,5 +691,5 @@ export class GameView {
     getAudio()?.setListener(w.x, w.y, w.plane);
     this.hud.textContent = `tile ${w.x},${w.y} plane ${w.plane}` + (this.typing ? '   [typing: Enter sends]' : '   [Enter to chat]');
   }
-  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.ambient?.dispose(); this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); clearTimeout(this.wearablesTimer); window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
+  dispose() { if (pathingHost() === this.pathing) setPathingHost(undefined); this.pluginHost.dispose(); const audio = getAudio(); if (audio) { audio.onMusicFinished = undefined; audio.clearPending(); } this.ambient?.dispose(); this.scene?.dispose(); this.off2?.(); this.sceneCanvas.remove(); this.off(); this.offPackets(); window.removeEventListener('resize', this.onResize); document.removeEventListener('fullscreenchange', this.onFullscreen); clearTimeout(this.reportTimer); clearTimeout(this.wearablesTimer); clearTimeout(this.spotTimer); this.disposed = true; window.removeEventListener('mousemove', this.onMouseMove, true); window.removeEventListener('keydown', this.onKeyDown, true); window.removeEventListener('keyup', this.onKeyUp, true); this.hud.remove(); this.overhead.dispose(); this.hints.dispose(); this.effects?.dispose(); this.cross.dispose(); this.hitsplats.dispose(); this.headIcons.dispose(); this.consoleView.dispose(); this.ui.dispose(); }
 }

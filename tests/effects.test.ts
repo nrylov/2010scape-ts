@@ -95,3 +95,27 @@ describe('animated-alpha spot models are drawn in both passes (Turmoil lightning
     expect(calls).toEqual([[0, 3], [3, 3]]);
   });
 });
+
+describe('spot-animation asset prefetch', () => {
+  test('stores each model once, taking spot ids alternately from both ends, and stops when told', async () => {
+    const { prefetchSpotAssets } = await import('../src/effects/prefetch.ts');
+    // uncompressed containers: [0, u32 length, payload]
+    const container = (payload: number[]) => Uint8Array.from([0, 0, 0, 0, payload.length, ...payload]);
+    const spot = (model: number) => [1, model >> 8, model & 255, 0];
+    const asked: string[] = [];
+    const run = async (stopAfter: number) => {
+      asked.length = 0;
+      const cache = {
+        table: async (a: number) => ({ groups: new Map<number, any>(a === 21 ? [1, 2, 3, 4].map(g => [g, { files: [0] }]) : [10, 11, 12, 13].map(g => [g, { files: [0] }])) }) as any,
+        raw: async (a: number, g: number) => { asked.push(`${a}:${g}`); return a === 21 ? container(spot(9 + g)) : undefined; },
+      };
+      let taken = 0;
+      const stats = await prefetchSpotAssets(cache, () => taken++ >= stopAfter, 1);
+      return { stats, models: asked.filter(k => k.startsWith('7:')) };
+    };
+    const all = await run(99);
+    expect(all.models).toEqual(['7:10', '7:13', '7:11', '7:12']);
+    expect(all.stats.spots).toBe(4);
+    expect((await run(1)).models).toEqual(['7:10']);
+  });
+});
