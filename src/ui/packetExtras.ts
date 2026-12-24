@@ -24,6 +24,7 @@ export async function applyExtraUiPacket(host: ExtraUiHost, op: number, body: Ui
       host.counter(p.counter);
       const w = await state.require(p.hash);
       if (w.type === 0) { // client: only layer widgets scroll, clamped to scrollHeight - height
+        state.layoutChain(w); // a queued packet burst may not have been laid out yet
         const v = Math.max(0, Math.min(p.value, w.scrollHeight - w.layout.height));
         if (w.scrollY !== v) { w.scrollY = v; state.changed(w); }
       }

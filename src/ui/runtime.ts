@@ -334,7 +334,7 @@ export class NativeInterfaces {
         case ServerOp.IfCloseSub: { this.subChanged = true; counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
         case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
         // W14: signed add16 x, u16 counter, inverse32 id, signed le16 y: absolute offsets, both alignment modes reset (deferred state 11)
-        case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.relayout(); this.state.changed(widget); break; }
+        case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.state.changed(widget); break; }
         case ServerOp.IfSetEvents: {
           const id = r.inverse32(), settings = r.i32(), from = sentinel(r.add16()); counter(r.addLe16()); const to = sentinel(r.add16());
           if (from > to) throw new Error('Invalid native widget event range');
