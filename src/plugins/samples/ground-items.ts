@@ -1,4 +1,4 @@
-import type { ConfigOf, ConfigSchema, KeyInfo, MenuBuildInfo, MenuEntry, OverlayGraphics, Plugin, PluginContext, DefView, GroundItemView } from '../api.ts';
+import type { ConfigOf, ConfigSchema, MouseInfo, KeyInfo, MenuBuildInfo, MenuEntry, OverlayGraphics, Plugin, PluginContext, DefView, GroundItemView } from '../api.ts';
 import {
   addToList, buildStacks, colTag, formatQty, inList, judge, labelText, ownershipOk, parseList, removeFromList, stackAlch, stackStore, timerColor, timerOf, timerText, valueBy,
   type ItemInfo, type Ownership, type PriceDisplay, type PriceSource, type Rules, type Stack, type TimerMode,
@@ -67,6 +67,11 @@ export class GroundItemsPlugin implements Plugin {
   private lost = new Map<number, number>();
   private kills: { x: number; y: number; plane: number; tick: number }[] = [];
   private held = false;
+  /** Set by the mobile "Edit ground items" hotkey: + / - buttons beside every nearby item add it to the highlighted / hidden list. */
+  editing = false;
+  private buttons: { x: number; y: number; size: number; list: 'highlighted' | 'hidden'; name: string }[] = [];
+  private canvas?: HTMLCanvasElement;
+  private swallow = false;
   private ctx!: PluginContext;
   now = () => performance.now();
 
@@ -80,7 +85,7 @@ export class GroundItemsPlugin implements Plugin {
     ctx.on('logout', () => { this.timers.clear(); this.ticksSinceLogin = 0; });
     ctx.on('login', () => { this.timers.clear(); this.ticksSinceLogin = 0; });
   }
-  stop() { this.timers.clear(); }
+  stop() { this.timers.clear(); this.editing = false; this.buttons = []; }
 
   // ---- ownership + timers ----
   /** Whether a new ground item is something the local player dropped or looted (so the server's 100 + 300 tick timings apply from now). */
@@ -149,12 +154,24 @@ export class GroundItemsPlugin implements Plugin {
   // ---- drawing ----
   onKeyDown(k: KeyInfo) { if (!k.typing && k.code === this.cfg().hotkey && k.code !== 'None') this.held = true; }
   onKeyUp(k: KeyInfo) { if (k.code === this.cfg().hotkey) this.held = false; }
-  onLogout() { this.held = false; }
+  onLogout() { this.held = false; this.editing = false; this.buttons = []; }
+  onMouse(m: MouseInfo) {
+    if (m.type === 'up' && this.swallow) { this.swallow = false; return true; }
+    if (!this.editing || m.type !== 'down' || m.button !== 0 || m.overUi) return false;
+    const c = this.canvas, r = c?.getBoundingClientRect(); if (!c || !r?.width) return false;
+    const x = (m.x - r.left) * c.width / r.width, y = (m.y - r.top) * c.height / r.height;
+    const hit = this.buttons.find(b => x >= b.x && y >= b.y && x < b.x + b.size && y < b.y + b.size);
+    if (!hit) return false;
+    this.toggle(hit.list, hit.name); this.swallow = true; return true;
+  }
   onRender(g: OverlayGraphics) {
+    this.buttons = [];
     const c = this.cfg(), me = this.ctx.world.player(); if (!me.loggedIn) return;
-    const ctx2 = g.ctx; ctx2.font = '12px Arial, sans-serif'; ctx2.textBaseline = 'alphabetic';
+    const ctx2 = g.ctx; this.canvas = ctx2.canvas;
+    // touch-sized edit buttons: 22 CSS px, in overlay pixels
+    const r = this.editing ? ctx2.canvas.getBoundingClientRect?.() : undefined, size = r?.width ? 22 * ctx2.canvas.width / r.width : 22, step = this.editing ? size + 2 : 14; ctx2.font = '12px Arial, sans-serif'; ctx2.textBaseline = 'alphabetic';
     const timerMode = c.timer as TimerMode, display = c.priceDisplay as PriceDisplay;
-    for (const pile of this.piles(c.range, this.held)) {
+    for (const pile of this.piles(this.editing ? Math.min(c.range, 8) : c.range, this.held || this.editing)) {
       const base = g.tileCenterToScreen(pile.x, pile.y, 30); if (!base) continue;
       let y = base.y;
       for (const row of pile.stacks) {
@@ -164,13 +181,28 @@ export class GroundItemsPlugin implements Plugin {
         this.label(ctx2, text, left + pieW, y, row.color, c.textOutline);
         if (tm && timerMode === 'pie') this.pie(ctx2, left + 6, y - 4, 5, tm.fraction, timerColor(tm));
         else if (tm) this.label(ctx2, ` ${timerText(tm, timerMode)}`, left + w, y, timerColor(tm), c.textOutline);
-        y -= 14;
+        if (this.editing) {
+          const name = row.s.name, top = y - 4 - size / 2;
+          this.editButton(ctx2, { x: left - size - 4, y: top, size, list: 'highlighted', name }, inList(c.highlighted, name));
+          this.editButton(ctx2, { x: left + w + tw + pieW + 4, y: top, size, list: 'hidden', name }, inList(c.hidden, name));
+          ctx2.font = '12px Arial, sans-serif';
+        }
+        y -= step;
       }
       if (c.showTotal && pile.stacks.length > 1) {
         const total = pile.stacks.reduce((n, r) => n + valueBy(c.priceSource as PriceSource, stackStore(r.s), stackAlch(r.s)), 0);
         if (total > 0) { const t = `Total: ${formatQty(total)} gp`; this.label(ctx2, t, base.x - ctx2.measureText(t).width / 2, y, '#ffd24a', c.textOutline); }
       }
     }
+  }
+  private editButton(c: CanvasRenderingContext2D, b: GroundItemsPlugin['buttons'][number], on: boolean) {
+    this.buttons.push(b);
+    const plus = b.list === 'highlighted', m = b.size / 2, a = b.size * 0.25;
+    c.fillStyle = on ? (plus ? '#7a3fb0' : '#8c2f22') : 'rgba(0,0,0,0.7)'; c.fillRect(b.x, b.y, b.size, b.size);
+    c.strokeStyle = plus ? '#d8a0ff' : '#ff8070'; c.lineWidth = Math.max(1, b.size / 16); c.strokeRect(b.x, b.y, b.size, b.size);
+    c.strokeStyle = '#fff'; c.lineWidth = Math.max(2, b.size / 9); c.beginPath(); c.moveTo(b.x + m - a, b.y + m); c.lineTo(b.x + m + a, b.y + m);
+    if (plus) { c.moveTo(b.x + m, b.y + m - a); c.lineTo(b.x + m, b.y + m + a); }
+    c.stroke();
   }
   private label(c: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, outline: boolean) {
     c.textAlign = 'left';

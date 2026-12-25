@@ -110,3 +110,11 @@ test('the real inventory layout: Drop is op 8 (IfOpLow); promoted it becomes a p
   expect(top(reorderForPlugins(m, real(), info())).option).toBe('Wield');
   expect(top(reorderForPlugins(m, slot('Odd', ['Wear', null, null, null, null, null, null, 'Destroy', null, 'Examine']), info({ shift: true }))).option).toBe('Wear');
 });
+test('mobile Tap to drop (forced): a tap drops without a modifier; a rune pouch is emptied, never dropped', () => {
+  const m = setup(); (m.get('shift-drop') as ShiftDropPlugin).forced = true;
+  expect(top(reorderForPlugins(m, slot('Bronze dagger', dagger), info())).option).toBe('Drop');
+  const pouch = reorderForPlugins(m, slot('Small pouch', ['Fill', 'Empty', null, null, 'Drop']), info());
+  expect(top(pouch).option).toBe('Empty');
+  const noEmpty = reorderForPlugins(m, slot('Giant pouch', ['Fill', null, null, null, 'Drop']), info());
+  expect(top(noEmpty).option).toBe('Fill');
+});

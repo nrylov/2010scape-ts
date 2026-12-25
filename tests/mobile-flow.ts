@@ -132,7 +132,8 @@ async function stoneSizes(p: Page, dev: string, shot: (s: string) => Promise<unk
     check(`${dev}: ${size}: 16 stones, no overlap with minimap/orbs/panel/chat/buttons/safe area`, r.n === 16 && !r.bad.length, JSON.stringify(r));
     check(`${dev}: ${size}: stone touch target at least 34 CSS px`, r.w >= 34 && r.h >= 34, `${r.w.toFixed(1)}x${r.h.toFixed(1)} ${r.cols} columns`);
     await shot(`stones-${size.toLowerCase()}`);
-    await hot(p, 'more'); await p.locator('.rsm-more button', { hasText: 'Interface size' }).tap(); await wait(p, 300); await hot(p, 'more'); await wait(p, 700);
+    // More lives in the popout panel's toolbar; a second tap on the popout button closes it again
+    await hot(p, 'plugins'); await hot(p, 'drawer-more'); await p.locator('.rsm-more button', { hasText: 'Interface size' }).tap(); await wait(p, 300); await hot(p, 'plugins'); await hot(p, 'plugins'); await wait(p, 700);
   }
 }
 /** Stones painted as selected: raw sprite 1836 and not blanked by the frame; must be none exactly while the panel is closed. */

@@ -203,6 +203,28 @@ are drawn in TS on canvas in the 623 stone palette. An **optional overlay sprite
   OSRS cache sprites, `gameframe317` and all Jagex-derived art are Jagex property. Nothing from the pack is committed; each operator imports their
   own copy locally. Keep the RuneLite `LICENSE.md` next to any redistributed copy of those files. Our own PWA icons are project art.
 
+### 9a. Hotkeys, left edge and side-stone collapse (2026-12-24)
+
+OSRS Mobile's left edge replaces the old chat/keyboard/plugins/More strip in the world frame: logout, chat and keyboard at the top; a framed
+rail of five assignable hotkeys; the "Hotkeys" button (tap: fold the rail, saved; hold: next of 3 saved layouts); the popout button (plugin
+drawer; hold, or the drawer's "..." button, opens More, which has a picker per slot). Code: `src/mobile/hotkeys.ts` (slots, layouts, modes),
+`leftColumn` in `src/layout/mobile.ts`, `shell.ts`. Stored under `rs623-mobile-hotkeys`.
+
+- Defaults: Run (taps the original orb; lit from varp 173), Tap to drop (`shift-drop` forced; inventory tinted red; rune pouches "Empty",
+  never "Drop"; kept across a logout shorter than 5 minutes), NPC highlight (long press: Tag / Tag-All; `npc-info` draws tagged NPCs' tile
+  and name, only while on), Edit ground items (+ / - beside items within 8 tiles; `ground-items` highlighted / hidden lists), Tile markers
+  (a tap marks / unmarks; `ground-markers`). Edit ground items and Tile markers exclude each other; all modes end on leaving the world.
+- Also assignable: side panels, Special attack, Quick prayers, Keyboard, Logout, ground item labels, tile highlighting.
+- Deviations from OSRS: every hotkey acts on tap (no per-feature long press); no Cure Poison, Entity Interactions, Single tap, Account or
+  Socials (no 623 equivalent here); NPC highlight draws tile and name, not a model outline.
+- Side stones: the arrow above them hides the second (laid-back) column (saved). The open tab's own stone closes the panel; Logout and
+  scripts that select a tab after the first touch open it.
+- Icons: real OSRS sprites when the local pack is imported (`hotkey-*`: run 4812, tap to drop 4799, NPC 5797, ground edit 4801, tiles 4800,
+  ground labels 4817, special 4813, quick prayers 4811, popout 4797, logout 3560, chat 664, keyboard 4794, collapse arrows 4795/4796,
+  rail arrows 4802/4803); code-drawn fallbacks otherwise. Side-panel hotkeys use the 623 stone icons. `deploy/k8s/redeploy.sh` copies
+  `local/mobile-assets/`, so a redeploy after importing ships them.
+- Check: `bun tests/mobile-hotkeys-flow.ts` (WebKit, iPhone landscape and portrait).
+
 ## 10. Status (2026-12-21: Scorpia-style gameframe)
 Implemented: `src/mobile/{frame,hitslop,shell,touch,gestures,keyboard,mode,icons,feedback}.ts`, `src/layout/mobile.ts` (shell buttons,
 logical insets), `mobileUiDensity` in `src/layout/display.ts`, `InterfaceState.setPresentation` (`src/ui/state.ts`) and the painter's

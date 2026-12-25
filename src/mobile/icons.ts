@@ -1,6 +1,7 @@
 /** Hotkey glyphs drawn in TS (no Jagex art): simple strokes in the 623 stone palette, rendered into a canvas at device resolution.
  *  An overlay asset pack (docs/MOBILE-PLAN.md section 9) may replace them later. */
-export type Glyph = 'keyboard' | 'chat' | 'panel' | 'drag' | 'plugins' | 'more' | 'collapse' | 'expand' | 'fullscreen' | 'settings' | 'logout' | 'world-switch';
+export type Glyph = 'keyboard' | 'chat' | 'panel' | 'drag' | 'plugins' | 'more' | 'collapse' | 'expand' | 'fullscreen' | 'settings' | 'logout' | 'world-switch'
+  | 'run' | 'tapdrop' | 'npc' | 'ground-edit' | 'tiles' | 'ground-items' | 'special' | 'quickprayer' | 'up' | 'down';
 export const STONE_BG = '#3e3529', STONE_EDGE = '#1c150c', STONE_HI = '#5a4a36', GOLD = '#ff981f', PARCH = '#e8d9b0';
 
 export function drawGlyph(c: CanvasRenderingContext2D, g: Glyph, size: number, on = false) {
@@ -55,6 +56,17 @@ export function drawGlyph(c: CanvasRenderingContext2D, g: Glyph, size: number, o
       c.beginPath(); c.moveTo(...P(4, 12)); c.lineTo(...P(20, 12)); c.stroke(); break;
     }
     case 'more': { for (const x of [6, 12, 18]) { c.beginPath(); c.arc(x * u, 12 * u, 2 * u, 0, Math.PI * 2); c.fill(); } break; }
+    case 'run': { c.moveTo(...P(8, 3)); c.lineTo(...P(14, 3)); c.lineTo(...P(14, 13)); c.lineTo(...P(20, 16)); c.lineTo(...P(20, 20)); c.lineTo(...P(7, 20)); c.lineTo(...P(9, 12)); c.closePath(); c.stroke(); break; }
+    case 'tapdrop': { c.moveTo(...P(7, 3)); c.lineTo(...P(7, 14)); c.moveTo(...P(3, 10)); c.lineTo(...P(7, 15)); c.lineTo(...P(11, 10)); c.stroke(); c.beginPath(); c.arc(16 * u, 16 * u, 5 * u, 0, Math.PI * 2); c.stroke(); break; }
+    case 'npc': { c.moveTo(...P(12, 2)); c.lineTo(...P(16, 8)); c.lineTo(...P(8, 8)); c.closePath(); c.stroke(); c.beginPath(); c.arc(12 * u, 11 * u, 3 * u, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(...P(6, 21)); c.lineTo(...P(8, 15)); c.lineTo(...P(16, 15)); c.lineTo(...P(18, 21)); c.stroke(); break; }
+    case 'ground-edit': case 'ground-items': {
+      c.moveTo(...P(6, 18)); c.lineTo(...P(18, 9)); c.stroke(); for (const [x, y] of [[5, 16], [7, 20], [17, 7], [19, 11]]) { c.beginPath(); c.arc(x * u, y * u, 2 * u, 0, Math.PI * 2); c.stroke(); }
+      if (g === 'ground-edit') { c.beginPath(); c.moveTo(...P(4, 6)); c.lineTo(...P(10, 6)); c.moveTo(...P(7, 3)); c.lineTo(...P(7, 9)); c.stroke(); } break;
+    }
+    case 'tiles': { c.moveTo(...P(12, 10)); c.lineTo(...P(21, 15)); c.lineTo(...P(12, 20)); c.lineTo(...P(3, 15)); c.closePath(); for (const x of [8, 12, 16]) { c.moveTo(...P(x, 4)); c.lineTo(...P(x, 8)); } c.stroke(); break; }
+    case 'special': { c.moveTo(...P(4, 4)); c.lineTo(...P(20, 20)); c.moveTo(...P(20, 4)); c.lineTo(...P(4, 20)); c.moveTo(...P(14, 20)); c.lineTo(...P(20, 14)); c.moveTo(...P(4, 14)); c.lineTo(...P(10, 20)); c.stroke(); break; }
+    case 'quickprayer': { for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; c.moveTo(12 * u, 12 * u); c.lineTo(12 * u + Math.cos(a) * 9 * u, 12 * u + Math.sin(a) * 9 * u); } c.stroke(); c.beginPath(); c.arc(12 * u, 12 * u, 3 * u, 0, Math.PI * 2); c.fill(); break; }
+    case 'up': case 'down': { const d = g === 'up' ? -1 : 1; c.moveTo(...P(5, 12 - 4 * d)); c.lineTo(...P(12, 12 + 4 * d)); c.lineTo(...P(19, 12 - 4 * d)); c.closePath(); c.fill(); break; }
     case 'collapse': case 'expand': {
       const d = g === 'collapse' ? 1 : -1;
       c.moveTo(...P(12 - 3 * d, 5)); c.lineTo(...P(12 + 3 * d, 12)); c.lineTo(...P(12 - 3 * d, 19)); c.stroke(); break;

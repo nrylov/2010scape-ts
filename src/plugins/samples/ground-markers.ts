@@ -1,4 +1,4 @@
-import type { ConfigOf, ConfigSchema, MenuBuildInfo, MenuEntry, OverlayGraphics, Plugin, PluginContext } from '../api.ts';
+import type { ConfigOf, ConfigSchema, MenuBuildInfo, MenuEntry, MouseInfo, OverlayGraphics, Plugin, PluginContext } from '../api.ts';
 import { drawTile } from './tiles.ts';
 
 const schema = [
@@ -25,6 +25,9 @@ export class GroundMarkersPlugin implements Plugin {
   readonly config = schema;
   /** region -> markers */
   regions = new Map<number, Marker[]>();
+  /** Set by the mobile "Tile markers" hotkey: a tap on a tile marks / unmarks it instead of walking there. */
+  tapMode = false;
+  private swallow = false;
   private ctx!: PluginContext;
 
   start(ctx: PluginContext) {
@@ -45,6 +48,12 @@ export class GroundMarkersPlugin implements Plugin {
   }
   clear(region?: number) { if (region === undefined) this.regions.clear(); else this.regions.delete(region); this.save(); }
 
+  stop() { this.tapMode = false; }
+  onMouse(m: MouseInfo) {
+    if (m.type === 'up' && this.swallow) { this.swallow = false; return true; }
+    if (!this.tapMode || m.type !== 'down' || m.button !== 0 || !m.inScene || m.overUi || !m.tile) return false;
+    this.toggle(m.tile.x, m.tile.y, this.ctx.world.player().plane); this.swallow = true; return true;
+  }
   onMenuReorder(entries: MenuEntry[], info: MenuBuildInfo) {
     const mode = this.ctx.config.menu; if (mode === 'off' || (mode === 'shift' && !info.modifiers.shift) || info.targetMode) return;
     if (!entries.some(e => e.kind === 'walk') || entries.some(e => e.id === 'external:mark-tile' || e.id === 'external:unmark-tile')) return;

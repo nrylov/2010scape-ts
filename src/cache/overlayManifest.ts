@@ -13,6 +13,7 @@ export interface OverlayManifest { version: 1; sprites: Record<string, OverlayEn
 export const SKILL_NAMES = ['attack', 'defence', 'strength', 'hitpoints', 'ranged', 'prayer', 'magic', 'cooking', 'woodcutting', 'fletching', 'fishing', 'firemaking', 'crafting', 'smithing', 'mining', 'herblore', 'agility', 'thieving', 'slayer', 'farming', 'runecraft', 'hunter', 'construction', 'summoning', 'dungeoneering'] as const;
 const FIXED_LIST = [
   'hotkey-keyboard', 'hotkey-chat', 'hotkey-panel', 'hotkey-drag', 'hotkey-plugins', 'hotkey-more', 'hotkey-collapse', 'hotkey-expand', 'hotkey-fullscreen', 'hotkey-settings', 'hotkey-logout', 'hotkey-world-switch',
+  'hotkey-run', 'hotkey-tapdrop', 'hotkey-npc', 'hotkey-ground-edit', 'hotkey-tiles', 'hotkey-ground-items', 'hotkey-special', 'hotkey-quickprayer',
 ];
 export const FIXED_IDS: Readonly<Record<string, number>> = (() => {
   const m: Record<string, number> = {};

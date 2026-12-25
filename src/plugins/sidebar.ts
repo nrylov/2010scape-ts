@@ -18,7 +18,7 @@ const CSS = `
 .rsb-tools button:hover,.rsb-tools button[aria-pressed=true]{background:#4a4033;color:#ff981f}
 .rsb-tools button[aria-pressed=true]:before{content:'';position:absolute;left:0;top:3px;bottom:3px;width:2px;background:#ff981f}
 .rsb-tools canvas{image-rendering:pixelated;max-width:24px;max-height:24px}
-.rsb-tools .rsb-grow{flex:1}.rsb-tools button[hidden]{display:none}
+.rsb-tools .rsb-grow{flex:1}.rsb:not(.rsb-drawer) .rsb-host{display:none}.rsb-tools button[hidden]{display:none}
 .rsb-head{padding:6px 8px;background:#2f281e;border-bottom:2px solid #1c150c;color:#ff981f;font-weight:bold;font-size:13px;display:flex;align-items:center;text-shadow:1px 1px #000}
 .rsb-head span{flex:1}.rsb-head button{background:none;border:0;color:#ff981f;font-size:18px;cursor:pointer;line-height:1;padding:0 4px}
 .rsb-body{flex:1;overflow:auto;padding:6px 8px;text-shadow:1px 1px #000;min-height:0}
@@ -98,6 +98,8 @@ export class PluginSidebar {
   get hidden() { return this.state.hidden; }
 
   /** Switches the drawer (mobile) presentation on or off; the stage insets then belong to the mobile shell. */
+  /** A host button in the drawer's toolbar (the mobile shell's More menu). */
+  addDrawerButton(button: HTMLButtonElement) { button.classList.add('rsb-host'); this.tools.insertBefore(button, this.tools.querySelector('.rsb-grow')); }
   setDrawer(on: boolean) { this.drawer = on; if (!on) this.drawerShown = false; this.lastRight = -1; this.apply(); }
   get drawerOpen() { return this.drawer && this.drawerShown; }
   set drawerOpen(v: boolean) { if (!this.drawer) return; this.drawerShown = v; this.apply(false); }

@@ -37,8 +37,10 @@ export const RAIL: readonly (readonly number[])[] = [[4, 5, 6, 7, 0, 2, 3, 8], [
 /** Position of each stone in the two-column order: [column, row]. */
 const SLOT = (() => { const m = new Map<number, { col: number; row: number }>(); RAIL.forEach((col, c) => col.forEach((i, r) => m.set(i, { col: c, row: r }))); return m; })();
 /** Cell of stone `i` in a rail of `cols` columns (2: as listed; 4: rows 5..8 become a second pair of columns to the right). */
-export function railCell(i: number, cols: 2 | 4): { col: number; row: number } {
+export function railCell(i: number, cols: 1 | 2 | 4, collapsed = false): { col: number; row: number } {
   const { col, row } = SLOT.get(i)!;
+  // collapsed: only the first (high-intensity) column is shown; its 8 stones stand in one column, or in two columns of 4
+  if (collapsed) return cols === 1 ? { col: 0, row } : { col: Math.floor(row / 4), row: row % 4 };
   return cols === 2 ? { col, row } : { col: col + 2 * Math.floor(row / 4), row: row % 4 };
 }
 
@@ -47,17 +49,23 @@ export const STONE_CSS = 42, STONE_MIN_H_CSS = 38, STONE_MIN_W_CSS = 34;
 /** Native size of the minimap block (746:9: minimap, compass, orbs, world map and Exit buttons), anchored top-right. */
 export const MINIMAP_W = 239, MINIMAP_H = 186;
 
-export interface Rail { cols: 2 | 4; rows: number; cw: number; ch: number }
+export interface Rail { cols: 1 | 2 | 4; rows: number; cw: number; ch: number }
+/** Whether stone `i` is in the second ("laid back") column, which collapsing the right side hides. */
+export const laidBack = (i: number) => SLOT.get(i)!.col === 1;
+/** Height (CSS px) of the collapse toggle above the stones. */
+export const TOGGLE_CSS = 24;
 
 /**
  * Shape of the stone rail (all logical px; `k` = logical px per CSS px): two columns of 8 when the screen is high enough below the
  * minimap, else 4 x 4; cells are STONE_CSS square where there is room. `height` is what is free between minimap and the rail's floor,
  * `width` what the rail may take while a main modal still fits beside it (ignored when even STONE_MIN_W_CSS would not).
  */
-export function railShape(height: number, width: number, k: number): Rail {
+export function railShape(height: number, width: number, k: number, collapsed = false): Rail {
   const t = Math.round(STONE_CSS * k);
-  const cols: 2 | 4 = Math.min(t, Math.floor(height / ROWS)) >= Math.floor(STONE_MIN_H_CSS * k) ? 2 : 4;
-  const rows = 16 / cols, ch = Math.min(t, Math.floor(height / rows));
+  const tall = Math.min(t, Math.floor(height / ROWS)) >= Math.floor(STONE_MIN_H_CSS * k);
+  const cols: 1 | 2 | 4 = collapsed ? (tall ? 1 : 2) : tall ? 2 : 4;
+  // never negative: mid-rotation the insets and the canvas size can disagree for a frame
+  const rows = (collapsed ? 8 : 16) / cols, ch = Math.max(1, Math.min(t, Math.floor(height / rows)));
   const fit = Math.floor(width / cols), cw = fit >= Math.floor(STONE_MIN_W_CSS * k) ? Math.min(t, fit) : t;
   return { cols, rows, cw, ch };
 }
@@ -73,9 +81,11 @@ export interface FrameConfig {
   /** false: the side panel and the open-tab highlight are kept out of sight (before the first stone tap of a session); true: the scripts' own state shows */
   panelOpen: boolean;
   chatOpen: boolean;
+  /** true: only the first stone column is shown (the second is hidden until expanded) */
+  stonesCollapsed?: boolean;
 }
 
-export interface FrameBoxes { rail: Rail; modal: Box; stones: Box; panel: Box; chat: Box; bar: Box; split: Box; panelShown: boolean; chatShown: boolean }
+export interface FrameBoxes { rail: Rail; modal: Box; stones: Box; toggle: Box; panel: Box; chat: Box; bar: Box; split: Box; panelShown: boolean; chatShown: boolean }
 export interface Box { x: number; y: number; w: number; h: number }
 export interface FrameState { modalOpen: boolean; chatModalOpen: boolean }
 
@@ -85,15 +95,16 @@ export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameStat
   // a main modal brings the side panel with it (bank, shop and trade put their own inventory into the panel)
   const panelShown = cfg.panelOpen || st.modalOpen;
   let chatShown = cfg.chatOpen || st.chatModalOpen;
-  const mmBottom = t + MINIMAP_H + GAP;
+  const mmBottom = t + MINIMAP_H + GAP, th = Math.round(TOGGLE_CSS * k), fold = !!cfg.stonesCollapsed;
+  const toggleOver = (s: Box) => ({ x: s.x, y: s.y - th, w: s.w, h: th });
   const box = (rail: Rail) => ({ w: rail.cols * rail.cw, h: rail.rows * rail.ch });
   if (cfg.orientation === 'landscape') {
     const cx = l + cfg.leftReserve;
     // width left for the rail when a main modal and the side panel stand beside it
     const beside = r - cx - PANEL_W - MODAL_W - 3 * GAP;
-    let rail = railShape(b - GAP - mmBottom, beside, k);
+    let rail = railShape(b - GAP - mmBottom - th, beside, k, fold);
     // a modal that does not fit beside the big rail gets the compact two-column one while it is open
-    if (st.modalOpen && box(rail).w > beside) rail = { cols: 2, rows: ROWS, cw: STONE_W, ch: Math.min(STONE_H, Math.floor((b - GAP - mmBottom) / ROWS)) };
+    if (st.modalOpen && box(rail).w > beside) rail = { cols: fold ? 1 : 2, rows: ROWS, cw: STONE_W, ch: Math.max(1, Math.min(STONE_H, Math.floor((b - GAP - mmBottom - th) / ROWS))) };
     const { w: sw, h: sh } = box(rail);
     const stones = { x: r - sw - GAP, y: b - sh - GAP, w: sw, h: sh };
     const panel = { x: stones.x - PANEL_W - GAP, y: b - PANEL_H - GAP, w: PANEL_W, h: PANEL_H };
@@ -104,7 +115,7 @@ export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameStat
     const right = (panelShown ? panel.x : stones.x) - GAP, left = cx;
     const mx = Math.max(l, Math.round(left + (right - left - MODAL_W) / 2)), my = Math.max(t, Math.round(t + (b - t - MODAL_H) / 2));
     const split = { x: cx, y: (chatShown ? chat.y + CHAT_H : t + BAR_H) + GAP, w: 512, h: 69 };
-    return { rail, modal: { x: Math.min(mx, Math.max(l, r - MODAL_W)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+    return { rail, modal: { x: Math.min(mx, Math.max(l, r - MODAL_W)), y: my, w: MODAL_W, h: MODAL_H }, stones, toggle: toggleOver(stones), panel, chat, bar, split, panelShown, chatShown };
   }
   // portrait (Scorpia mobilePortraitFrame.ts): chat at the bottom, stones and panel right above it, modal resting on the panel
   const cx = Math.max(l, Math.round((W - CHAT_W) / 2));
@@ -112,17 +123,17 @@ export function frameBoxes(W: number, H: number, cfg: FrameConfig, st: FrameStat
   const chat = { x: cx, y: bar.y - CHAT_H, w: CHAT_W, h: CHAT_H };
   const floor = () => (chatShown ? chat.y : bar.y) - GAP;
   // the rail is shaped for the chat open, so it does not change when the chat is toggled
-  let rail = railShape(chat.y - GAP - mmBottom, r - l - PANEL_W - 2 * GAP, k);
-  const modalRoom = () => floor() - box(rail).h - GAP - mmBottom;
+  let rail = railShape(chat.y - GAP - mmBottom - th, r - l - PANEL_W - 2 * GAP, k, fold);
+  const modalRoom = () => floor() - box(rail).h - th - GAP - mmBottom;
   if (st.modalOpen && modalRoom() < MODAL_H && !st.chatModalOpen) chatShown = false; // the chat makes way for the modal
-  if (st.modalOpen && modalRoom() < MODAL_H && rail.cols === 2) rail = { ...rail, cols: 4, rows: 4 };
+  if (st.modalOpen && modalRoom() < MODAL_H && rail.rows === ROWS) rail = { ...rail, cols: fold ? 2 : 4, rows: 4 };
   const above = floor(), { w: sw, h: sh } = box(rail);
   const stones = { x: r - sw - GAP, y: above - sh, w: sw, h: sh };
   const panel = { x: stones.x - PANEL_W - GAP, y: above - PANEL_H, w: PANEL_W, h: PANEL_H };
-  const centred = Math.round(t + (b - t - MODAL_H) / 2), rest = stones.y - GAP - MODAL_H;
+  const centred = Math.round(t + (b - t - MODAL_H) / 2), rest = stones.y - th - GAP - MODAL_H;
   const my = rest >= t ? Math.min(centred, rest) : Math.max(t, centred);
   const split = { x: cx, y: (chatShown ? chat.y : bar.y) - 69 - GAP, w: 512, h: 69 };
-  return { rail, modal: { x: Math.max(0, Math.round((W - MODAL_W) / 2)), y: my, w: MODAL_W, h: MODAL_H }, stones, panel, chat, bar, split, panelShown, chatShown };
+  return { rail, modal: { x: Math.max(0, Math.round((W - MODAL_W) / 2)), y: my, w: MODAL_W, h: MODAL_H }, stones, toggle: toggleOver(stones), panel, chat, bar, split, panelShown, chatShown };
 }
 
 
@@ -140,7 +151,7 @@ export function fitModal(w: number, h: number, W: number, H: number, cfg: FrameC
     return { x, y: Math.max(t, Math.round(t + (b - t - fh) / 2)), w: fw, h: fh };
   }
   // below the minimap when there is room for the fixed-mode height there (the minimap is painted above the modal)
-  const above = B.stones.y - GAP, top = above - minimapBottom - GAP >= Math.min(h, MODAL_H) ? minimapBottom + GAP : t;
+  const above = B.toggle.y - GAP, top = above - minimapBottom - GAP >= Math.min(h, MODAL_H) ? minimapBottom + GAP : t;
   const fw = Math.min(w, W - I.left - I.right), fh = Math.min(h, Math.max(Math.min(MODAL_H, b - t), above - top));
   const centred = Math.round(t + (b - t - fh) / 2), rest = above - fh;
   return { x: Math.max(I.left, Math.round((W - fw) / 2)), y: rest >= top ? Math.max(top, Math.min(centred, rest)) : Math.max(t, centred), w: fw, h: fh };
@@ -211,7 +222,9 @@ export class MobileFrame implements LayoutPresentation {
     // stones: the three parallel layers (background, clickable stone, icon) move to the same rail cell
     const i = this.stoneIndex(w);
     if (i >= 0) {
-      const { rail } = this.boxes!, slot = railCell(i, rail.cols);
+      const { rail } = this.boxes!, fold = !!this.cfg.stonesCollapsed;
+      if (fold && laidBack(i)) return; // hidden while collapsed
+      const slot = railCell(i, rail.cols, fold);
       // the layer is laid out against the rail now: lay the widget out again against the native block (2 x 8 at 240x74, or one row
       // of 16 when the scripts chose the wide layout) and keep only its offset inside its 30x37 cell (icons sit about 4,8 into the stone)
       const nat = layoutWidget(w, this.block.w, this.block.h);
@@ -241,7 +254,10 @@ export class MobileFrame implements LayoutPresentation {
   }
 
   hidden(w: WidgetInstance): boolean {
-    if (w.id >>> 16 !== TOP || w.childIndex >= 0 || w.parent !== -1 || !this.boxes) return false;
+    if (w.id >>> 16 !== TOP || w.childIndex >= 0 || !this.boxes) return false;
+    const stone = this.stoneIndex(w);
+    if (stone >= 0) return !!this.cfg.stonesCollapsed && laidBack(stone);
+    if (w.parent !== -1) return false;
     const c = w.id & 0xffff;
     if (c === C.STRIP) return true;
     if (c === C.PANEL) return !this.boxes.panelShown;

@@ -86,9 +86,9 @@ async function variant(tag: 'with' | 'without', dir: string, b: Awaited<ReturnTy
     check(`${tag}: plugin toolbar ${pack ? 'shows pack icons (xp tracker + configuration)' : 'keeps text/gear icons'}`, pack ? tb.xp && tb.packCanvases >= 1 : tb.packCanvases === 0, JSON.stringify(tb));
     await p.screenshot({ path: `local/mobile-assets-${tag}-plugins.png` });
     // More menu quick row (settings/logout icons) and the long-press ring
-    await p.locator('[data-hot="more"]').tap(); await wait(p, 500);
+    await p.locator('[data-hot="drawer-more"]').tap(); await wait(p, 500);
     check(`${tag}: More menu quick row ${pack ? 'uses the pack icons' : 'keeps the code-drawn glyphs'} (settings, logout)`, (await hotHas(p, 'settings', MAGENTA, 'quick')) === pack && (await hotHas(p, 'logout', MAGENTA, 'quick')) === pack);
-    await p.locator('[data-hot="more"]').tap(); await wait(p, 300);
+    await p.locator('[data-hot="plugins"]').tap(); await wait(p, 300); await p.locator('[data-hot="plugins"]').tap(); await wait(p, 300);
     const st0 = await p.evaluate(() => { const r = document.getElementById('stage')!.getBoundingClientRect(); return { x: r.left + r.width / 3, y: r.top + r.height / 3 }; });
     await p.evaluate(([x, y]) => document.getElementById('stage')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true })), [st0.x, st0.y] as const); await wait(p, 150);
     const ring = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-mobile-shell]')].some(e => e.tagName === 'CANVAS' && e.style.zIndex === '60' && e.style.display === 'block'));

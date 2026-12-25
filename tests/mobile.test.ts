@@ -10,6 +10,9 @@ import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
 import { textFieldAt } from '../src/mobile/textFields.ts';
 import type { PaintHit } from '../src/ui/painter.ts';
+import { leftColumn } from '../src/layout/mobile.ts';
+import { laidBack, railShape } from '../src/mobile/frame.ts';
+import { HotkeyModes, parseHotkeys, DEFAULT_LAYOUTS, TAPDROP_KEEP_MS } from '../src/mobile/hotkeys.ts';
 
 const types = (a: { type: string }[]) => a.map(x => x.type);
 
@@ -299,4 +302,52 @@ describe('full-screen top levels on a phone', () => {
     expect(computeScreenLayout(1366, 1024, 2, { width: 765, height: 503 }, none).scale).toBe(1);
     expect(computeScreenLayout(440, 956, 3, { width: 0, height: 0 }, none).logicalWidth).toBe(computeLayout(2, 440, 956, 3, true).logicalWidth);
   });
+});
+
+// ---- OSRS Mobile hotkeys ----
+test('left column: top stack, framed rail, Hotkeys and popout fit without overlap on phones', () => {
+  for (const [w, h, ins] of [[956, 440, { top: 0, right: 62, bottom: 21, left: 62 }], [440, 956, { top: 62, right: 0, bottom: 34, left: 0 }], [667, 375, { top: 0, right: 0, bottom: 0, left: 0 }], [915, 412, { top: 0, right: 24, bottom: 16, left: 0 }]] as const) {
+    const c = leftColumn(w, h, ins, 5, true, w < h ? h - 200 : undefined);
+    const rects = [...c.top, c.rail!, c.toggle, c.popout];
+    for (const r of rects) { expect(r.x).toBeGreaterThanOrEqual(ins.left); expect(r.y).toBeGreaterThanOrEqual(ins.top); expect(r.y + r.h).toBeLessThanOrEqual(h - ins.bottom); }
+    for (let i = 1; i < rects.length; i++) expect(rects[i - 1].y + rects[i - 1].h).toBeLessThanOrEqual(rects[i].y);
+    for (const s of c.slots) { expect(s.y).toBeGreaterThanOrEqual(c.rail!.y); expect(s.y + s.h).toBeLessThanOrEqual(c.rail!.y + c.rail!.h); }
+    expect(c.size).toBeGreaterThanOrEqual(28);
+  }
+  expect(leftColumn(956, 440, { top: 0, right: 0, bottom: 0, left: 0 }, 5, false).rail).toBeUndefined();
+});
+
+test('collapsed stones show only the first column', () => {
+  const kept = Array.from({ length: 16 }, (_, i) => i).filter(i => !laidBack(i));
+  expect(kept.length).toBe(8);
+  for (const cols of [1, 2] as const) {
+    const cells = kept.map(i => railCell(i, cols, true));
+    expect(new Set(cells.map(c => `${c.col},${c.row}`)).size).toBe(8);
+    expect(Math.max(...cells.map(c => c.col))).toBe(cols - 1);
+  }
+  expect(railShape(400, 600, 1, true)).toMatchObject({ cols: 1, rows: 8 });
+  expect(railShape(200, 600, 1, true)).toMatchObject({ cols: 2, rows: 4 });
+});
+
+test('stored hotkeys: defaults, three layouts, unknown entries rejected', () => {
+  expect(parseHotkeys(null)).toEqual({ layouts: DEFAULT_LAYOUTS.map(l => [...l]), active: 0, open: true });
+  const p = parseHotkeys(JSON.stringify({ layouts: [['logout', 'nonsense', 'tab:Stats']], active: 7, open: false }));
+  expect(p.layouts[0]).toEqual(['logout', 'tapdrop', 'tab:Stats', 'ground-edit', 'tiles']);
+  expect(p.active).toBe(0); expect(p.open).toBe(false);
+  expect(parseHotkeys('{broken').layouts.length).toBe(3);
+});
+
+test('hotkey modes: enable plugins, exclusive taps, restore borrowed ones, tap-to-drop survives a short logout', () => {
+  const running = new Set<string>(), saved: [string, boolean, boolean][] = [];
+  const impl: Record<string, any> = { 'shift-drop': {}, 'npc-info': {}, 'ground-items': {}, 'ground-markers': {} };
+  const plugins = { isEnabled: (id: string) => running.has(id), get: (id: string) => impl[id], setEnabled: (id: string, on: boolean, persist = true) => { on ? running.add(id) : running.delete(id); saved.push([id, on, persist]); } };
+  let now = 0;
+  const m = new HotkeyModes(plugins as any, () => now);
+  m.set('ground-edit', true); m.set('tiles', true);
+  expect(m.on('ground-edit')).toBe(false); expect(impl['ground-items'].editing).toBe(false); expect(impl['ground-markers'].tapMode).toBe(true);
+  m.set('tapdrop', true); expect(impl['shift-drop'].forced).toBe(true); expect(running.has('shift-drop')).toBe(true);
+  m.leave(); expect(impl['shift-drop'].forced).toBe(false); expect(running.has('shift-drop')).toBe(false); expect(running.has('ground-markers')).toBe(true);
+  expect(saved.filter(s => s[0] === 'shift-drop').every(s => !s[2])).toBe(true);
+  now = 60_000; m.enter(); expect(m.on('tapdrop')).toBe(true); expect(m.on('tiles')).toBe(false);
+  m.leave(); now += TAPDROP_KEEP_MS; m.enter(); expect(m.on('tapdrop')).toBe(false);
 });

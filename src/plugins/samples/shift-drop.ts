@@ -19,8 +19,11 @@ export class ShiftDropPlugin implements Plugin {
   readonly version = '1.0.0';
   readonly tags = ['menu', 'inventory', 'quality-of-life'];
   readonly config = schema;
+  /** Set by the mobile "Tap to drop" hotkey: a tap on an item drops it, whatever the modifier/mode settings say. */
+  forced = false;
   private ctx!: PluginContext;
   start(ctx: PluginContext) { this.ctx = ctx; }
+  stop() { this.forced = false; }
 
   private ignored(name: string) {
     const n = name.trim().toLowerCase();
@@ -32,16 +35,19 @@ export class ShiftDropPlugin implements Plugin {
     const cfg = this.ctx.config as unknown as Cfg;
     if (info.targetMode) return; // "Use X ->" is active: the click means "use on this slot"
     const held = info.modifiers[cfg.modifier];
-    const wantDrop = cfg.mode === 'always' || (cfg.mode === 'hold-to-drop' ? held : !held);
+    const wantDrop = this.forced || cfg.mode === 'always' || (cfg.mode === 'hold-to-drop' ? held : !held);
     if (!wantDrop) return;
     const lead = entries[0];
     // The slot the pointer is over: the first interface entry that belongs to an item container.
     const inGroup = (g: number | undefined) => g === INVENTORY || (cfg.alsoBank && g !== undefined && BANK_SIDE.includes(g));
     if (!lead || !inGroup(lead.group) || lead.itemId === undefined) return;
-    if (lead.option.toLowerCase() === 'drop') return; // already the default
+    // Tap to drop on a rune essence pouch empties it into the inventory (OSRS Mobile) and never throws the pouch away.
+    const pouch = this.forced && /^(small|medium|large|giant) pouch\b/i.test(lead.targetName ?? '');
+    const wanted = pouch ? 'empty' : 'drop';
+    if (lead.option.toLowerCase() === wanted) return; // already the default
     // Only a real "Drop" option (in the 623 cache it is op 8, an IfOpLow entry; the host turns it into a plain op once promoted). Destroy, Release, Deposit... never match.
     const drop = entries.find(e => e.kind === 'widget' && e.group === lead.group && e.slot === lead.slot && e.itemId === lead.itemId
-      && e.option.trim().toLowerCase() === 'drop' && e.op !== undefined);
+      && e.option.trim().toLowerCase() === wanted && e.op !== undefined);
     if (!drop || this.ignored(drop.targetName ?? '')) return;
     this.ctx.menu.setLeftClick(entries, e => e === drop);
   }

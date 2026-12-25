@@ -124,7 +124,10 @@ function interfaceSprites(group: number): number[][] {
 export const NAMED: Record<string, string> = {
   'stone-bg': '5767', 'stone-bg-selected': '5769', // interface 601 (TOPLEVEL_OSM): idle / open-panel stone
   'tap-marker': '1625-0', 'long-press-ring': '1626-0', // CLICKCIRCLE_FILLED / CLICKCIRCLE_OUTLINE (first frame)
-  'hotkey-keyboard': '4795', 'hotkey-plugins': '5798', 'hotkey-settings': '908', 'hotkey-logout': '1191', 'hotkey-world-switch': '3020',
+  'hotkey-keyboard': '4794', 'hotkey-chat': '664', 'hotkey-plugins': '4797', 'hotkey-settings': '908', 'hotkey-logout': '3560', 'hotkey-world-switch': '3020',
+  // mobile hotkey rail (the OSRS-Mobile hotkey icon set, 4794-4820) and the Hotkeys / side-stone collapse arrows
+  'hotkey-run': '4812', 'hotkey-tapdrop': '4799', 'hotkey-npc': '5797', 'hotkey-ground-edit': '4801', 'hotkey-tiles': '4800', 'hotkey-ground-items': '4817',
+  'hotkey-special': '4813', 'hotkey-quickprayer': '4811', 'hotkey-up': '4802', 'hotkey-down': '4803', 'hotkey-collapse': '4795', 'hotkey-expand': '4796',
   'hotkey-round': '5794', 'hotkey-round-selected': '5795', 'hotkey-round-red': '5796', // 897 ORBS_OSM round button backgrounds
 };
 /** Families extracted as <prefix>-<group>: 14 side-tab icons, prayer sprites, orb/status icons. */
