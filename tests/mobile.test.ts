@@ -8,6 +8,8 @@ import { resolveHitSlop, snapToHits } from '../src/mobile/hitslop.ts';
 import { isPressable } from '../src/ui/state.ts';
 import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
+import { textFieldAt } from '../src/mobile/textFields.ts';
+import type { PaintHit } from '../src/ui/painter.ts';
 
 const types = (a: { type: string }[]) => a.map(x => x.type);
 
@@ -248,5 +250,31 @@ describe('side stones follow the side panel', () => {
     expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(true);
     attachments.set((746 << 16) | 8, 762); f.update(1117, 503); // bank: its inventory is in the panel
     expect(f.blankSprite(stone(OPEN_STONE_SPRITE))).toBe(false);
+  });
+});
+
+describe('keyboard text fields', () => {
+  const hit = (id: number, x: number, y: number, w: number, h: number, hooks: [number, number][] = [], text = '', press = false) =>
+    ({ x, y, w, h, clip: [x, y, x + w, y + h], widget: { id, text, press, listeners: new Map(hooks.map(([k, v]) => [k, [v]])) } }) as unknown as PaintHit;
+  const opts = (promptOpen = false) => ({ promptOpen, minHeight: 32, pressable: (h: PaintHit) => !!(h.widget as unknown as { press: boolean }).press });
+  const screen = hit(744 << 16, 0, 0, 765, 503, [[1419, 1221]]); // whole-screen key handler, not a field
+  const login = hit((596 << 16) | 55, 274, 100, 218, 27, [[1400, 2943]]);
+  const chat = hit((137 << 16) | 55, 16, 400, 502, 17, [[1419, 73]]);
+  const button = hit((751 << 16) | 9, 16, 418, 100, 22, [], '', true);
+  const hits = [screen, login, chat, button];
+
+  test('title field and chat line raise the keyboard; anything else does not', () => {
+    expect(textFieldAt(hits, 300, 110, opts())).toEqual({ kind: 'field', x: 300, y: 110 });
+    expect(textFieldAt(hits, 100, 408, opts())?.kind).toBe('chat');
+    expect(textFieldAt(hits, 100, 250, opts())).toBeNull();
+  });
+  test('a thin line has a padded touch target that yields to buttons', () => {
+    expect(textFieldAt(hits, 300, 395, opts())).toEqual({ kind: 'chat', x: 300, y: 408.5 });
+    expect(textFieldAt(hits, 50, 420, opts())).toBeNull();
+  });
+  test('the title line of an open prompt counts, only while it is open', () => {
+    const title = hit((752 << 16) | 4, 38, 300, 459, 40, [], 'Enter amount:');
+    expect(textFieldAt([title], 100, 320, opts(true))?.kind).toBe('field');
+    expect(textFieldAt([title], 100, 320, opts(false))).toBeNull();
   });
 });

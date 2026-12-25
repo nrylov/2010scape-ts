@@ -68,7 +68,10 @@ export class VirtualKeyboard {
   /** typed keys, for tests */
   readonly log: string[] = [];
   private composing = false;
-  constructor() {
+  /** visual viewport height when focused, and whether the OS keyboard has shrunk it since */
+  private fullHeight = 0; private raised = false;
+  private readonly offs: (() => void)[] = [];
+  constructor(private readonly sent?: (k: string) => void) {
     const i = this.input;
     i.type = 'text'; i.setAttribute(SHELL_ATTR, ''); i.setAttribute(BRIDGE_ATTR, '');
     (i as HTMLInputElement & { bridgeSend?: (k: string) => void }).bridgeSend = k => this.send(k);
@@ -87,11 +90,21 @@ export class VirtualKeyboard {
     i.addEventListener('compositionend', e => { this.composing = false; for (const ch of e.data ?? '') this.send(ch); i.value = ''; });
     // engines without beforeinput: whatever landed in the field is sent and cleared
     i.addEventListener('input', () => { if (this.composing) return; const v = i.value; i.value = ''; for (const ch of v) this.send(ch); });
+    // iOS can put the keyboard away and leave the field focused, and then raises it again on any later tap: give the focus up with it
+    const listen = (target: EventTarget | null | undefined, type: string, f: () => void) => { if (!target) return; target.addEventListener(type, f); this.offs.push(() => target.removeEventListener(type, f)); };
+    listen(window.visualViewport, 'resize', () => this.viewportResized(window.visualViewport!.height));
+    listen(document, 'visibilitychange', () => { if (document.hidden) this.hide(); });
+  }
+  /** The visual viewport changed height: full height again after the keyboard had shrunk it means the keyboard was dismissed. */
+  viewportResized(height: number) {
+    if (!this.open) return;
+    if (height < this.fullHeight - 120) this.raised = true;
+    else if (this.raised && height > this.fullHeight - 60) this.hide();
   }
   get open() { return document.activeElement === this.input; }
-  show() { this.input.value = ''; this.input.focus({ preventScroll: true }); }
+  show() { this.input.value = ''; this.raised = false; this.fullHeight = window.visualViewport?.height ?? innerHeight; this.input.focus({ preventScroll: true }); }
   hide() { this.input.blur(); }
   toggle() { if (this.open) this.hide(); else this.show(); }
-  send(k: string) { this.log.push(k); if (this.log.length > 200) this.log.splice(0, 100); pressKey(k); }
-  dispose() { this.input.remove(); }
+  send(k: string) { this.log.push(k); if (this.log.length > 200) this.log.splice(0, 100); pressKey(k); this.sent?.(k); }
+  dispose() { for (const f of this.offs) f(); this.input.remove(); }
 }

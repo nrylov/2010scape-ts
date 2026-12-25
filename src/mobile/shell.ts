@@ -25,6 +25,7 @@ import { storeChoice, storedChoice, type MobileChoice } from './mode.ts';
 import { MobileFrame, TOP, C } from './frame.ts';
 import { installer } from '../pwa/install.ts';
 import { snapToHits } from './hitslop.ts';
+import { textFieldAt, type TextFieldTap } from './textFields.ts';
 import { isPressable } from '../ui/state.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
@@ -54,7 +55,7 @@ html.rsm-world #status{visibility:hidden}
 
 export class MobileShell {
   readonly touch: TouchInput;
-  readonly keyboard = new VirtualKeyboard();
+  readonly keyboard = new VirtualKeyboard(k => { if (k === 'Enter' && !this.inGame && this.d.login.ui.runtime.varcs.get(174) === 4) this.keyboard.hide(); });
   private readonly feedback = new PackFeedback();
   private prefs: UiPrefs = { chat: true, invertX: false, invertY: false, drag: false, size: 1 };
   private readonly style = document.createElement('style');
@@ -64,6 +65,9 @@ export class MobileShell {
   frame?: MobileFrame;
   private frameUi?: Rs623Ui;
   private panelOpen = false;
+  /** the text field under the finger that just lifted: the keyboard is raised from its touchend (iOS only does so inside the gesture) */
+  private wanted?: TextFieldTap;
+  private context = ''; private wasTyping = false;
   private inGameState = false;
   private poll = 0;
   private readonly offs: (() => void)[] = [];
@@ -76,7 +80,9 @@ export class MobileShell {
     this.style.textContent = CSS; document.head.append(this.style);
     this.meta();
     document.body.append(this.more);
-    this.touch = new TouchInput({ stage: d.stage, surface: () => this.surface(), camera: (y, p, z) => d.plugins.nudgeCamera(y, p, z), invert: () => ({ x: this.prefs.invertX, y: this.prefs.invertY }), feedback: this.feedback });
+    this.touch = new TouchInput({ stage: d.stage, surface: () => this.surface(), camera: (y, p, z) => d.plugins.nudgeCamera(y, p, z), invert: () => ({ x: this.prefs.invertX, y: this.prefs.invertY }), feedback: this.feedback, press: (x, y, kind) => this.onPress(x, y, kind) });
+    const touchEnd = () => this.raiseKeyboard();
+    window.addEventListener('touchend', touchEnd, true); this.offs.push(() => window.removeEventListener('touchend', touchEnd, true));
     d.sidebar.setDrawer(true);
     this.buildButtons(); this.renderMore();
     this.offs.push(overlaySprites.onChange(() => { this.paintButtons(); this.feedback.reset(); this.renderMore(); }));
@@ -194,7 +200,7 @@ export class MobileShell {
   private buildButtons() {
     const add = (k: string, glyph: Glyph, label: string, act: () => void) => {
       const b = this.el('button', 'rsm-btn'); b.type = 'button'; b.dataset.hot = k; b.title = label; b.setAttribute('aria-label', label);
-      const c = document.createElement('canvas'); b.append(c); b.addEventListener('click', e => { e.preventDefault(); act(); this.paintButtons(); });
+      const c = document.createElement('canvas'); b.append(c); b.addEventListener('click', e => { e.preventDefault(); if (k !== 'keyboard') this.keyboard.hide(); act(); this.paintButtons(); });
       (b as unknown as { glyph: Glyph }).glyph = glyph;
       this.hot.set(k, b); document.body.append(b);
     };
@@ -224,7 +230,33 @@ export class MobileShell {
       if (!this.prefs.chat) { this.prefs.chat = true; this.save(); this.layoutFrame(); }
       if (!this.d.plugins.typing) pressKey('Enter');
     }
+    this.trackContext(); // the screen as it is now is what the keyboard belongs to
     this.keyboard.show();
+  }
+
+  // ---- keyboard context ----
+  /** A tap on a text field or the chat line asks for the keyboard; a tap anywhere else in the game puts it away. */
+  private onPress(x: number, y: number, kind: 'click' | 'menu'): { x: number; y: number } | undefined {
+    const ui = this.ui(); this.wanted = undefined;
+    if (ui && kind === 'click' && !ui.menu.open) {
+      const p = this.logical(ui, x, y), k = ui.canvas.width / Math.max(1, ui.canvas.getBoundingClientRect().width);
+      const field = textFieldAt(ui.painter.hits, p.x, p.y, { promptOpen: this.inGame && (ui.runtime.varcs.get(5) ?? 0) !== 0, minHeight: 32 * k, pressable: h => isPressable(h.widget) || (this.inGame && actionable(h)) });
+      if (field) { this.wanted = field; return this.client(ui, field.x, field.y); }
+    }
+    this.keyboard.hide();
+    return undefined;
+  }
+  private raiseKeyboard() {
+    const field = this.wanted; this.wanted = undefined;
+    if (!field || this.keyboard.open) return;
+    if (field.kind === 'chat' && !this.d.plugins.typing) pressKey('Enter');
+    this.keyboard.show(); this.paintButtons();
+  }
+  /** The keyboard closes with what it was typing into: another screen or interface, or the chat line / prompt being sent or cancelled. */
+  private trackContext() {
+    const ui = this.ui(), context = `${this.d.login.session.state}|${this.inGame}|${ui?.runtime.state.top}`, typing = this.inGame && this.d.plugins.typing;
+    if ((this.context && context !== this.context) || (this.wasTyping && !typing)) this.keyboard.hide();
+    this.context = context; this.wasTyping = typing;
   }
 
   // ---- side panel ----
@@ -307,6 +339,7 @@ export class MobileShell {
 
   private refresh() {
     this.trackWorld();
+    this.trackContext();
     document.documentElement.classList.toggle('rsm-world', this.inGameState); // the host status line would sit on the chat bar
     this.layoutFrame();
     this.paintButtons();

@@ -135,6 +135,11 @@ keyboard button enters the chat typing mode (the Enter the chat gate expects), s
 32 CSS px grow toward it by at most 10 CSS px per side; a tap already on an actionable widget is never moved.
 
 ## 5. Keyboard
+Tapping a text field raises the keyboard: the title-screen boxes, the chat line, an open chatbox prompt (names, amounts) and other short
+widgets with an onKey hook such as the world-map search (`src/mobile/textFields.ts`; focus is taken in `touchend`, the only place iOS
+accepts it). Any other tap or long press, another shell button, a new screen or top interface, sending or cancelling the chat line or
+prompt, the OS dismissing the keyboard, or hiding the page gives the focus up again. The Keyboard button stays as the manual toggle.
+
 The Keyboard button focuses an off-screen `<input>` (16 px font so iOS does not zoom, autocorrect/autocapitalize off). `beforeinput`
 / `keydown` are translated into window keydown/keypress/keyup events with AWT-compatible `keyCode`/`code` (Enter, Backspace, Tab,
 characters); the input is cleared after every character and never stored. In the world the Keyboard button enters the chat typing mode (the Enter the

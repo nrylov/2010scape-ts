@@ -23,6 +23,8 @@ export interface TouchOptions {
   camera: (dYaw: number, dPitch: number, zoom: number) => void;
   /** camera drag direction: +1 = finger right turns like the Left arrow, finger down tilts like the Up arrow */
   invert?: () => { x: boolean; y: boolean };
+  /** A finger tap or long press is about to act at (x, y): the shell opens or closes the keyboard; a returned point replaces the click's. */
+  press?: (x: number, y: number, kind: 'click' | 'menu') => { x: number; y: number } | undefined;
   /** optional visual feedback (tap marker, long-press ring from the overlay pack) */
   feedback?: TouchFeedback;
 }
@@ -112,9 +114,10 @@ export class TouchInput {
       switch (a.type) {
         case 'hover': this.mouse('mousemove', a.x, a.y, 0, 0); break;
         case 'click':
-          if (s?.outsideOpenMenu(a.x, a.y)) { this.mouse('mousemove', a.x, a.y, 0, 0); break; } // dismiss only, no world click
-          { const q = s?.snap?.(a.x, a.y); this.tapAt(q?.x ?? a.x, q?.y ?? a.y, false); } break;
+          if (s?.outsideOpenMenu(a.x, a.y)) { this.o.press?.(a.x, a.y, 'menu'); this.mouse('mousemove', a.x, a.y, 0, 0); break; } // dismiss only, no world click
+          { const q = this.o.press?.(a.x, a.y, 'click') ?? s?.snap?.(a.x, a.y); this.tapAt(q?.x ?? a.x, q?.y ?? a.y, false); } break;
         case 'menu':
+          this.o.press?.(a.x, a.y, 'menu');
           this.mouse('mousemove', a.x, a.y, 0, 0); this.mouse('mousedown', a.x, a.y, 2, 2); this.mouse('contextmenu', a.x, a.y, 2, 0); this.mouse('mouseup', a.x, a.y, 2, 0);
           try { navigator.vibrate?.(12); } catch { /* no haptics */ }
           break;
