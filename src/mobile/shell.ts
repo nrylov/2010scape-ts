@@ -27,7 +27,7 @@ import { MobileFrame, OPEN_STONE_SPRITE, TOP, C } from './frame.ts';
 import { installer } from '../pwa/install.ts';
 import { snapToHits } from './hitslop.ts';
 import { textFieldAt, type TextFieldTap } from './textFields.ts';
-import { settleViewport, watchViewport, type Origin } from './viewport.ts';
+import { pickViewportSize, settleViewport, watchViewport, type Origin } from './viewport.ts';
 import { paintFace, type Face } from './skin.ts';
 import { isPressable } from '../ui/state.ts';
 
@@ -183,7 +183,15 @@ export class MobileShell {
   private origin: Origin = { x: 0, y: 0 };
   /** The stage is the whole window (the 3D view fills the screen, notch areas included); the frame keeps the interfaces in the safe area. */
   apply(force = false) {
-    const W = innerWidth, H = innerHeight;
+    // innerWidth/innerHeight can freeze mid-rotation on iOS while the document measures live: lay out from
+    // whichever ruler agrees with the device orientation (src/mobile/viewport.ts pickViewportSize).
+    const landscape = typeof matchMedia === 'function' ? matchMedia('(orientation: landscape)').matches : null;
+    const root = document.documentElement;
+    const { w: W, h: H } = pickViewportSize(
+      { w: innerWidth, h: innerHeight },
+      { w: root?.clientWidth ?? 0, h: root?.clientHeight ?? 0 },
+      landscape,
+    );
     // the soft keyboard shrinks the window height on some phones: keep the layout while it is open (no jumping frame)
     if (!force && this.keyboard.open && W === this.lastW && H < this.lastH) return;
     this.lastW = W; this.lastH = H;

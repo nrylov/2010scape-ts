@@ -11,6 +11,21 @@ export interface ViewportWindow {
   document: { activeElement: { tagName: string } | null; documentElement: { scrollTop: number; scrollLeft: number }; body: { scrollTop: number; scrollLeft: number; style: { minHeight: string } } };
 }
 export interface Origin { x: number; y: number }
+/** Viewport size from two rulers: the window metrics and the live document measurement. */
+export interface ViewportSize { w: number; h: number }
+/**
+ * Picks which ruler to lay out from. innerWidth/innerHeight can freeze mid-rotation on iOS (the resize event fires, the
+ * delayed re-checks run, and the values never change), while documentElement.clientWidth/Height are measured from the
+ * actual layout and cannot go stale. When the device orientation agrees with one ruler and not the other, that ruler wins.
+ * `landscape` is null when matchMedia is unavailable: keep the window metrics. Square is not an orientation: keep them too.
+ */
+export function pickViewportSize(win: ViewportSize, doc: ViewportSize, landscape: boolean | null): ViewportSize {
+  if (landscape === null) return win;
+  const aspect = (s: ViewportSize) => (s.w === s.h ? 0 : s.w > s.h ? 1 : -1);
+  const want = landscape ? 1 : -1;
+  if (aspect(win) === want || !(doc.w > 0 && doc.h > 0)) return win;
+  return aspect(doc) === want ? doc : win;
+}
 /** Events and then delays (ms) after which the metrics are read again; iOS finishes rotating within about half a second. */
 export const SETTLE_DELAYS = [0, 100, 350, 800, 1500];
 
