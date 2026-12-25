@@ -20,3 +20,13 @@ export interface WidgetModelRenderer {
     localStand?(): number | undefined;
 }
 
+/** A host for a renderer that is created later (the game view's media services). Every method must be forwarded: a missing
+ *  `localStand` left the content-type 328 doll in its unposed rest model. */
+export function lazyModels(get: () => WidgetModelRenderer | undefined): Required<WidgetModelRenderer> {
+    return {
+        render: (w, width, height, frame) => get()?.render(w, width, height, frame),
+        frameLengths: animation => get()?.frameLengths(animation),
+        revision: () => get()?.revision?.() ?? 0,
+        localStand: () => get()?.localStand?.(),
+    };
+}

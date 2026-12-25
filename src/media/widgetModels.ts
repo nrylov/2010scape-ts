@@ -14,6 +14,7 @@ import { adjustModel, mergeParts, type MediaDefs } from "./models";
 import { PlayerHeads } from "./playerHeads";
 import type { ActorModels } from "../render/actors/defs";
 import { Animations, poseModel, skinLabels } from "../render/actors/anim";
+import { readyAnim } from "../render/actors/motion";
 import { slice } from "../scene/sched";
 
 export interface WidgetMediaServices {
@@ -57,7 +58,9 @@ export class WidgetModels implements WidgetModelRenderer {
             this.standTag = tag;
             void (async () => {
                 const p = await this.s.actors.player(a);
-                this.stand = (await this.s.anims.basFor(p.renderAnim))?.idle ?? 808;
+                const bas = await this.s.anims.basFor(p.renderAnim), ready = bas ? readyAnim(bas) : -1;
+                if (tag !== this.standTag) return; // the appearance changed again meanwhile
+                this.stand = ready >= 0 ? ready : 808;
                 this.rev++; this.invalidate();
             })().catch(() => {});
         }

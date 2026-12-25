@@ -13,6 +13,7 @@ import { LOADING_BOX, renderLoadingBox } from './loading/box.ts';
 import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
+import { lazyModels } from './ui/modelHost.ts';
 import { computeLayout, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
@@ -139,7 +140,7 @@ export class GameView {
     plugins.setTypingProbe(() => this.typing || this.prompting || this.devConsole.open);
     // Interface media (item icons, model widgets) needs the interface assets created by the Rs623Ui constructor; the delegates below are late-bound.
     let media: ReturnType<typeof createMedia> | undefined;
-    this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, player: () => (session.world.x ? { x: session.world.x, y: session.world.y, plane: session.world.plane } : null), models: { render: (w, ww, hh, f) => media?.models.render(w, ww, hh, f), frameLengths: a => media?.models.frameLengths(a), revision: () => media?.models.revision() ?? 0 } }, {});
+    this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, player: () => (session.world.x ? { x: session.world.x, y: session.world.y, plane: session.world.plane } : null), models: lazyModels(() => media?.models) }, {});
     media = createMedia({ cache, assets: this.ui.runtime.assets, localIndex: () => session.world.index, appearance: i => (i < 0 || i === session.world.index ? session.world.appearance : session.world.players.get(i)?.appearance), runtime: this.ui.runtime });
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;

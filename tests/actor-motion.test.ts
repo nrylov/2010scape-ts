@@ -5,7 +5,12 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { decodeBas, decodeSeq, poseModel, skinLabels, type Bas, type Frame, type Seq } from '../src/render/actors/anim.ts';
-import { ActorMotion, NO_BAS, TELEPORT, chooseBasSeq, pickIdle } from '../src/render/actors/motion.ts';
+import { ActorMotion, NO_BAS, TELEPORT, chooseBasSeq, pickIdle, readyAnim } from '../src/render/actors/motion.ts';
+import { ActorModels } from '../src/render/actors/defs.ts';
+import { Animations } from '../src/render/actors/anim.ts';
+import { WidgetModels } from '../src/media/widgetModels.ts';
+import { HostCommands } from '../src/ui/hostCommands.ts';
+import { lazyModels, type WidgetModelRenderer } from '../src/ui/modelHost.ts';
 import { ActorSystem, type ActorInput } from '../src/render/actors/index.ts';
 import { ClientWorld } from '../src/game/world.ts';
 import { BitWriter, concat } from '../src/game/shared/binary.ts';
@@ -181,4 +186,39 @@ describe('actor system on cache data', () => {
     expect(rest()).toBe(true); t.set({ animation: { id: 422, version: 1 } }); t.tick(200); expect([t.e.seqKey, rest()]).toEqual(['422:a', false]);
     t.tick(2000); expect([t.e.seqKey, rest(), g.wantKey]).toEqual(['', true, -1]);
   }, 120_000);
+});
+
+describe('player models on interfaces', () => {
+  test('the ready pose is the heaviest listed stand sequence, else idle', () => {
+    expect(readyAnim(HUMAN)).toBe(808);
+    expect(readyAnim({ ...HUMAN, idle: -1, idles: [[10, 1], [11, 5], [12, 2]] })).toBe(11);
+  });
+
+  test('a lazily created model host forwards every method, including the doll stand pose', () => {
+    let real: WidgetModelRenderer | undefined;
+    const host = lazyModels(() => real);
+    expect(host.localStand()).toBeUndefined();
+    real = { render: () => undefined, frameLengths: () => [3], revision: () => 7, localStand: () => 808 };
+    expect([host.frameLengths(1), host.revision(), host.localStand()]).toEqual([[3], 7, 808]);
+  });
+
+  test.skipIf(!cache)('the content-type 328 doll stands as the worn weapon render set does', async () => {
+    let renderAnim = 1426;
+    const models = new WidgetModels({ actors: new ActorModels(cache as any), anims: new Animations(cache as any), appearance: () => appearanceBlock([], renderAnim), localIndex: () => 1 } as any, () => {});
+    const stand = async (set: number) => {
+      renderAnim = set;
+      const want = readyAnim((await new Animations(cache as any).basFor(set))!);
+      for (let i = 0; i < 500 && models.localStand() !== want; i++) await Bun.sleep(10);
+      expect(models.localStand()).toBe(want);
+      return want;
+    };
+    expect(await stand(1426)).toBe(808);
+    expect(await stand(1582)).not.toBe(808); // Korasi's sword
+  });
+
+  test.skipIf(!cache)('CS2 4600 answers the stand pose of a render set (photo booth, scripts 1516 / 1608)', async () => {
+    const host = new HostCommands(cache as any, () => null as any), ints = [1426];
+    await host.execute(4600, false, { popInt: () => ints.pop()!, pushInt: (v: number) => { ints.push(v); } } as any);
+    expect(ints).toEqual([808]);
+  });
 });

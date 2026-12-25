@@ -48,6 +48,12 @@ export function gaitOf(b: Bas, seq: number, idle: boolean): Gait {
   if (seq === b.run || seq === b.runBack || seq === b.runLeft || seq === b.runRight) return Gait.Run;
   return seq === b.crawl || seq === b.crawlBack || seq === b.crawlLeft || seq === b.crawlRight ? Gait.Crawl : Gait.Walk;
 }
+/** Client tl (CS2 4600, ot.java): the pose a render set shows on an interface, the heaviest listed stand sequence or else `idle`. */
+export function readyAnim(b: Bas): number {
+  let best = b.idle, weight = -1;
+  for (const [id, w] of b.idles) if (w > weight) { best = id; weight = w; }
+  return best;
+}
 const isIdle = (b: Bas, id: number) => id !== -1 && (id === b.idle || b.idles.some(i => i[0] === id));
 
 /** Heading of a step direction, by the bits 1 north, 2 south, 4 east, 8 west (haa.b). */

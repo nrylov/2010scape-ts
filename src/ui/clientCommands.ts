@@ -69,7 +69,6 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [3910, qry("i", [0], "dca.u[n].b(0) == 0")], [3911, qry("i", [0], "dca.u[n].b(0) == 2")], [3912, qry("i", [0], "dca.u[n].b(0) == 5")], [3913, qry("i", [0], "dca.u[n].b(0) == 1")],
     [4210, qry("si", [0], "q.a(string, false, n == 1): search item names, result count lca.x")],
     [4211, qry("", [-1], "jv.h[aj.h++] & 0xFFFF (next search result) or -1")],
-    [4600, qry("i", [0], "tl (npc/loc type) highest-weight child id else default")],
     [5002, req("ssii", "outgoing packet st.C: (string, string, int, int)")],
     [5058, req("i", "ot.n = new dga(); .j = int; quick-chat command builder")],
     [5059, req("", "outgoing packet cr.e: quick chat (flag 0)")],
@@ -183,7 +182,7 @@ export const SOCIAL_OPS: ReadonlySet<number> = new Set([3603, 3604, 3605, 3606, 
 
 export function clientCoverage(op: number): "real" | "seam" | undefined {
     if (SOCIAL_OPS.has(op) || (op >= 3903 && op <= 3913 && CLIENT_SPECS.has(op))) return "real"; // src/interaction/exchange.ts
-    if (op === 3336 || op === 1211 || op === 2211 || op === 6023 || op === 6123 || op === 6133 || op === 6007 || op === 6107 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
+    if (op === 3336 || op === 4600 || op === 1211 || op === 2211 || op === 6023 || op === 6123 || op === 6133 || op === 6007 || op === 6107 || op === 6131 || op === 7000 || op === 7005 || op === 7007 || op === 7008) return "real";
     if (PREFS.some(p => p.set === op || p.get === op) || PREF_SINKS.has(op) || CONSTANT_GETTERS.has(op)) return "real";
     if (AUDIO_ARGS.has(op) || CLIENT_SPECS.has(op)) return "seam";
     return undefined;

@@ -4,6 +4,8 @@
  * Stack effects and result types were read from the decompiled 623 client (ot.java); the state behind them
  * is not implemented yet where marked STUB, which is listed in docs/interfaces-623.md. AGPL-3.0-only.
  */
+import { decodeBas } from '../render/actors/anim.ts';
+import { readyAnim } from '../render/actors/motion.ts';
 import { Reader } from "./binary";
 import { Audio623, audio623 } from "./audio";
 import type { ScriptCache } from "./script";
@@ -192,6 +194,10 @@ export class HostCommands {
                 const def = await this.paramType(id);
                 if (value !== def.defaultInt) w.params.set(id, value); else w.params.delete(id);
                 this.runtime().state.changed(w); return true;
+            }
+            case 4600: { // bas_getanim_ready(bas): equipment-dependent stand pose of interface player models (photo booth 549, scripts 1516 / 1608)
+                const bytes = (await this.cache.files(2, 32)).get(pi());
+                I(bytes ? readyAnim(decodeBas(bytes)) : -1); return true;
             }
             case 4208: { // oc_param(item, param)
                 const param = pi(), item = pi();
