@@ -90,6 +90,9 @@ export class Rs623Ui {
     /** Opcode -> times it hit "Unsupported native opcode" at runtime, for docs/interfaces-623.md. */
     readonly unsupported = new Map<number, number>();
     onViewportChange?: (rect: Rs623ViewportRect | null) => void;
+    /** A packet opened another top-level interface (already loaded). */
+    onTopChange?: () => void;
+    private shownTop = -1;
     /** Optional hook that sees every client packet (tests, logging) before it reaches the transport. */
     onOutgoing?: (opcode: number, body: Uint8Array) => void;
     /** Scene (3D view) menu entries to merge into the original menu (the tsps world picker), top entry last. */
@@ -291,6 +294,7 @@ export class Rs623Ui {
             } else if (opcode === ServerOp.Weight) { this.weightKg = (r.u16() << 16) >> 16; // ud.x = i(): signed BE16
             }
             if (!await this.runtime.packet(opcode, data) && !isAccountedFor(opcode)) console.warn("[rs623 ui] unhandled server opcode", opcode);
+            if (this.runtime.state.top !== this.shownTop) { this.shownTop = this.runtime.state.top; this.onTopChange?.(); }
         } catch (e) { this.noteError(e); }
         this.dirty = true;
     }

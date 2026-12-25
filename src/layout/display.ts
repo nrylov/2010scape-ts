@@ -45,6 +45,34 @@ let uiSize = 1;
 /** Interface size of the mobile gameframe (1 = default; see mobileUiDensity). */
 export function setMobileUiSize(size: number) { uiSize = size; }
 
+interface ScreenRoot { id: number; parent: number; childIndex: number; widthMode: number; heightMode: number; rawWidth: number; rawHeight: number; hidden: boolean }
+/** Size a full-screen top level needs: the largest of its roots with an absolute size (character design 1028: a 765x503 layer centred
+ *  in the window). Roots sized from the window (world map) need nothing. */
+export function fixedScreenSize(widgets: readonly ScreenRoot[], group: number): { width: number; height: number } {
+  let width = 0, height = 0;
+  for (const w of widgets) if (w.id >>> 16 === group && w.parent === -1 && w.childIndex < 0 && !w.hidden) {
+    if (w.widthMode === 0) width = Math.max(width, w.rawWidth);
+    if (w.heightMode === 0) height = Math.max(height, w.rawHeight);
+  }
+  return { width, height };
+}
+/** A top level that replaces the game frame (character design, world map, cutscenes); 746/548 are the frames themselves. */
+export const isOwnScreen = (top: number) => top >= 0 && top !== 746 && top !== 548;
+
+let mobileInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+/** Safe-area insets (CSS px) of the mobile shell. */
+export function setMobileInsets(i: typeof mobileInsets) { mobileInsets = i; }
+
+/** Mobile layout of a full-screen top level: the interface space covers the safe area only, at the gameframe's scale or, if the
+ *  interface's fixed size `need` does not fit that way, scaled down uniformly until it does. Touches map through the canvas rect. */
+export function computeScreenLayout(stageWidth: number, stageHeight: number, dpr: number, need: { width: number; height: number }, insets = mobileInsets): FrameLayout {
+  const w = Math.max(1, stageWidth - insets.left - insets.right), h = Math.max(1, stageHeight - insets.top - insets.bottom);
+  const usual = computeLayout(2, stageWidth, stageHeight, dpr, true).scale;
+  const s = Math.min(usual, need.width ? w / need.width : usual, need.height ? h / need.height : usual);
+  const fw = Math.max(1, Math.floor(w / s + 1e-6)), fh = Math.max(1, Math.floor(h / s + 1e-6)), scale = Math.min(w / fw, h / fh);
+  return { mode: 2, logicalWidth: fw, logicalHeight: fh, scale, left: insets.left + Math.floor((w - fw * scale) / 2), top: insets.top + Math.floor((h - fh * scale) / 2), crisp: scale === 1 && dpr > 1 && Number.isInteger(dpr) };
+}
+
 /** `fill`: true = the mobile gameframe (game view), 'classic' = the mobile login/lobby screens (the 765x503 frame fills the stage). */
 export function computeLayout(mode: DisplayMode, stageWidth: number, stageHeight: number, dpr = 1, fill: boolean | 'classic' = layoutFill): FrameLayout {
   const w = Math.max(1, stageWidth), h = Math.max(1, stageHeight), d = dpr > 0 ? dpr : 1;

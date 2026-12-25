@@ -15,7 +15,7 @@ import { SHOW_SIDE_PANEL } from '../plugins/interfaces.ts';
 import type { Rs623Ui } from '../ui/Rs623Ui.ts';
 import type { PaintHit } from '../ui/painter.ts';
 import { shellButtons, logicalInsets, BUTTON, type Insets } from '../layout/mobile.ts';
-import { setMobileUiSize } from '../layout/display.ts';
+import { setMobileUiSize, setMobileInsets } from '../layout/display.ts';
 import { TouchInput, SHELL_ATTR, type TouchSurface } from './touch.ts';
 import { VirtualKeyboard, pressKey } from './keyboard.ts';
 import { drawGlyph, type Glyph, STONE_BG, STONE_EDGE, STONE_HI, GOLD, PARCH } from './icons.ts';
@@ -156,6 +156,7 @@ export class MobileShell {
     // the soft keyboard shrinks the window height on some phones: keep the layout while it is open (no jumping frame)
     if (!force && this.keyboard.open && W === this.lastW && H < this.lastH) return;
     this.lastW = W; this.lastH = H;
+    setMobileInsets(this.insets());
     this.trackWorld();
     const key = `${W}x${H}`;
     if (key !== this.stageKey || force) {

@@ -2,7 +2,7 @@ import { test, expect, describe } from 'bun:test';
 import { GestureMachine } from '../src/mobile/gestures.ts';
 import { resolveMobile } from '../src/mobile/mode.ts';
 import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
-import { computeLayout, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
+import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
 import { OPEN_STONE_SPRITE, frameBoxes, railCell, RAIL, MINIMAP_W, MINIMAP_H, MobileFrame, type FrameConfig, type Box } from '../src/mobile/frame.ts';
 import { resolveHitSlop, snapToHits } from '../src/mobile/hitslop.ts';
 import { isPressable } from '../src/ui/state.ts';
@@ -276,5 +276,27 @@ describe('keyboard text fields', () => {
     const title = hit((752 << 16) | 4, 38, 300, 459, 40, [], 'Enter amount:');
     expect(textFieldAt([title], 100, 320, opts(true))?.kind).toBe('field');
     expect(textFieldAt([title], 100, 320, opts(false))).toBeNull();
+  });
+});
+
+describe('full-screen top levels on a phone', () => {
+  const root = (file: number, rawWidth: number, rawHeight: number, mode = 0) => ({ id: (1028 << 16) | file, parent: -1, childIndex: -1, widthMode: mode, heightMode: mode, rawWidth, rawHeight, hidden: false });
+  test('the needed size is that of the absolute roots; window-sized roots and the game frames need none', () => {
+    expect(fixedScreenSize([root(0, 0, 0, 1), root(1, 765, 503), root(105, 1, 1)], 1028)).toEqual({ width: 765, height: 503 });
+    expect(fixedScreenSize([root(0, 0, 0, 1)], 1028)).toEqual({ width: 0, height: 0 });
+    expect([isOwnScreen(1028), isOwnScreen(755), isOwnScreen(746), isOwnScreen(548), isOwnScreen(-1)]).toEqual([true, true, false, false, false]);
+  });
+  test('character design fits inside the safe area in both orientations', () => {
+    for (const [w, h, t, r, b, l] of [[390, 844, 47, 0, 34, 0], [440, 956, 62, 0, 34, 0], [375, 667, 20, 0, 0, 0], [844, 390, 0, 47, 21, 47], [956, 440, 0, 62, 21, 62]]) {
+      const f = computeScreenLayout(w, h, 3, { width: 765, height: 503 }, { top: t, right: r, bottom: b, left: l });
+      expect(f.logicalWidth).toBeGreaterThanOrEqual(765); expect(f.logicalHeight).toBeGreaterThanOrEqual(503);
+      expect(f.left).toBeGreaterThanOrEqual(l); expect(f.top).toBeGreaterThanOrEqual(t);
+      expect(f.left + f.logicalWidth * f.scale).toBeLessThanOrEqual(w - r + 0.01); expect(f.top + f.logicalHeight * f.scale).toBeLessThanOrEqual(h - b + 0.01);
+    }
+  });
+  test('a screen that fits keeps the gameframe scale', () => {
+    const none = { top: 0, right: 0, bottom: 0, left: 0 };
+    expect(computeScreenLayout(1366, 1024, 2, { width: 765, height: 503 }, none).scale).toBe(1);
+    expect(computeScreenLayout(440, 956, 3, { width: 0, height: 0 }, none).logicalWidth).toBe(computeLayout(2, 440, 956, 3, true).logicalWidth);
   });
 });

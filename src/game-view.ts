@@ -14,7 +14,7 @@ import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { lazyModels } from './ui/modelHost.ts';
-import { computeLayout, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
+import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
@@ -182,6 +182,7 @@ export class GameView {
     session.world.onForceChat = (npc, index, text) => this.overhead.force(npc ? `n${index}` : index === session.world.index ? 'self' : `p${index}`, text, npc);
     stage.appendChild(this.ui.canvas);
     this.ui.onViewportChange = rect => { this.viewport = rect; this.layout(); };
+    this.ui.onTopChange = () => { if (isLayoutFill()) this.layout(); };
     this.ui.onMinimapWalk = (x, y, yaw, fx, fy) => { const w = this.session.world; this.setFlag(x, y); this.session.minimapWalk(x, y, minimapWalkTail(yaw, fx - w.baseX * 512, fy - w.baseY * 512)); };
     this.ui.onMinimapUseOnTile = (x, y) => { this.sceneMenu?.run(makeEntry({ option: '', action: 57, q: x, s: y })); };
     this.ui.walkOption = () => this.session.world.misc.walkOption;
@@ -665,11 +666,15 @@ export class GameView {
   }
   /** Interface space + canvases for the current mode (src/layout/display.ts): fixed frame centred at a crisp scale, or the whole window. */
   private layout() {
-    const f = this.frameLayout = computeLayout(this.mode, this.stage.clientWidth, this.stage.clientHeight, window.devicePixelRatio || 1);
+    const state = this.ui.runtime.state, sw = this.stage.clientWidth, sh = this.stage.clientHeight, dpr = window.devicePixelRatio || 1;
+    // phones: character design, world map etc. replace the frame and have to fit the safe area themselves
+    const own = isLayoutFill() && isOwnScreen(state.top);
+    const f = this.frameLayout = own ? computeScreenLayout(sw, sh, dpr, fixedScreenSize(state.all(), state.top)) : computeLayout(this.mode, sw, sh, dpr);
     this.ui.displayMode = this.mode;
     if (f.logicalWidth !== this.ui.logicalWidth || f.logicalHeight !== this.ui.logicalHeight) this.ui.setLogicalSize(f.logicalWidth, f.logicalHeight);
     const s = f.scale, ox = f.left, oy = f.top, v = this.viewport;
-    if (v && this.scene) {
+    if (own) this.sceneCanvas.style.display = 'none'; // the old 3D view would show around the fitted screen
+    if (v && this.scene && !own) {
       const sc = this.sceneCanvas.style;
       sc.left = `${ox + v.x * s}px`; sc.top = `${oy + v.y * s}px`; sc.width = `${v.width * s}px`; sc.height = `${v.height * s}px`; sc.display = '';
       this.placeLoading();

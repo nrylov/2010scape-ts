@@ -115,7 +115,10 @@ Inventory selected; that first tap on the selected stone only reveals it); leavi
 inventory with them.
 **Chat**: the chat button collapses/expands the chatbox (the filter bar stays); a chat-modal (dialogue, make-X) always shows it. The
 keyboard button enters the chat typing mode (the Enter the chat gate expects), shows the chat and raises the OS keyboard.
-**World map** (755) is a top level of its own: the frame steps aside (only the keyboard and More buttons stay).
+**Full-screen top levels** (character design 1028, world map 755, cutscenes) replace 746, so the frame steps aside (only the keyboard
+and More buttons stay). Their interface space covers the safe area only (`computeScreenLayout`, `src/layout/display.ts`) at the
+gameframe's scale; one with a fixed size (1028: a 765x503 layer) that does not fit is scaled down uniformly (0.51 CSS px per interface
+px on a 390 px wide phone held upright). Taps map through the canvas rectangle as usual; the old 3D view is hidden meanwhile.
 
 ## 4. Gesture map (`src/mobile/gestures.ts`, pure state machine, unit tested; `src/mobile/touch.ts` dispatches)
 | Gesture | Over | Result (synthetic desktop events at the original coordinates) |
