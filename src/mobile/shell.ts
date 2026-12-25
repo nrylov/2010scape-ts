@@ -27,6 +27,7 @@ import { MobileFrame, OPEN_STONE_SPRITE, TOP, C } from './frame.ts';
 import { installer } from '../pwa/install.ts';
 import { snapToHits } from './hitslop.ts';
 import { textFieldAt, type TextFieldTap } from './textFields.ts';
+import { settleViewport, watchViewport, type Origin } from './viewport.ts';
 import { isPressable } from '../ui/state.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
@@ -111,9 +112,7 @@ export class MobileShell {
     d.sidebar.setDrawer(true);
     this.buildButtons(); this.renderMore();
     this.offs.push(overlaySprites.onChange(() => { this.paintButtons(); this.feedback.reset(); this.renderMore(); }));
-    const onResize = () => this.apply();
-    window.addEventListener('resize', onResize); window.addEventListener('orientationchange', onResize);
-    this.offs.push(() => { window.removeEventListener('resize', onResize); window.removeEventListener('orientationchange', onResize); });
+    this.offs.push(watchViewport(nudge => this.check(nudge)));
     const outside = (e: PointerEvent) => { const t = e.target as Element | null; if (!t) return;
       this.armTabs();
       if (d.sidebar.drawerOpen && !t.closest('.rsb') && !t.closest('[data-hot="plugins"]')) d.sidebar.drawerOpen = false;
@@ -176,21 +175,28 @@ export class MobileShell {
     p.remove(); return v;
   }
   private lastW = 0; private lastH = 0; private stageKey = '';
+  /** where the visible area starts in client coordinates (not 0,0 only while the browser keeps the page panned) */
+  private origin: Origin = { x: 0, y: 0 };
   /** The stage is the whole window (the 3D view fills the screen, notch areas included); the frame keeps the interfaces in the safe area. */
   apply(force = false) {
     const W = innerWidth, H = innerHeight;
     // the soft keyboard shrinks the window height on some phones: keep the layout while it is open (no jumping frame)
     if (!force && this.keyboard.open && W === this.lastW && H < this.lastH) return;
     this.lastW = W; this.lastH = H;
-    setMobileInsets(this.insets());
+    const ins = this.insets(); setMobileInsets(ins);
     this.trackWorld();
-    const key = `${W}x${H}`;
+    const { x, y } = this.origin, key = `${W}x${H}@${x},${y}|${ins.top},${ins.right},${ins.bottom},${ins.left}`;
     if (key !== this.stageKey || force) {
       this.stageKey = key;
-      Object.assign(this.d.stage.style, { left: '0px', top: '0px', width: `${W}px`, height: `${H}px`, right: 'auto', bottom: 'auto' });
+      Object.assign(this.d.stage.style, { left: `${x}px`, top: `${y}px`, width: `${W}px`, height: `${H}px`, right: 'auto', bottom: 'auto' });
       window.dispatchEvent(new Event('resize'));
     }
     this.layoutFrame();
+  }
+  /** Re-reads the viewport (src/mobile/viewport.ts): the window, the insets or the page offset may have changed without an event. */
+  private check(nudge = false) {
+    this.origin = settleViewport(window, nudge);
+    this.apply();
   }
   /** Installs/refreshes the frame on the game interface and places the shell buttons. */
   private layoutFrame() {
@@ -206,7 +212,7 @@ export class MobileShell {
       else if (changed) { ui.runtime.state.relayout(); ui.repaint(); }
       const B = this.frame.current;
       const chatTop = B && lay.orientation === 'portrait' ? this.client(ui, 0, B.chatShown ? B.chat.y : B.bar.y).y : undefined;
-      this.placeColumn(ui, leftColumn(W, H, ins, SLOTS, this.hotkeys.open, chatTop));
+      this.placeColumn(ui, leftColumn(W, H, ins, SLOTS, this.hotkeys.open, chatTop === undefined ? undefined : chatTop - this.origin.y));
     } else {
       this.hideColumn();
       if (this.frameUi) { this.frameUi.runtime.state.setPresentation(null); this.frameUi = this.frame = undefined; }
@@ -215,6 +221,8 @@ export class MobileShell {
   }
   /** On a full-screen top level of its own (world map): keyboard, more; title/lobby: keyboard, plugins, more. (In the world frame see placeColumn.) */
   private visibleButtons(): string[] { return this.inGameState ? ['keyboard', 'more'] : ['keyboard', 'plugins', 'more']; }
+  /** A rect computed for the window, moved onto the visible area. */
+  private shift(r: Rect | undefined): Rect | undefined { return r && { ...r, x: r.x + this.origin.x, y: r.y + this.origin.y }; }
   private set(b: HTMLElement, r: Rect | undefined) { if (!r) { b.style.display = 'none'; return; } Object.assign(b.style, { display: '', left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` }); }
   /** The world frame's left edge (logout, chat, keyboard; the hotkey rail; Hotkeys; popout), the side-stone collapse button and the
    *  tap-to-drop tint. Whatever an open modal covers is hidden. */
@@ -225,6 +233,7 @@ export class MobileShell {
     const modal = this.frame!.st.modalOpen ? this.modalRect(ui) : undefined, m = modal && css(modal);
     const free = (r: Rect) => !m || r.x >= m.x + m.w || r.x + r.w <= m.x || r.y >= m.y + m.h || r.y + r.h <= m.y;
     const place = (k: string, r: Rect | undefined) => this.set(this.hot.get(k)!, r && free(r) ? r : undefined);
+    col = { ...col, top: col.top.map(r => this.shift(r)!), slots: col.slots.map(r => this.shift(r)!), rail: this.shift(col.rail), toggle: this.shift(col.toggle)!, popout: this.shift(col.popout)! };
     place('logout', col.top[0]); place('chat', col.top[1]); place('keyboard', col.top[2]);
     const railFree = free(col.toggle) && (!col.rail || free(col.rail));
     for (let i = 0; i < SLOTS; i++) this.set(this.hot.get(`hk${i}`)!, railFree ? col.slots[i] : undefined);
@@ -255,7 +264,7 @@ export class MobileShell {
   }
   private placeButtons(rects: { x: number; y: number; w: number; h: number }[]) {
     const vis = this.visibleButtons();
-    for (const k of ['keyboard', 'plugins', 'more']) { const i = vis.indexOf(k), r = i < 0 ? undefined : rects[i]; this.set(this.hot.get(k)!, r); }
+    for (const k of ['keyboard', 'plugins', 'more']) { const i = vis.indexOf(k), r = i < 0 ? undefined : rects[i]; this.set(this.hot.get(k)!, this.shift(r)); }
   }
 
   // ---- buttons ----
@@ -532,6 +541,7 @@ export class MobileShell {
   }
 
   private refresh() {
+    this.check();
     this.trackWorld();
     this.trackContext();
     document.documentElement.classList.toggle('rsm-world', this.inGameState); // the host status line would sit on the chat bar

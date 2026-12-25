@@ -9,6 +9,7 @@ import { isPressable } from '../src/ui/state.ts';
 import { layoutWidget } from '../src/ui/layout.ts';
 import { keySpec } from '../src/mobile/keyboard.ts';
 import { textFieldAt } from '../src/mobile/textFields.ts';
+import { settleViewport, type ViewportWindow } from '../src/mobile/viewport.ts';
 import type { PaintHit } from '../src/ui/painter.ts';
 import { leftColumn } from '../src/layout/mobile.ts';
 import { laidBack, railShape } from '../src/mobile/frame.ts';
@@ -302,6 +303,27 @@ describe('full-screen top levels on a phone', () => {
     expect(computeScreenLayout(1366, 1024, 2, { width: 765, height: 503 }, none).scale).toBe(1);
     expect(computeScreenLayout(440, 956, 3, { width: 0, height: 0 }, none).logicalWidth).toBe(computeLayout(2, 440, 956, 3, true).logicalWidth);
   });
+});
+
+// ---- rotation / panned page ----
+function fakeWindow(o: { scrollY?: number; offsetTop?: number; scale?: number; focus?: string } = {}) {
+  const scrolls: number[] = [];
+  const w: ViewportWindow = { scrollX: 0, scrollY: o.scrollY ?? 0, scrollTo(_x, y) { scrolls.push(y); this.scrollY = y; },
+    visualViewport: { offsetLeft: 0, offsetTop: o.offsetTop ?? 0, scale: o.scale ?? 1 },
+    document: { activeElement: o.focus ? { tagName: o.focus } : null, documentElement: { scrollTop: 0, scrollLeft: 0 }, body: { scrollTop: 0, scrollLeft: 0, style: { minHeight: '' } } } };
+  return { w, scrolls };
+}
+test('viewport: a page left scrolled is put back; a pan the browser keeps is reported as the origin', () => {
+  const a = fakeWindow({ scrollY: 60 });
+  expect(settleViewport(a.w)).toEqual({ x: 0, y: 0 }); expect(a.w.scrollY).toBe(0);
+  const b = fakeWindow({ offsetTop: 62 });
+  expect(settleViewport(b.w)).toEqual({ x: 0, y: 62 });
+  const n = fakeWindow(); settleViewport(n.w, true); expect(n.scrolls).toEqual([1, 0]); expect(n.w.document.body.style.minHeight).toBe('');
+});
+test('viewport: left alone while a field has the keyboard, and pinch zoom is no offset', () => {
+  const a = fakeWindow({ scrollY: 60, offsetTop: 200, focus: 'INPUT' });
+  expect(settleViewport(a.w, true)).toEqual({ x: 0, y: 0 }); expect(a.scrolls).toEqual([]);
+  expect(settleViewport(fakeWindow({ offsetTop: 62, scale: 2 }).w)).toEqual({ x: 0, y: 0 });
 });
 
 // ---- OSRS Mobile hotkeys ----

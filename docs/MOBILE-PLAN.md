@@ -158,6 +158,11 @@ point on the topmost game element (`elementsFromPoint` minus shell elements), so
 work unchanged. The frame moves interfaces in interface space, so painting, hit testing and input all use the same boxes: there is no
 second mapping (the old magnifier copies are gone).
 
+**Rotation (installed iOS web app).** The resize event can arrive before `innerWidth`/`innerHeight` and the safe-area insets change,
+with none after it, and the page can be left scrolled. The shell re-reads them on every viewport event, again up to 1.5 s later and
+from its 200 ms poll, and puts a scrolled page back while no field has focus (`src/mobile/viewport.ts`,
+`tests/mobile-rotate-flow.ts`). Emulation cannot reproduce iOS's own hit-testing, so confirm on a phone.
+
 ## 8. Mode selection
 `?mobile=1|0` wins for the page load; otherwise the stored choice (`rs623-mobile`: auto/on/off, settable from More); auto = coarse
 primary pointer with touch points (phones/tablets). Mobile forces the resizable top level (stored screen-size pref 2).
