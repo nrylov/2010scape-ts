@@ -73,10 +73,12 @@ export class OverlaySprites {
     this.sheets.set(id, p); p.catch(() => { if (this.sheets.get(id) === p) this.sheets.delete(id); });
     return p;
   }
+  private readonly decoding = new Set<string>();
   /** Synchronous canvas for shell/plugin DOM use: undefined until decoded (the call starts the load and onChange listeners fire when ready). */
   canvas(name: string): HTMLCanvasElement | undefined {
     const c = this.canvases.get(name); if (c) return c;
-    const id = this.idOf(name); if (id === undefined || typeof document === 'undefined') return undefined;
+    const id = this.idOf(name); if (id === undefined || typeof document === 'undefined' || this.decoding.has(name)) return undefined;
+    this.decoding.add(name); // one decode and one change event per name, however often it is asked for meanwhile
     void this.sheet(id).then((s) => {
       const f = s.frames[0], cv = document.createElement('canvas'); cv.width = f.width; cv.height = f.height;
       const ctx = cv.getContext('2d')!, img = ctx.createImageData(f.width, f.height), d = new Uint32Array(img.data.buffer);

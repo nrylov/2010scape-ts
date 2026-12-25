@@ -224,10 +224,13 @@ drawer; hold, or the drawer's "..." button, opens More, which has a picker per s
   Socials (no 623 equivalent here); NPC highlight draws tile and name, not a model outline.
 - Side stones: the arrow above them hides the second (laid-back) column (saved). The open tab's own stone closes the panel; Logout and
   scripts that select a tab after the first touch open it.
-- Icons: real OSRS sprites when the local pack is imported (`hotkey-*`: run 4812, tap to drop 4799, NPC 5797, ground edit 4801, tiles 4800,
-  ground labels 4817, special 4813, quick prayers 4811, popout 4797, logout 3560, chat 664, keyboard 4794, collapse arrows 4795/4796,
-  rail arrows 4802/4803); code-drawn fallbacks otherwise. Side-panel hotkeys use the 623 stone icons. `deploy/k8s/redeploy.sh` copies
-  `local/mobile-assets/`, so a redeploy after importing ships them.
+- Look: the column is composed from the original's own sprites in its sprite pixels (`src/mobile/skin.ts`; sizes `OSM` in
+  `src/layout/mobile.ts`, 0.85 CSS px per sprite pixel, measured on an iPhone screenshot): stones 5767/5769 (hotkeys), 5773-5775 (top),
+  5783 (Hotkeys), 5776 (popout), rail cap 5784, nine-slice frame 5814-5822, caption in p11 (494), run boot 1069/1070; icons tap to drop
+  4799, NPC 5797, ground edit 4801, tiles 4800, ground labels 4817, special 4813, quick prayers 4811, popout 4797, logout 3560, chat
+  664, keyboard 4794, arrows 4802/4803 and 4795/4796. The arrow points up while the rail is out. Code-drawn fallbacks without the
+  pack. Side-panel hotkeys use the 623 stone icons. Extract with `tools/extract-osrs-sprites.ts --mobile`, then
+  `tools/import-mobile-assets.ts local/mobile-assets-src`; `deploy/k8s/redeploy.sh` copies `local/mobile-assets/`.
 - Check: `bun tests/mobile-hotkeys-flow.ts` (WebKit, iPhone landscape and portrait).
 
 ## 10. Status (2026-12-21: Scorpia-style gameframe)

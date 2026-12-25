@@ -126,12 +126,35 @@ export const NAMED: Record<string, string> = {
   'tap-marker': '1625-0', 'long-press-ring': '1626-0', // CLICKCIRCLE_FILLED / CLICKCIRCLE_OUTLINE (first frame)
   'hotkey-keyboard': '4794', 'hotkey-chat': '664', 'hotkey-plugins': '4797', 'hotkey-settings': '908', 'hotkey-logout': '3560', 'hotkey-world-switch': '3020',
   // mobile hotkey rail (the OSRS-Mobile hotkey icon set, 4794-4820) and the Hotkeys / side-stone collapse arrows
-  'hotkey-run': '4812', 'hotkey-tapdrop': '4799', 'hotkey-npc': '5797', 'hotkey-ground-edit': '4801', 'hotkey-tiles': '4800', 'hotkey-ground-items': '4817',
+  'hotkey-run': '1069', 'hotkey-run-on': '1070', 'hotkey-tapdrop': '4799', 'hotkey-npc': '5797', 'hotkey-ground-edit': '4801', 'hotkey-tiles': '4800', 'hotkey-ground-items': '4817',
   'hotkey-special': '4813', 'hotkey-quickprayer': '4811', 'hotkey-up': '4802', 'hotkey-down': '4803', 'hotkey-collapse': '4795', 'hotkey-expand': '4796',
+  // the left edge's chrome (src/mobile/skin.ts): button stones, the rail's cap and its nine-slice frame
+  'hotkey-bg-slot': '5767', 'hotkey-bg-slot-red': '5769', 'hotkey-bg-top': '5773', 'hotkey-bg-top-light': '5774', 'hotkey-bg-top-red': '5775',
+  'hotkey-bg-popout': '5776', 'hotkey-bg-toggle': '5783', 'hotkey-cap': '5784',
+  'hotkey-frame-tl': '5814', 'hotkey-frame-t': '5815', 'hotkey-frame-tr': '5816', 'hotkey-frame-l': '5817', 'hotkey-frame-c': '5818',
+  'hotkey-frame-r': '5819', 'hotkey-frame-bl': '5820', 'hotkey-frame-b': '5821', 'hotkey-frame-br': '5822',
   'hotkey-round': '5794', 'hotkey-round-selected': '5795', 'hotkey-round-red': '5796', // 897 ORBS_OSM round button backgrounds
 };
+/** OSRS p11_full, the font of the "Hotkeys" caption. */
+const LABEL_FONT = 494;
 /** Families extracted as <prefix>-<group>: 14 side-tab icons, prayer sprites, orb/status icons. */
 export const FAMILIES: [string, string][] = [['tab', '168,1709,3560,898-910,4795'], ['prayer', '100-154'], ['status', '502-577,1059-1069']];
+
+/** `text` in an OSRS bitmap font (sprite group `font`, advances from the metrics in index 13): white with a 1 px black shadow. */
+function textImage(text: string, font: number): { w: number; h: number; pixels: Uint32Array } {
+  const frames = decodeSprites(container(readGroup(8, font)!)).frames, advance = container(readGroup(13, font)!);
+  const placed: { x: number; f: (typeof frames)[number] }[] = [];
+  let pen = 0;
+  for (const ch of text) { const c = ch.charCodeAt(0); placed.push({ x: pen, f: frames[c] }); pen += advance[c]; }
+  const lit = placed.filter(p => p.f.width && p.f.height);
+  const top = Math.min(...lit.map(p => p.f.offsetY)), bottom = Math.max(...lit.map(p => p.f.offsetY + p.f.height));
+  const left = Math.min(...lit.map(p => p.x + p.f.offsetX)), right = Math.max(...lit.map(p => p.x + p.f.offsetX + p.f.width));
+  const w = right - left + 1, h = bottom - top + 1, pixels = new Uint32Array(w * h);
+  for (const [dx, colour] of [[1, 0xff000000], [0, 0xffffffff]]) for (const p of lit) for (let y = 0; y < p.f.height; y++) for (let x = 0; x < p.f.width; x++) {
+    if (p.f.pixels[y * p.f.width + x] >>> 24) pixels[(p.f.offsetY - top + y + dx) * w + p.x + p.f.offsetX - left + x + dx] = colour;
+  }
+  return { w, h, pixels };
+}
 
 function parseRanges(s: string): number[] {
   const out: number[] = [];
@@ -150,6 +173,7 @@ if (import.meta.main) {
       const f = decodeSprites(container(raw)).frames[frame]; if (!f?.width || !f.height) { console.warn(`missing frame ${name} (${id}-${frame})`); return; }
       writeFileSync(join(outDir, `${name}.png`), png(f.width, f.height, f.pixels)); n++;
     };
+    const label = textImage('Hotkeys', LABEL_FONT); writeFileSync(join(outDir, 'hotkey-label.png'), png(label.w, label.h, label.pixels)); n++;
     for (const [name, ref] of Object.entries(NAMED)) { const [g, fr] = ref.split('-').map(Number); save(name, g, fr || 0); }
     for (const [prefix, ranges] of FAMILIES) for (const id of parseRanges(ranges)) if (readGroup(8, id)) save(`${prefix}-${id}`, id, 0);
     console.log(`wrote ${n} named PNGs to ${outDir}`); process.exit(0);

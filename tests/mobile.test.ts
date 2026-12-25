@@ -334,7 +334,7 @@ test('left column: top stack, framed rail, Hotkeys and popout fit without overla
     for (const r of rects) { expect(r.x).toBeGreaterThanOrEqual(ins.left); expect(r.y).toBeGreaterThanOrEqual(ins.top); expect(r.y + r.h).toBeLessThanOrEqual(h - ins.bottom); }
     for (let i = 1; i < rects.length; i++) expect(rects[i - 1].y + rects[i - 1].h).toBeLessThanOrEqual(rects[i].y);
     for (const s of c.slots) { expect(s.y).toBeGreaterThanOrEqual(c.rail!.y); expect(s.y + s.h).toBeLessThanOrEqual(c.rail!.y + c.rail!.h); }
-    expect(c.size).toBeGreaterThanOrEqual(28);
+    expect(c.size).toBeGreaterThanOrEqual(28); expect(c.size).toBeLessThanOrEqual(34);
   }
   expect(leftColumn(956, 440, { top: 0, right: 0, bottom: 0, left: 0 }, 5, false).rail).toBeUndefined();
 });

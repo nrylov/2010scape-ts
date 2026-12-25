@@ -28,6 +28,7 @@ import { installer } from '../pwa/install.ts';
 import { snapToHits } from './hitslop.ts';
 import { textFieldAt, type TextFieldTap } from './textFields.ts';
 import { settleViewport, watchViewport, type Origin } from './viewport.ts';
+import { paintFace, type Face } from './skin.ts';
 import { isPressable } from '../ui/state.ts';
 
 export interface ShellDeps { stage: HTMLElement; login: Login623; flow: SessionFlow; plugins: PluginManager; sidebar: PluginSidebar }
@@ -59,10 +60,10 @@ html.rsm-world #status{visibility:hidden}
 .rsm-more.open{display:flex}.rsm-more button{min-height:44px;flex:none;font:inherit;color:${PARCH};background:${STONE_HI};border:2px solid ${STONE_EDGE};border-radius:5px;text-align:left;padding:0 10px}
 .rsm-quick{display:flex;gap:8px}.rsm-quick button{width:52px;min-height:44px;padding:0;display:flex;align-items:center;justify-content:center;text-align:center}.rsm-quick button:disabled{opacity:.4}.rsm-quick canvas{pointer-events:none}
 .rsm-more b{color:${GOLD};font-size:13px}
-.rsm-btn.lit{background:linear-gradient(#a8382a,#6e1f17);border-color:#e0705c}
-.rsm-rail{position:fixed;z-index:49;box-sizing:border-box;border:2px solid ${STONE_EDGE};border-radius:4px;background:rgba(62,53,41,.85);box-shadow:0 -4px 0 -1px ${STONE_HI}}
-.rsm-rail .rsm-btn{opacity:1}
-.rsm-rail-btn{border-radius:5px}
+.rsm-btn.rsm-osm{border:0;border-radius:0;background:none;opacity:1;overflow:hidden}
+.rsm-btn.rsm-osm:active{filter:brightness(1.15)}
+.rsm-rail{position:fixed;z-index:49;pointer-events:none}
+.rsm-rail canvas{display:block}
 .rsm-tint{position:fixed;z-index:48;display:none;pointer-events:none;background:rgba(220,30,20,.26);border:2px solid rgba(255,70,50,.9);box-sizing:border-box}
 .rsm-toast{position:fixed;z-index:71;display:none;left:50%;top:40%;transform:translate(-50%,-50%);padding:8px 14px;background:${STONE_BG};border:2px solid ${STONE_EDGE};border-radius:6px;font:14px Verdana,Arial,sans-serif;color:${PARCH};pointer-events:none}
 .rsm-slot{display:flex;gap:6px;align-items:center}.rsm-slot select{flex:1;min-height:44px;font:inherit;color:${PARCH};background:${STONE_HI};border:2px solid ${STONE_EDGE};border-radius:5px}
@@ -80,6 +81,8 @@ export class MobileShell {
   private readonly toast = this.el('div', 'rsm-toast');
   private toastTimer = 0; private holdTimer = 0; private closeTimer = 0; private held = false;
   private moreButton!: HTMLButtonElement;
+  /** counts pack sprites arriving: a face painted before all of its pictures were decoded is painted again */
+  private skinRev = 0;
   /** the scripts' open side tab (stone index or 'exit') when last looked at; a change opens the side panel */
   private scriptTab?: string; private armed = false; private wasInGame = false;
   private readonly style = document.createElement('style');
@@ -105,13 +108,14 @@ export class MobileShell {
     document.documentElement.classList.add('rs-mobile');
     this.style.textContent = CSS; document.head.append(this.style);
     this.meta();
+    this.rail.append(document.createElement('canvas'));
     document.body.append(this.more, this.rail, this.tint, this.toast);
     this.touch = new TouchInput({ stage: d.stage, surface: () => this.surface(), camera: (y, p, z) => d.plugins.nudgeCamera(y, p, z), invert: () => ({ x: this.prefs.invertX, y: this.prefs.invertY }), feedback: this.feedback, press: (x, y, kind) => this.onPress(x, y, kind) });
     const touchEnd = () => this.raiseKeyboard();
     window.addEventListener('touchend', touchEnd, true); this.offs.push(() => window.removeEventListener('touchend', touchEnd, true));
     d.sidebar.setDrawer(true);
     this.buildButtons(); this.renderMore();
-    this.offs.push(overlaySprites.onChange(() => { this.paintButtons(); this.feedback.reset(); this.renderMore(); }));
+    this.offs.push(overlaySprites.onChange(() => { this.skinRev++; this.paintButtons(); this.feedback.reset(); this.renderMore(); }));
     this.offs.push(watchViewport(nudge => this.check(nudge)));
     const outside = (e: PointerEvent) => { const t = e.target as Element | null; if (!t) return;
       this.armTabs();
@@ -240,6 +244,8 @@ export class MobileShell {
     this.set(this.rail, railFree ? col.rail : undefined);
     this.set(this.hot.get('hotkeys')!, railFree ? col.toggle : undefined);
     place('plugins', col.popout); this.set(this.moreButton, undefined);
+    for (const k of ['logout', 'chat', 'keyboard', 'plugins', 'hotkeys', ...Array.from({ length: SLOTS }, (_, i) => `hk${i}`)]) this.hot.get(k)!.classList.add('rsm-osm');
+    if (railFree && col.rail) this.paintRail(col.rail);
     const fold = css(B.toggle); place('stones', fold);
     this.placeTint(ui, css);
   }
@@ -264,10 +270,26 @@ export class MobileShell {
   }
   private placeButtons(rects: { x: number; y: number; w: number; h: number }[]) {
     const vis = this.visibleButtons();
-    for (const k of ['keyboard', 'plugins', 'more']) { const i = vis.indexOf(k), r = i < 0 ? undefined : rects[i]; this.set(this.hot.get(k)!, this.shift(r)); }
+    for (const k of ['keyboard', 'plugins', 'more']) { const i = vis.indexOf(k), r = i < 0 ? undefined : rects[i]; this.hot.get(k)!.classList.remove('rsm-osm'); this.set(this.hot.get(k)!, this.shift(r)); }
   }
 
   // ---- buttons ----
+  private paintRail(r: Rect) {
+    const c = this.rail.firstChild as HTMLCanvasElement, dpr = devicePixelRatio || 1, key = `${r.w}x${r.h}@${dpr}|${this.skinRev}`;
+    if (c.dataset.key === key) return;
+    c.dataset.key = key; paintFace(c, { part: 'rail' }, r.w, r.h, dpr);
+  }
+  /** A button of the world's left edge: the whole face (stone, icon, caption) is one canvas (src/mobile/skin.ts). */
+  private paintOsm(b: HTMLButtonElement, k: string, id: HotkeyId | undefined, g: Glyph, lit: boolean, tab: HTMLCanvasElement | undefined) {
+    const w = parseFloat(b.style.width), h = parseFloat(b.style.height), dpr = devicePixelRatio || 1, c = b.firstChild as HTMLCanvasElement;
+    const face: Face = id ? { part: 'slot', tone: lit ? 'red' : 'dark' } : k === 'hotkeys' ? { part: 'toggle' } : k === 'plugins' ? { part: 'popout' }
+      : { part: 'top', tone: k === 'logout' ? 'dark' : k === 'keyboard' ? (this.keyboard.open ? 'red' : 'light') : this.prefs.chat ? 'light' : 'dark' };
+    face.glyph = g;
+    face.icon = tab ?? (id === 'run' && lit ? overlaySprites.canvas('hotkey-run-on') : undefined) ?? packGlyph(g);
+    const key = `osm|${w}x${h}@${dpr}|${face.part}|${face.tone}|${g}|${id ?? ''}|${this.skinRev}|${lit}`;
+    if (c.dataset.key === key) return;
+    c.dataset.key = key; paintFace(c, face, w, h, dpr);
+  }
   private buildButtons() {
     const add = (k: string, glyph: Glyph, label: string, act: () => void) => {
       const b = this.el('button', 'rsm-btn'); b.type = 'button'; b.dataset.hot = k; b.title = label; b.setAttribute('aria-label', label);
@@ -281,7 +303,7 @@ export class MobileShell {
     add('keyboard', 'keyboard', 'Keyboard', () => this.openKeyboard());
     add('plugins', 'plugins', 'Plugins', () => { if (this.held) return; this.more.classList.remove('open'); this.d.sidebar.drawerOpen = !this.d.sidebar.drawerOpen; });
     add('more', 'more', 'More', () => this.toggleMore());
-    for (let i = 0; i < SLOTS; i++) { add(`hk${i}`, 'more', `Hotkey ${i + 1}`, () => this.hotkey(this.slot(i))); this.hot.get(`hk${i}`)!.classList.add('rsm-rail-btn'); }
+    for (let i = 0; i < SLOTS; i++) add(`hk${i}`, 'more', `Hotkey ${i + 1}`, () => this.hotkey(this.slot(i)));
     add('hotkeys', 'up', 'Hotkeys (hold: next layout)', () => { if (this.held) return; this.hotkeys.open = !this.hotkeys.open; this.saveHotkeys(); this.layoutFrame(); });
     add('stones', 'collapse', 'Show or hide the second stone column', () => { this.prefs.stonesCollapsed = !this.prefs.stonesCollapsed; this.save(); this.layoutFrame(); });
     this.holdAction(this.hot.get('hotkeys')!, () => this.nextLayout());
@@ -360,32 +382,28 @@ export class MobileShell {
   private paintButtons() {
     const dpr = devicePixelRatio || 1;
     const on: Record<string, boolean> = { keyboard: this.keyboard.open, chat: this.prefs.chat, plugins: this.d.sidebar.drawerOpen, more: this.more.classList.contains('open') };
-    const stoneBg = overlaySprites.canvas('stone-bg'), stoneSel = overlaySprites.canvas('stone-bg-selected');
     for (const [k, b] of this.hot) {
       if (b.style.display === 'none') continue;
       const hk = /^hk(\d)$/.exec(k), id = hk ? this.slot(Number(hk[1])) : undefined, def = id && hotkeyDef(id);
-      const box = Math.min(parseFloat(b.style.width) || BUTTON, parseFloat(b.style.height) || BUTTON), size = Math.round(box * (id ? 0.78 : k === 'stones' ? 0.7 : 0.65));
+      const box = Math.min(parseFloat(b.style.width) || BUTTON, parseFloat(b.style.height) || BUTTON), size = Math.round(box * (k === 'stones' ? 0.7 : 0.65));
       const c = b.firstChild as HTMLCanvasElement;
-      const g: Glyph = k === 'hotkeys' ? (this.hotkeys.open ? 'down' : 'up') : k === 'stones' ? (this.prefs.stonesCollapsed ? 'expand' : 'collapse') : def?.glyph ?? (b as unknown as { glyph: Glyph }).glyph;
+      const g: Glyph = k === 'hotkeys' ? (this.hotkeys.open ? 'up' : 'down') // as the original: up while the rail is out
+         : k === 'stones' ? (this.prefs.stonesCollapsed ? 'expand' : 'collapse') : def?.glyph ?? (b as unknown as { glyph: Glyph }).glyph;
       const tab = id?.startsWith('tab:') ? this.tabIcon(id.slice(4)) as HTMLCanvasElement | undefined : undefined;
       const lit = id ? this.lit(id) : false, pressed = id ? lit : !!on[k];
       if (def) { b.title = def.label; b.setAttribute('aria-label', def.label); b.dataset.hotkey = id; }
-      const bg = id ? (lit ? stoneSel : stoneBg) : undefined;
-      const url = bg ? this.dataUrl(bg) : '';
-      if (b.dataset.bg !== url.slice(-40)) { b.dataset.bg = url.slice(-40); b.style.backgroundImage = url ? `url(${url})` : ''; b.style.backgroundSize = url ? '100% 100%' : ''; }
       b.classList.toggle('lit', lit);
       b.setAttribute('aria-pressed', String(pressed));
-      const pack = tab ?? packGlyph(g), key = `${size}|${g}|${pack ? `${pack.width}x${pack.height}` : ''}|${id ?? ''}|${pressed}`;
+      if (b.classList.contains('rsm-osm')) { this.paintOsm(b, k, id, g, lit, tab); continue; }
+      const pack = packGlyph(g), key = `${size}|${g}|${pack ? `${pack.width}x${pack.height}` : ''}|${id ?? ''}|${pressed}`;
       if (c.dataset.key === key) continue;
       c.dataset.key = key;
-      if (c.width !== Math.round(size * dpr)) { c.width = c.height = Math.round(size * dpr); c.style.width = c.style.height = `${size}px`; }
+      if (c.width !== Math.round(size * dpr) || c.height !== c.width) { c.width = c.height = Math.round(size * dpr); c.style.width = c.style.height = `${size}px`; }
       const x = c.getContext('2d')!; x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, size, size);
       if (pack) { x.imageSmoothingEnabled = pack.width * 2 > size * dpr; const sc = Math.min(size / pack.width, size / pack.height), w = pack.width * sc, h = pack.height * sc; x.drawImage(pack, (size - w) / 2, (size - h) / 2, w, h); }
       else drawGlyph(x, g, size, pressed);
     }
   }
-  private readonly urls = new WeakMap<HTMLCanvasElement, string>();
-  private dataUrl(c: HTMLCanvasElement) { let u = this.urls.get(c); if (!u) this.urls.set(c, u = c.toDataURL()); return u; }
   /** Keyboard: in the world, enter the chat typing mode (the Enter the chat gate expects) and show the chat; then raise the OS keyboard. */
   private openKeyboard() {
     if (this.keyboard.open) { this.keyboard.hide(); return; }

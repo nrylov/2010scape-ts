@@ -31,10 +31,20 @@ export function shellButtons(width: number, height: number, insets: Insets, coun
 /** Interface-pixel insets for CSS insets at `k` logical pixels per CSS pixel (rounded up: never under a notch). */
 export const logicalInsets = (i: Insets, k: number): Insets => ({ top: Math.ceil(i.top * k), right: Math.ceil(i.right * k), bottom: Math.ceil(i.bottom * k), left: Math.ceil(i.left * k) });
 
-/** Gap inside the framed hotkey rail and between its buttons (CSS px). */
-export const RAIL_PAD = 3, RAIL_GAP = 1;
+/**
+ * The left edge in OSRS Mobile's own sprite pixels (measured on the original: the logout, chat and keyboard stones, the rail's cap
+ * over five 40 px hotkey stones, the Hotkeys button and the framed popout button). `u` CSS px per sprite pixel reproduces the
+ * original's size on an iPhone Pro Max; lower screens scale the whole column down.
+ */
+export const OSM = {
+  u: 0.85, minU: 0.65,
+  top: { w: 58, h: 40 }, topGap: 1, cap: 10, frameInset: 5, slot: { w: 40, h: 40 }, railFoot: 3, rail: { w: 58, h: 213 },
+  toggle: { w: 58, h: 33 }, popout: { w: 58, h: 46 }, popoutGap: 1,
+};
 export interface LeftColumn {
-  orientation: Orientation; size: number;
+  orientation: Orientation;
+  /** CSS px of a hotkey stone, and per sprite pixel */
+  size: number; u: number;
   /** logout, chat, keyboard at the top-left */
   top: Rect[];
   /** the framed hotkey rail and its buttons (undefined / empty while collapsed) */
@@ -45,23 +55,22 @@ export interface LeftColumn {
 }
 /**
  * OSRS Mobile's left edge: three buttons at the top, then (anchored to the bottom) the framed hotkey rail, the Hotkeys button and the
- * popout button. `bottomCss` is where the column ends (portrait: the top of the chat). Button size shrinks to fit low screens.
+ * popout button. `bottomCss` is where the column ends (portrait: the top of the chat).
  */
 export function leftColumn(width: number, height: number, insets: Insets, slots: number, open: boolean, bottomCss?: number): LeftColumn {
   const orientation: Orientation = width >= height ? 'landscape' : 'portrait';
   const bottom = Math.min(height - insets.bottom, bottomCss ?? height - insets.bottom);
-  // 3 top buttons + the rail's slots + the Hotkeys button (0.85) + the popout, plus their gaps and the rail frame
-  const fixed = 3 * BUTTON_GAP + 2 * RAIL_PAD + (slots - 1) * RAIL_GAP + 5 * BUTTON_GAP;
-  const size = Math.max(26, Math.min(BUTTON, Math.floor((bottom - insets.top - fixed) / (3 + slots + 0.85 + 1))));
-  const w = size + 2 * RAIL_PAD, x = insets.left + BUTTON_GAP;
-  const top = [0, 1, 2].map(i => ({ x, y: insets.top + BUTTON_GAP + i * (size + BUTTON_GAP), w, h: size }));
-  const popout = { x, y: bottom - BUTTON_GAP - size, w, h: size };
-  const th = Math.round(size * 0.85), toggle = { x, y: popout.y - BUTTON_GAP - th, w, h: th };
+  const railH = OSM.cap + slots * OSM.slot.h + OSM.railFoot;
+  const total = 3 * OSM.top.h + 2 * OSM.topGap + 8 + railH + OSM.toggle.h + OSM.popoutGap + OSM.popout.h;
+  const u = Math.max(OSM.minU, Math.min(OSM.u, (bottom - insets.top - 2 * BUTTON_GAP) / total));
+  const x = insets.left + BUTTON_GAP, w = OSM.top.w * u, size = OSM.slot.h * u;
+  const top = [0, 1, 2].map(i => ({ x, y: insets.top + BUTTON_GAP + i * (OSM.top.h + OSM.topGap) * u, w, h: OSM.top.h * u }));
+  const popout = { x, y: bottom - BUTTON_GAP - OSM.popout.h * u, w, h: OSM.popout.h * u };
+  const toggle = { x, y: popout.y - (OSM.popoutGap + OSM.toggle.h) * u, w, h: OSM.toggle.h * u };
   let rail: Rect | undefined; const out: Rect[] = [];
   if (open) {
-    const h = slots * size + (slots - 1) * RAIL_GAP + 2 * RAIL_PAD;
-    rail = { x, y: toggle.y - BUTTON_GAP - h, w, h };
-    for (let i = 0; i < slots; i++) out.push({ x: x + RAIL_PAD, y: rail.y + RAIL_PAD + i * (size + RAIL_GAP), w: size, h: size });
+    rail = { x, y: toggle.y - railH * u, w, h: railH * u };
+    for (let i = 0; i < slots; i++) out.push({ x: x + (OSM.top.w - OSM.slot.w) / 2 * u, y: rail.y + (OSM.cap + i * OSM.slot.h) * u, w: size, h: size });
   }
-  return { orientation, size, top, rail, slots: out, toggle, popout, leftReserveCss: w + 2 * BUTTON_GAP };
+  return { orientation, size, u, top, rail, slots: out, toggle, popout, leftReserveCss: w + 2 * BUTTON_GAP };
 }
