@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "2010scape-web",
+      "name": "2010scape-ts",
       "devDependencies": {
         "@playwright/test": "^1.49.0",
         "@types/bun": "latest",
