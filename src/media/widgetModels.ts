@@ -8,12 +8,12 @@ import type { WidgetInstance } from "../ui/state";
 import type { ModelDraw, WidgetModelRenderer } from "../ui/modelHost";
 import type { DecodedModel } from "../scene/model";
 import type { Camera } from "./raster";
-import { GlRaster, glModel, type GlModel } from "./glModel";
+import { GlRaster, glModel, withFaceAlpha, type GlModel } from "./glModel";
 import type { GlTexture } from "./textures";
 import { adjustModel, mergeParts, type MediaDefs } from "./models";
 import { PlayerHeads } from "./playerHeads";
 import type { ActorModels } from "../render/actors/defs";
-import { Animations, poseModel, skinLabels } from "../render/actors/anim";
+import { Animations, faceLabelsOf, frameHasAlpha, poseModel, skinLabels, type AlphaPose } from "../render/actors/anim";
 import { readyAnim } from "../render/actors/motion";
 import { slice } from "../scene/sched";
 
@@ -105,12 +105,15 @@ export class WidgetModels implements WidgetModelRenderer {
             const seq = this.s.anims.seqIfLoaded(w.animation);
             if (!seq) { void this.s.anims.ensure(w.animation).then(() => { this.rev++; this.invalidate(); }); return undefined; }
             const f = seq.frameIds.length ? this.s.anims.frame(seq.frameIds[Math.min(frame, seq.frameIds.length - 1)]) : undefined;
-            if (f && p.model.vertexSkins) {
+            // face transparency (transform type 5), e.g. the gradual fades 120/170: a black quad whose sequence only changes its alpha
+            const ap: AlphaPose | undefined = f && p.model.faceSkins && frameHasAlpha(f)
+                ? { base: p.model.alphas ?? new Uint8Array(p.model.a.length), faceLabels: faceLabelsOf(p.model), alpha: new Uint8Array(p.model.a.length) } : undefined;
+            if (f && (p.model.vertexSkins || ap)) {
                 const out = { x: new Int32Array(p.model.x.length), y: new Int32Array(p.model.y.length), z: new Int32Array(p.model.z.length) };
-                poseModel(p.model, f, p.labels, out);
+                poseModel(p.model, f, p.labels, out, ap);
                 let height = 0;
                 for (let i = 0; i < out.y.length; i++) if (-out.y[i] > height) height = -out.y[i];
-                lit = { ...p.gl, x: out.x, y: out.y, z: out.z, height };
+                lit = { ...(ap ? withFaceAlpha(p.gl, ap.alpha) : p.gl), x: out.x, y: out.y, z: out.z, height };
             }
         }
         if (w.modelFlags & 2) return undefined; // orthographic widget models are not drawn yet
@@ -126,21 +129,30 @@ export class WidgetModels implements WidgetModelRenderer {
         const raster = this.raster;
         const bb = raster.bounds(lit, cam);
         if (!bb) return undefined;
-        const MAX = 1024;
-        const x0 = Math.floor(Math.max(bb.x0, -MAX / 2)) - 1, y0 = Math.floor(Math.max(bb.y0, -MAX / 2)) - 1;
-        const ww = Math.min(MAX, Math.ceil(Math.min(bb.x1, MAX / 2)) + 2 - x0), hh = Math.min(MAX, Math.ceil(Math.min(bb.y1, MAX / 2)) + 2 - y0);
+        // Models reach past their widget (chat heads), but a full-screen one (fades, the cracked lens) has to cover its whole widget.
+        const MAX = 1024, maxW = Math.max(MAX, width + 4), maxH = Math.max(MAX, height + 4);
+        const x0 = Math.floor(Math.max(bb.x0, -maxW / 2)) - 1, y0 = Math.floor(Math.max(bb.y0, -maxH / 2)) - 1;
+        const ww = Math.min(maxW, Math.ceil(Math.min(bb.x1, maxW / 2)) + 2 - x0), hh = Math.min(maxH, Math.ceil(Math.min(bb.y1, maxH / 2)) + 2 - y0);
         if (ww <= 0 || hh <= 0) return undefined;
-        raster.resize(ww, hh);
-        raster.draw(lit, { ...cam, cx: cam.cx - x0, cy: cam.cy - y0 }, p.textures);
+        // Above MAX the software raster works at a fraction of the size and the canvas scales it up.
+        const k = Math.ceil(Math.max(ww, hh) / (MAX + 4)), rw = Math.ceil(ww / k), rh = Math.ceil(hh / k);
+        raster.resize(rw, rh);
+        raster.draw(lit, { ...cam, cx: (cam.cx - x0) / k, cy: (cam.cy - y0) / k, sx: cam.sx / k, sy: cam.sy / k }, p.textures);
         let canvas = this.canvases.get(w);
         if (!canvas) { canvas = document.createElement("canvas"); this.canvases.set(w, canvas); }
         if (canvas.width !== ww || canvas.height !== hh) { canvas.width = ww; canvas.height = hh; }
-        const ctx = canvas.getContext("2d")!, img = ctx.createImageData(ww, hh), d = new Uint32Array(img.data.buffer), px = raster.pixels;
-        for (let i = 0; i < ww * hh; i++) { const v = px[i]; if (v >>> 24) d[i] = ((v >>> 24) << 24) | ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff); }
-        ctx.putImageData(img, 0, 0);
+        const ctx = canvas.getContext("2d")!, img = ctx.createImageData(rw, rh), d = new Uint32Array(img.data.buffer), px = raster.pixels;
+        for (let i = 0; i < rw * rh; i++) { const v = px[i]; if (v >>> 24) d[i] = ((v >>> 24) << 24) | ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff); }
+        if (k === 1) ctx.putImageData(img, 0, 0);
+        else {
+            const small = this.small ??= document.createElement("canvas"); small.width = rw; small.height = rh;
+            small.getContext("2d")!.putImageData(img, 0, 0);
+            ctx.clearRect(0, 0, ww, hh); ctx.drawImage(small, 0, 0, rw * k, rh * k);
+        }
         return { canvas, offsetX: -x0, offsetY: -y0 };
     }
     private readonly raster = new GlRaster();
+    private small?: HTMLCanvasElement;
 
     private async prepare(key: string, w: WidgetInstance): Promise<Prepared | null> {
         const colon = key.indexOf(":"), kind = key.slice(0, colon), arg = key.slice(colon + 1);

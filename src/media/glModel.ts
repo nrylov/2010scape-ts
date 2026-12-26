@@ -26,6 +26,8 @@ export const GL_RIG = {
 
 export interface GlModel {
     mesh: LocMesh;
+    /** model face behind each mesh face (litMesh leaves out faces that are never drawn), for animated transparency */
+    faceOf: Int32Array;
     /** source vertex positions (posed for animated widgets); `mesh.corner` maps face corners to them */
     x: Int32Array; y: Int32Array; z: Int32Array;
     /** max(-y), the client's J() used to lift item models */
@@ -42,7 +44,16 @@ export function glModel(m: DecodedModel, ambient: number, contrast: number, mate
     }, ambient, contrast, [-50, -10, -50], materials);
     let height = 0;
     for (let i = 0; i < m.y.length; i++) if (-m.y[i] > height) height = -m.y[i];
-    return { mesh, x: m.x, y: m.y, z: m.z, height };
+    const drawn: number[] = [];
+    for (let i = 0; i < nf; i++) if (alphas[i] < 254 && ((m.renderTypes?.[i] ?? 0) & 3) < 2) drawn.push(i); // litMesh's own rule
+    return { mesh, faceOf: Int32Array.from(drawn), x: m.x, y: m.y, z: m.z, height };
+}
+
+/** The mesh with the face transparencies (0 opaque .. 255 clear, per model face) an animation frame gives it. */
+export function withFaceAlpha(m: GlModel, transparency: ArrayLike<number>): GlModel {
+    const alpha = new Uint8Array(m.mesh.faces);
+    for (let f = 0; f < alpha.length; f++) alpha[f] = 255 - transparency[m.faceOf[f]];
+    return { ...m, mesh: { ...m.mesh, alpha } };
 }
 
 const L = [0, 0, 0];
