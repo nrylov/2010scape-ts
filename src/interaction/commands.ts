@@ -25,8 +25,8 @@ export function parseAmount(text: string): number {
 
 export class InteractionCommands {
     readonly search: ItemSearch;
-    constructor(private readonly out: Rs623Outgoing, private readonly runtime: () => NativeInterfaces, cache: ScriptCache) {
-        this.search = new ItemSearch(cache);
+    constructor(private readonly out: Rs623Outgoing, private readonly runtime: () => NativeInterfaces, cache: ScriptCache, members: () => boolean = () => true) {
+        this.search = new ItemSearch(cache, members);
     }
 
     /** Closes every modal (type 0) sub interface as ik.a does with bl2 = true (no onSubChange). */

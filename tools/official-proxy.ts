@@ -45,7 +45,7 @@ const clientOf = (req: Request, srv: Peers) => addressOf(req, srv) ?? srv.reques
 const logAll = process.env.LOG_ALL === '1'; // every request (cache audits)
 const logged = (p: string) => logAll || p === '/' || p.endsWith('.html') || /^\/assets\/(main|scene-worker|index)-[^/]+\.js$/.test(p) || p === '/config.json' || p === '/socket';
 
-interface WsData { client?: string; up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
+interface WsData { world?: string; client?: string; up?: WebSocket; queue: (string | ArrayBuffer | Uint8Array)[] }
 const server = Bun.serve<WsData>({
   hostname: '0.0.0.0',
   port: Number(process.env.PORT ?? 8460),
@@ -59,7 +59,7 @@ const server = Bun.serve<WsData>({
       logLine('diag.log', `{"ts":"${new Date().toISOString()}","ip":"${clientOf(req, srv)}","d":${(() => { try { JSON.parse(body); return body; } catch { return JSON.stringify(body); } })()}}`);
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     }
-    if (url.pathname === '/socket') return srv.upgrade(req, { data: { client: addressOf(req, srv), queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
+    if (url.pathname === '/socket') return srv.upgrade(req, { data: { world: /^\d{1,5}$/.exec(url.searchParams.get('world') ?? '')?.[0], client: addressOf(req, srv), queue: [] } }) ? undefined : new Response('upgrade required', { status: 426 });
     if (url.pathname === '/config.json') {
       try {
         const body = await (await fetch(`http://${relay}/config.json`)).arrayBuffer(), etag = `W/"${Bun.hash(new Uint8Array(body)).toString(36)}"`;
@@ -77,7 +77,7 @@ const server = Bun.serve<WsData>({
   websocket: {
     maxPayloadLength: 65536,
     open(ws) {
-      const up = new WebSocket(`ws://${relay}/socket`, { headers: ws.data.client ? { 'x-forwarded-for': ws.data.client } : {} } as Bun.WebSocketOptions as never);
+      const up = new WebSocket(`ws://${relay}/socket${ws.data.world ? `?world=${ws.data.world}` : ''}`, { headers: ws.data.client ? { 'x-forwarded-for': ws.data.client } : {} } as Bun.WebSocketOptions as never);
       up.binaryType = 'arraybuffer';
       ws.data.up = up;
       up.onopen = () => { for (const q of ws.data.queue) up.send(q); ws.data.queue.length = 0; };

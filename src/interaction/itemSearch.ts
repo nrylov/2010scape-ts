@@ -7,6 +7,7 @@
  * sorter ae.a was not traced further).
  */
 import { decodeItemType } from '../game/definitions';
+import { forWorld } from '../defs/membersObject';
 import type { ScriptCache } from '../ui/script';
 
 interface Entry { id: number; name: string; lower: string; exchangeable: boolean }
@@ -15,7 +16,7 @@ export class ItemSearch {
     private all: Promise<Entry[]> | null = null;
     private results: number[] | null = null;
     private cursor = 0;
-    constructor(private readonly cache: ScriptCache) {}
+    constructor(private readonly cache: ScriptCache, private readonly members: () => boolean = () => true) {}
 
     private load(): Promise<Entry[]> {
         return this.all ??= (async () => {
@@ -29,7 +30,7 @@ export class ItemSearch {
                 for (const [file, bytes] of files) {
                     const id = group * 256 + file;
                     try {
-                        const t = decodeItemType(id, bytes);
+                        const t = forWorld(decodeItemType(id, bytes), this.members());
                         if (t.noteTemplate !== -1 || t.lendTemplate !== -1 || t.team !== 0) continue;
                         entries.push({ id, name: t.name, lower: t.name.toLowerCase(), exchangeable: t.exchangeable });
                     } catch { /* unknown opcode: the item is not searchable */ }

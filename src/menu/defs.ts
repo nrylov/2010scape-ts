@@ -5,6 +5,7 @@
  */
 import { decodeNpcType } from '../defs/npc.ts';
 import { decodeItemType, type ItemType } from '../game/definitions.ts';
+import { forWorld } from '../defs/membersObject.ts';
 import type { LocType } from '../scene/defs.ts';
 import { decodeNativeVarbit, extractVarbit, type NativeVarbit } from '../ui/config';
 
@@ -114,7 +115,14 @@ export class MenuDefs implements VarState {
   item(id: number): ItemType | null | undefined {
     const hit = this.items.get(id);
     if (hit !== undefined) return hit;
-    this.load(`i${id}`, async () => { const f = (await this.cache.files(19, id >>> 8)).get(id & 255); this.items.set(id, f ? decodeItemType(id, f) : null); }, () => this.items.set(id, null));
+    this.load(`i${id}`, async () => {
+      const read = async (i: number) => { const f = (await this.cache.files(19, i >>> 8)).get(i & 255); return f ? decodeItemType(i, f) : null; };
+      const item = await read(id);
+      // A note or lent item is as much a members' item as the one it stands for.
+      const base = !item ? -1 : item.noteTemplate !== -1 ? item.noteId : item.lendTemplate !== -1 ? item.lendId : -1;
+      if (item && base !== -1) item.members = (await read(base))?.members ?? item.members;
+      this.items.set(id, item && forWorld(item, this.members()));
+    }, () => this.items.set(id, null));
     return undefined;
   }
 

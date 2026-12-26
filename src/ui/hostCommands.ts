@@ -6,6 +6,7 @@
  */
 import { decodeBas } from '../render/actors/anim.ts';
 import { readyAnim } from '../render/actors/motion.ts';
+import { hiddenItem } from "../defs/membersObject";
 import { Reader } from "./binary";
 import { Audio623, audio623 } from "./audio";
 import type { ScriptCache } from "./script";
@@ -15,7 +16,7 @@ import { ChatHistory } from "./chat";
 import { ClientCommands } from "./clientCommands";
 import { systemUpdate } from "../lobby/systemUpdate";
 
-interface ParamTypeDef { isString: boolean; defaultInt: number; defaultString: string }
+interface ParamTypeDef { isString: boolean; defaultInt: number; defaultString: string; /** Opcode 4 (fq.c = false): a members' item keeps it on a free-to-play world. */ keptForFree?: boolean }
 
 export class HostCommands {
     /** Chat filter states (public, private, trade): 0 = on. Written by 5001, read by 5000/5005/5016. */
@@ -47,7 +48,7 @@ export class HostCommands {
     /** Times each STUB opcode ran, for the audit doc. */
     readonly stubbed = new Map<number, number>();
 
-    constructor(private readonly cache: ScriptCache, private readonly runtime: () => NativeInterfaces) {}
+    constructor(private readonly cache: ScriptCache, private readonly runtime: () => NativeInterfaces, private readonly members: () => boolean = () => true) {}
 
     private paramType(id: number): Promise<ParamTypeDef> {
         let v = this.params.get(id);
@@ -62,7 +63,7 @@ export class HostCommands {
                     if (!op) break;
                     if (op === 1) def.isString = r.u8() === 115;
                     else if (op === 2) def.defaultInt = r.i32();
-                    else if (op === 4) { /* autodisable */ }
+                    else if (op === 4) def.keptForFree = true;
                     else if (op === 5) def.defaultString = r.text();
                     else break;
                 }
@@ -111,7 +112,8 @@ export class HostCommands {
                 const r = new Reader(bytes);
                 // find opcode 249 by decoding with the shared item decoder
                 const { decodeItemType } = await import("./items");
-                for (const [k, val] of decodeItemType(id, bytes).params) out.set(k, val);
+                const type = decodeItemType(id, bytes), hidden = hiddenItem(type, this.members());
+                for (const [k, val] of type.params) if (!hidden || (await this.paramType(k)).keptForFree) out.set(k, val);
                 void r;
                 return out;
             })();

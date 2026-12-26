@@ -68,7 +68,7 @@ export class NativeInterfaces {
     const widgets = new WidgetRepository(cache);
     this.state = new InterfaceState(widgets); this.configs = new InterfaceConfigs(cache); this.assets = new InterfaceAssets(cache); this.viewport = new ViewportCommands(this.state);
     const scripts = new ScriptRepository(cache); this.preloader = new UiPreloader(cache,widgets,scripts);
-    const itemQueries = new InterfaceItems(cache), items = new ItemModels(cache), queries = new InterfaceQueries(this.configs,options.game);
+    const itemQueries = new InterfaceItems(cache,() => options.game.members()), items = new ItemModels(cache), queries = new InterfaceQueries(this.configs,options.game);
     this.commands = new WidgetCommands(this.state,{item:id => items.definition(id),settings:widget => this.settings(widget),resizeEvent:widget => {
       const depth = this.depth + 1;
       if (depth > 10) throw new Error('Native resize event depth exceeded');

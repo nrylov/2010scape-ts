@@ -2,10 +2,15 @@
  *  PROXY_PROTOCOL=1 starts every connection with the client's address (tools/client-address.ts). Only for a server that lists this relay in its
  *  TRUSTED_PROXY_CIDRS: any other one closes the connection. PROXY_SECRET must equal the server's, if that has one. TRUSTED_PROXY_CIDRS here: the
  *  peers whose X-Forwarded-For counts (default loopback: the HTTPS proxy or Vite on this host).
+ *  Several worlds: WORLDS=1=host:port,2=host:port; the client names one with /socket?world=id. The lobby, JS5 and a request without id use TARGET.
  *  env: TARGET=host:port (required), RSA_JSON=path (public JS5 key is served at /config.json), RELAY_PORT (default 59320) */
 import { clientAddress, proxyPreface, trustedPeers } from './client-address.ts';
-const [host, port] = (process.env.TARGET ?? '').split(':');
-if (!host || !port) throw new Error('Set TARGET=host:port');
+const address = (s: string) => { const [host, port] = s.split(':'); if (!host || !(Number(port) > 0)) throw new Error(`"${s}" is not host:port`); return { host, port: Number(port) }; };
+if (!process.env.TARGET) throw new Error('Set TARGET=host:port');
+const target = address(process.env.TARGET);
+const worlds = new Map((process.env.WORLDS ?? '').split(',').filter(Boolean).map(e => { const [id, at] = e.trim().split('='); return [String(Number(id)), address(at ?? '')] as const; }));
+/** /socket?world=2: that world. Without WORLDS there is one server for all. An id that is not listed is refused: nobody lands in another world than the chosen one. */
+const serverFor = (id: string | null) => id === null || !worlds.size ? target : worlds.get(id);
 const rsa = process.env.RSA_JSON ? JSON.parse(await Bun.file(process.env.RSA_JSON).text()) : undefined;
 // Map XTEA keys for the login title scenes only (around tile 2398,4447 and the later scenes near 3423,3689 / 3423,3753): the client has no server packet to carry them before login.
 const titleKeys: Record<number, number[]> = {};
@@ -18,7 +23,7 @@ if (process.env.XTEA_PATH) {
 const named = process.env.PROXY_PROTOCOL === '1', secret = process.env.PROXY_SECRET || undefined;
 const trusted = trustedPeers(process.env.TRUSTED_PROXY_CIDRS, 'loopback');
 const MAX_MESSAGE = 65536;
-interface Data { client?: string; tcp?: Awaited<ReturnType<typeof Bun.connect>>; queue: Uint8Array[]; bytes: number }
+interface Data { host: string; port: number; client?: string; tcp?: Awaited<ReturnType<typeof Bun.connect>>; queue: Uint8Array[]; bytes: number }
 const server = Bun.serve<Data>({
   hostname: '127.0.0.1',
   port: Number(process.env.RELAY_PORT ?? 59320),
@@ -27,16 +32,18 @@ const server = Bun.serve<Data>({
     if (url.pathname === '/config.json') {
       return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, titleKeys, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
     }
-    if (url.pathname === '/socket' && srv.upgrade(req, { data: { client: clientAddress(srv.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trusted), queue: [], bytes: 0 } })) return;
+    const at = serverFor(url.searchParams.get('world'));
+    if (url.pathname === '/socket' && at && srv.upgrade(req, { data: { ...at, client: clientAddress(srv.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trusted), queue: [], bytes: 0 } })) return;
     return new Response('not found', { status: 404 });
   },
   websocket: {
     maxPayloadLength: MAX_MESSAGE,
     async open(ws) {
+      const { host, port } = ws.data;
       // A server that is restarting may leave the connection hanging for minutes instead of refusing it.
       const patience = setTimeout(() => { console.warn(`no answer from ${host}:${port}`); ws.close(); }, 10_000);
       const tcp = await Bun.connect({
-        hostname: host, port: Number(port),
+        hostname: host, port,
         socket: {
           data(_, d) { ws.sendBinary(new Uint8Array(d)); },
           close() { ws.close(); }, error() { ws.close(); },
@@ -58,5 +65,5 @@ const server = Bun.serve<Data>({
     close(ws) { ws.data.tcp?.end(); },
   },
 });
-console.log(`relay on 127.0.0.1:${server.port} -> ${host}:${port}${named ? ', sends client addresses' : ''}`);
+console.log(`relay on 127.0.0.1:${server.port} -> ${target.host}:${target.port}${worlds.size ? `, worlds ${[...worlds.keys()].join(', ')}` : ''}${named ? ', sends client addresses' : ''}`);
 export {};

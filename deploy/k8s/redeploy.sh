@@ -11,7 +11,16 @@ CA_CERT=${CA_CERT:-$HOME/.lan-tls/ca.pem} CA_KEY=${CA_KEY:-$HOME/.lan-tls/ca.key
 K="kubectl --context ${KUBE_CONTEXT:-orbstack} -n $NS"
 D="docker --context ${DOCKER_CTX:-orbstack}"
 . tools/system-update.sh
-in_game() { $K exec deploy/2010scape-game -c game -- "$@"; }
+# The relay carries the players of every world, so each running world counts down (at the same time). 2010scape-game: the single deployment from before worlds.
+worlds_on() { local d; for d in 2010scape-game-members 2010scape-game-f2p 2010scape-game; do [ "$($K get deploy $d --ignore-not-found -o jsonpath='{.spec.replicas}')" = 0 ] || $K get deploy $d --ignore-not-found -o jsonpath='{.metadata.name}{"\n"}'; done; }
+in_world() { local d=$1; shift; $K exec "deploy/$d" -c game -- "$@"; }
+update_worlds() { # start | cancel
+  local d p rc=0 pids="" on; on=$(worlds_on)
+  [ -n "$on" ] || { echo "no game world is running (or the cluster did not answer)"; [ "$1" = cancel ]; return; }
+  for d in $on; do system_update "$1" in_world "$d" & pids="$pids $!"; done
+  for p in $pids; do wait "$p" || rc=1; done
+  return $rc
+}
 umask 077; mkdir -p "$W/tls" "$W/www"
 
 ts_name() { command -v tailscale >/dev/null && tailscale status --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true; }
@@ -44,13 +53,13 @@ apply() { # image
   $K diff -f "$m" -f deploy/k8s/gateway.yaml >/dev/null 2>&1 || rc=$?
   if [ $rc = 0 ]; then echo "nothing to roll out"; return; fi
   if [ -n "$($K get pod -l app.kubernetes.io/name=$APP -o name 2>/dev/null)" ]; then
-    trap 'system_update cancel in_game || true' EXIT                         # whatever happens next, logins open again
-    system_update start in_game
+    trap 'update_worlds cancel || true' EXIT                         # whatever happens next, logins open again
+    update_worlds start
   fi
   $K apply -f "$m"
   $K apply -f deploy/k8s/gateway.yaml
   $K rollout status deploy/$APP --timeout=120s
-  system_update cancel in_game; trap - EXIT
+  update_worlds cancel; trap - EXIT
 }
 current_image() { $K get deploy $APP -o jsonpath='{.spec.template.spec.containers[0].image}'; }
 

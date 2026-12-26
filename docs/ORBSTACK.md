@@ -40,6 +40,9 @@ browser --HTTPS/WSS :8470--> OrbStack LoadBalancer --> Envoy (Gateway) --HTTPS--
 - **TLS:** the script signs a leaf with the CA key on the Mac (read in place); only the leaf key and public certificates go into Secret
   `2010scape-ts-client-tls` and ConfigMap `2010scape-ts-client-ca`. Local copies are in ignored `local/k8s/tls/`. 397 days; renewal is by hand
   (`cert`, or any `deploy`). `EXTRA_SANS="DNS:x,IP:y"` adds names.
+- **Several worlds:** the client opens `/socket?world=<id>` for the world picked in the lobby and the relay maps the id with `WORLDS` in
+  `app.yaml` (one entry per world of the server's `deploy/worlds.json`). An unlisted id is refused. The lobby and JS5 always use `TARGET`, the
+  members world. A deployment of this client counts down in every running world, because the relay carries all of them.
 - **Reused read-only:** ConfigMap `2010scape-client-public-keys` (public login and JS5 moduli) and Secret `2010scape-game-keys` (map keys; the
   relay publishes only the title scenes'). If the game's RSA keys change, that ConfigMap must change too, then restart this Deployment.
 

@@ -22,6 +22,7 @@ import { ConnectionLostOverlay } from "./overlay.ts";
 import { systemUpdate } from "./systemUpdate.ts";
 import { UiPreloader } from "../ui/preload.ts";
 import { crumbPhase } from "../debug/crumb.ts";
+import { worldUrl } from "./worldUrl.ts";
 
 export interface FlowOptions {
     stage: HTMLElement;
@@ -113,7 +114,9 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         crumbPhase('world-login');
         if (!fromLobby) preloadGame();
         const view: { current?: GameView } = {};
-        const session = openGameSession(o.url, account.credentials(), o.key, 1, { onLost: () => void reconnect(session, view.current!) });
+        // The world picked in the list, else the one the lobby suggests; the title's direct login leaves the choice to the relay.
+        const url = fromLobby ? worldUrl(o.url, login.session.selectedWorld?.id ?? login.session.lobby.worldId) : o.url;
+        const session = openGameSession(url, account.credentials(), o.key, 1, { onLost: () => void reconnect(session, view.current!, url) });
         // The login block must already carry the title frame's mode and size so the server opens the right top level (no flash).
         const fr = login.frame;
         if (fr) { session.displayMode = fr.mode; session.windowWidth = fr.logicalWidth; session.windowHeight = fr.logicalHeight; }
@@ -168,14 +171,14 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     };
 
     /** Client state 13: retry the type-18 login until the server's grace period is over or it refuses the session. */
-    const reconnect = async (session: Session, view: GameView) => {
+    const reconnect = async (session: Session, view: GameView, url: string) => {
         if (!active || active.session !== session) return;
         overlay.show();
         const until = Date.now() + deadline;
         let code = 0, expired = false;
         for (;;) {
             try {
-                await reconnectGameSession(o.url, session, account.credentials(), { onLost: () => void reconnect(session, view) });
+                await reconnectGameSession(url, session, account.credentials(), { onLost: () => void reconnect(session, view, url) });
                 overlay.hide();
                 return;
             } catch {

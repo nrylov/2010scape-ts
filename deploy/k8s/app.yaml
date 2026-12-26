@@ -51,6 +51,8 @@ spec:
           env:
             - { name: RELAY_PORT, value: "8463" }
             - { name: TARGET, value: "2010scape-game.2010scape-webclient.svc.cluster.local:43594" }
+            # One entry per world of the server's deploy/worlds.json. A world that is off is not in the lobby's list and simply does not answer.
+            - { name: WORLDS, value: "1=2010scape-game.2010scape-webclient.svc.cluster.local:43594,2=2010scape-game-f2p.2010scape-webclient.svc.cluster.local:43594" }
             - { name: RSA_JSON, value: /public-keys/keys.json }
             - { name: XTEA_PATH, value: /map-keys/623keys.json }
           resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { cpu: "1", memory: 512Mi } }

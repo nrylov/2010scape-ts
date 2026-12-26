@@ -169,7 +169,7 @@ export class Rs623Ui {
             onChange: () => { this.dirty = true; this.updateViewport(); },
             onError: (e) => this.noteError(e),
         });
-        hostCommands = this.commands = new HostCommands(cache, () => this.runtime);
+        hostCommands = this.commands = new HostCommands(cache, () => this.runtime, () => this.membersWorld());
         this.commands.onSendChat = (text) => this.sendPublicChat(text);
         this.commands.onChatFilter = (pub, priv, trade) => this.out.chatFilters(pub, priv, trade);
         this.commands.onChatType = (t) => this.out.chatType(t);
@@ -211,7 +211,7 @@ export class Rs623Ui {
             afterWalk: (m, x, y) => this.worldMapEntries(m, x, y),
         };
         this.input = new Rs623Input(host);
-        if (options.gamePackets !== false) this.extensions.push((this.interactions = new InteractionCommands(this.out, () => this.runtime, cache)).execute);
+        if (options.gamePackets !== false) this.extensions.push((this.interactions = new InteractionCommands(this.out, () => this.runtime, cache, () => this.membersWorld())).execute);
         this.stackedPointer = options.gamePackets === false;
         // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
         // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).

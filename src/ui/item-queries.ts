@@ -3,12 +3,13 @@
  * Copyright (C) 2026 Nikolai Rylov). Adapted for the tsps browser client (rs623 native UI).
  */
 import { decodeItemType, type ItemType } from './items';
+import { forWorld } from '../defs/membersObject';
 import type { ScriptCache } from './script';
 import type { ScriptStacks } from './vm';
 /** Item definition queries used by native inventory/bank scripts. */
 export class InterfaceItems {
   private readonly definitions = new Map<number,Promise<ItemType>>();
-  constructor(private readonly cache: ScriptCache) {}
+  constructor(private readonly cache: ScriptCache, private readonly members: () => boolean = () => true) {}
   definition(id: number): Promise<ItemType> {
     if (!Number.isInteger(id) || id < 0 || id > 65535) return Promise.reject(new Error('Invalid native item ID'));
     let value = this.definitions.get(id); if (value) return value;
@@ -32,7 +33,7 @@ export class InterfaceItems {
   async execute(opcode: number, _: boolean, stack: ScriptStacks): Promise<boolean> {
     if (opcode < 4200 || opcode > 4207) return false;
     const option = opcode === 4201 || opcode === 4202 ? stack.popInt() : 0;
-    const id = stack.popInt(), item = await this.definition(id);
+    const id = stack.popInt(), item = forWorld(await this.definition(id), this.members());
     switch (opcode) {
       case 4200: stack.pushString(item.name); break;
       case 4201: stack.pushString(option >= 1 && option <= 5 ? item.groundOptions[option - 1] ?? '' : ''); break;
