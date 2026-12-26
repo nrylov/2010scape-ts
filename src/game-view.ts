@@ -52,6 +52,7 @@ import { DevConsole } from './console/devConsole.ts';
 import { ConsoleView } from './console/consoleView.ts';
 import { fpsMeter } from './ui/fpsMeter.ts';
 import { socialOps, socialHost, socialExtension } from './social/commands.ts';
+import { hiddenPlayer } from './game/world.ts';
 
 /** A DOM text field (plugin panel search, sidebar notes...) has the keyboard. */
 const isFormField = (t: EventTarget | null) => /^(input|textarea|select)$/i.test((t as HTMLElement | null)?.tagName ?? '');
@@ -401,8 +402,8 @@ export class GameView {
 
   private actorList() {
     const w = this.session.world, out: import('./render/actors/index.ts').ActorInput[] = [];
-    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, animation: w.playerAnimation ?? null, moves: w.moves, faceDirection: w.faceDirection, faceDirectionV: w.faceDirectionV, faceTarget: this.faceTargetId(w.faceEntity), local: true, priority: w.priority, hitAt: this.hitAt.get('self') });
-    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, animation: p.animation ?? null, moves: p.moves, faceDirection: p.faceDirection, faceDirectionV: p.faceDirectionV, faceTarget: this.faceTargetId(p.faceEntity), priority: p.priority, hitAt: this.hitAt.get(`p${p.index}`) });
+    if (w.x) out.push({ id: 'self', kind: 'player', x: w.x, y: w.y, plane: w.plane, appearance: w.appearance, invisible: hiddenPlayer(w.appearance, w.rights), animation: w.playerAnimation ?? null, moves: w.moves, faceDirection: w.faceDirection, faceDirectionV: w.faceDirectionV, faceTarget: this.faceTargetId(w.faceEntity), local: true, priority: w.priority, hitAt: this.hitAt.get('self') });
+    for (const p of w.players.values()) if (p.index !== w.index) out.push({ id: `p${p.index}`, kind: 'player', x: p.x, y: p.y, plane: p.plane, appearance: p.appearance, invisible: hiddenPlayer(p.appearance, w.rights), animation: p.animation ?? null, moves: p.moves, faceDirection: p.faceDirection, faceDirectionV: p.faceDirectionV, faceTarget: this.faceTargetId(p.faceEntity), priority: p.priority, hitAt: this.hitAt.get(`p${p.index}`) });
     for (const n of w.npcs.values()) out.push({ id: `n${n.index}`, kind: 'npc', x: n.x, y: n.y, plane: n.plane, npcId: n.id, animation: n.animation ?? null, moves: n.moves, faceDirection: n.faceDirection, faceTarget: this.faceTargetId(n.faceEntity), faceTile: n.faceTile ?? null, hitAt: this.hitAt.get(`n${n.index}`) });
     return out;
   }

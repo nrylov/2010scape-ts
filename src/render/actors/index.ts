@@ -27,6 +27,8 @@ export interface ActorInput {
   x: number; y: number; plane?: number;
   /** player appearance block (as received in the player-info appearance mask) */
   appearance?: Uint8Array;
+  /** not drawn, picked or counted in a stack (`hiddenPlayer` in game/world.ts) */
+  invisible?: boolean;
   npcId?: number;
   /** server animation mask; a new `version` restarts the animation even when the id repeats */
   animation?: { id: number; version: number; delay?: number; ids?: readonly number[] } | null;
@@ -375,7 +377,7 @@ export class ActorSystem {
     };
     const centered = (e: Entry) => e.x === e.toX && e.y === e.toY && Number.isInteger(e.x) && Number.isInteger(e.y);
     const planes = new Map<number, Entry[]>();
-    for (const e of this.entries.values()) { if (e.failed) { e.hidden = false; continue; } let l = planes.get(e.plane); if (!l) planes.set(e.plane, l = []); l.push(e); }
+    for (const e of this.entries.values()) { if (e.input.invisible) { e.hidden = true; e.shown = false; continue; } if (e.failed) { e.hidden = false; continue; } let l = planes.get(e.plane); if (!l) planes.set(e.plane, l = []); l.push(e); }
     const tiles = (e: Entry, margin: number): number[] => {
       const size = e.models?.size ?? 1, r = Math.round((e.x + size / 2) * 512), q = Math.round((e.y + size / 2) * 512), out: number[] = [];
       const m = (size - 1) * 256 + margin;

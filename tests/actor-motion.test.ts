@@ -12,7 +12,7 @@ import { WidgetModels } from '../src/media/widgetModels.ts';
 import { HostCommands } from '../src/ui/hostCommands.ts';
 import { lazyModels, type WidgetModelRenderer } from '../src/ui/modelHost.ts';
 import { ActorSystem, type ActorInput } from '../src/render/actors/index.ts';
-import { ClientWorld } from '../src/game/world.ts';
+import { ClientWorld, hiddenPlayer } from '../src/game/world.ts';
 import { BitWriter, concat } from '../src/game/shared/binary.ts';
 import { appearanceBlock } from './appearance-helpers.ts';
 import { openCache } from './audio-cache.ts';
@@ -165,6 +165,14 @@ describe('actor system on cache data', () => {
     // the merged pose is neither of the two frames alone
     const g = t.e.gpu, merged = [...g.pose.x, ...g.pose.y], keep = g.wantMerge; g.wantMerge = undefined; t.s.poseNow(g); expect([...g.pose.x, ...g.pose.y]).not.toEqual(merged);
     g.wantFrame = keep.frame; t.s.poseNow(g); expect([...g.pose.x, ...g.pose.y]).not.toEqual(merged);
+  }, 120_000);
+  cached('a player whose appearance says hidden is left out of the scene, except for staff', async () => {
+    const seen = look.slice(), gone = look.slice(); gone[4] = 1;
+    expect([hiddenPlayer(seen, 0), hiddenPlayer(gone, 0), hiddenPlayer(gone, 1), hiddenPlayer(gone, 2), hiddenPlayer(undefined, 0)]).toEqual([false, true, true, false, false]);
+    const t = stage(); t.tick(20); await until(() => t.e.ready);
+    t.s.resolveStacks(0); expect(t.e.hidden).toBe(false);
+    t.set({ invisible: true }); t.tick(20); t.s.resolveStacks(0); expect(t.e.hidden).toBe(true);
+    t.set({ invisible: false }); t.tick(20); t.s.resolveStacks(0); expect(t.e.hidden).toBe(false);
   }, 120_000);
   cached('stepping back from and around a faced actor uses 820 / 821 / 822; turning on the spot 823', async () => {
     const t = stage(); t.tick(20); await until(() => t.e.ready);

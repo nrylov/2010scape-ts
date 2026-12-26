@@ -19,6 +19,9 @@ function readAnimation(r: Reader, version: number): ActorAnimation {
   return a;
 }
 const s8 = (v: number) => (v << 24) >> 24;
+/** Appearance byte 4 (client rda.ld): the player is left out of the scene, except for staff (rights 2 and up on a live world). */
+export const hiddenPlayer = (appearance: Uint8Array | undefined, viewerRights: number) => appearance?.[4] === 1 && viewerRights < 2;
+
 export interface RemotePlayer { index: number; x: number; y: number; plane: number; name: string; combat: number; combatTotal?: number; ad?: number; appearance?: Uint8Array; animation?: ActorAnimation; faceDirection?: number | null; /** counts face-direction masks received (the mask is one-shot even when the value repeats) */ faceDirectionV?: number; faceEntity?: number | null; /** recent movement updates, oldest first (see MoveEvent) */ moves?: MoveEvent[]; movementDirection?: number; /** appearance-priority byte of mask 0x8000 (client rda.Yc) */ priority?: boolean; }
 export interface RemoteNpc { index: number; id: number; x: number; y: number; plane: number; animation?: ActorAnimation; faceEntity?: number | null; faceTile?: { x: number; y: number; v: number }; /** Orientation from the add block (client uh.a: ((dir + 4) & 7) << 11 of 16384), as 0..2047 (0 = south, 512 = west). */ faceDirection?: number; moves?: MoveEvent[]; movementDirection?: number; }
 export interface Item { id: number; amount: number; }
