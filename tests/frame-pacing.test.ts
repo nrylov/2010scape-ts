@@ -55,3 +55,20 @@ test('walking follow: eye speed tracks the interpolated player without per-frame
     s.filter(f => f.t > 3000).forEach((f, i, a) => { if (i) expect(Math.abs((f.x - a[i - 1].x) - want * f.dt), name).toBeLessThanOrEqual(0.25 + 1e-6); });
   }
 });
+
+test('scripted camera: a constant glide moves in proportion to the frame interval, and a cut shows at once', () => {
+  for (const [name, dt] of rates) {
+    const c = new GameCamera(), self = { x: 3222.5, y: 3218.5 };
+    c.update(20, none, self, flat, 334);
+    c.scriptMove(3136, 3136, 80, 80, 1000, 232, 232); c.scriptLook(3136, 3136, 80, 90, 0, 232, 232); // cut, also straight from the follow camera
+    let p = c.update(1, none, self, flat, 334);
+    expect([p.x / 128, -p.z / 128, p.y * 4], name).toEqual([3216.5, 3216.5, 1000]);
+    c.scriptMove(3136, 3136, 80, 100, 1000, 17, 0); c.scriptLook(3136, 3136, 80, 110, 0, 0, 0);
+    const pitch = p.pitch;
+    for (let i = 0; i < 200; i++) {
+      const d = dt(), z = p.z; p = c.update(d, none, self, flat, 334);
+      if (i > 5) expect(Math.abs((z - p.z) * 4 / d - 17 / 20), `${name} frame ${i}`).toBeLessThan(1e-6);
+      expect(Math.abs(p.pitch - pitch), name).toBeLessThan(1e-9);
+    }
+  }
+});

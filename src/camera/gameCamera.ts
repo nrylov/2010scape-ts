@@ -60,6 +60,8 @@ export class GameCamera {
   readonly shakes: Shake[] = Array.from({ length: 5 }, () => ({ active: false, jitter: 0, amplitude: 0, rate: 0, phase: 0 }));
   readonly script = new CutsceneCamera();
   private cycleAcc = 0; private cycles = 0;
+  /** Scripted pose one client cycle ago: frames between two cycles show the pose between them, so a pan does not stutter at 60 Hz. */
+  private readonly scriptPrev = { ...this.script.pose };
   private returnStart?: { x: number; y: number; z: number; pitch: number; yaw: number }; private returnCycle = 0;
   /** Camera zoom multiplier from the plugin API (1 = the original distance). */
   zoom = 1;
@@ -78,7 +80,7 @@ export class GameCamera {
   /** CS2 5504 / packet 96 (rs.b): set pitch and yaw, arguments in 2048-unit angles. */
   setAngle(pitch2048: number, yaw2048: number) {
     this.pitch = pitch2048 << 3; this.yaw = yaw2048 << 3;
-    if (this.mode === 2) { this.script.pose.yaw = this.yaw; this.script.pose.pitch = this.pitch; }
+    if (this.mode === 2) { this.script.pose.yaw = this.yaw; this.script.pose.pitch = this.pitch; this.scriptCut(); }
     this.clampAngles();
   }
 
@@ -101,20 +103,24 @@ export class GameCamera {
   }
   /** Packet 24 (os.a) with scene-relative tile coordinates; `baseX/baseY` is the scene origin. */
   scriptMove(baseX: number, baseY: number, sx: number, sy: number, height4: number, constant: number, proportional: number) {
-    this.script.baseTileX = 0; this.script.baseTileZ = 0;
+    this.beginScript(); this.script.baseTileX = 0; this.script.baseTileZ = 0;
     this.script.moveTo(((baseX + sx) << 14) | (baseY + sy), height4 >> 2, constant, proportional);
-    this.beginScript();
+    if (proportional >= 100) this.scriptCut();
   }
   /** Packet 67 (vj.a). */
   scriptLook(baseX: number, baseY: number, sx: number, sy: number, height4: number, constant: number, proportional: number) {
-    this.script.baseTileX = 0; this.script.baseTileZ = 0;
+    this.beginScript(); this.script.baseTileX = 0; this.script.baseTileZ = 0;
     this.script.lookAt(((baseX + sx) << 14) | (baseY + sy), height4 >> 2, constant, proportional);
-    this.beginScript();
+    if (proportional >= 100) this.scriptCut();
   }
+  /** The scripted camera takes over from wherever the camera is now (before the packet's own cut, if it makes one). */
   private beginScript() {
-    if (this.mode !== 2) { const p = this.lastPose; Object.assign(this.script.pose, { x: p.x * 4, y: -p.y * 4, z: -p.z * 4, pitch: Math.round(p.pitch / TO_RAD), yaw: Math.round(p.yaw / TO_RAD) & 0x3fff, roll: 0 }); }
-    this.mode = 2;
+    if (this.mode === 2) return;
+    const p = this.lastPose;
+    Object.assign(this.script.pose, { x: p.x * 4, y: -p.y * 4, z: -p.z * 4, pitch: Math.round(p.pitch / TO_RAD), yaw: Math.round(p.yaw / TO_RAD) & 0x3fff, roll: 0 });
+    this.scriptCut(); this.mode = 2;
   }
+  private scriptCut() { Object.assign(this.scriptPrev, this.script.pose); }
 
   // ---- per-frame update ----
   /** Advance by `dtMs` of real time. `self` is the interpolated player position in absolute tiles (centre of the tile = +0.5). */
@@ -137,8 +143,9 @@ export class GameCamera {
     let pose: { x: number; y: number; z: number; pitch: number; yaw: number };
     const placed = this.orbit(self, world, viewHeight);
     if (this.mode === 2) {
-      const p = this.script.pose;
-      pose = { x: p.x, y: p.y, z: p.z, pitch: p.pitch, yaw: p.yaw };
+      const p = this.script.pose, o = this.scriptPrev, f = this.cycleAcc / CYCLE_MS;
+      let turn = p.yaw - o.yaw; if (turn > 8192) turn -= TURN; else if (turn < -8192) turn += TURN;
+      pose = { x: o.x + (p.x - o.x) * f, y: o.y + (p.y - o.y) * f, z: o.z + (p.z - o.z) * f, pitch: o.pitch + (p.pitch - o.pitch) * f, yaw: wrap(o.yaw + turn * f) };
     } else if (this.mode === 5 && this.returnStart) {
       const n4 = this.cycles - this.returnCycle;
       if (n4 >= 100) { this.mode = 1; this.returnStart = undefined; pose = placed; }
@@ -166,7 +173,7 @@ export class GameCamera {
     if (Math.abs(this.yawVel) < 1e-3) this.yawVel = 0;
     if (Math.abs(this.pitchVel) < 1e-3) this.pitchVel = 0;
     for (const s of this.shakes) s.phase++;
-    if (this.mode === 2) this.script.cycle();
+    if (this.mode === 2) { this.scriptCut(); this.script.cycle(); }
   }
 
   private clampAngles() {
