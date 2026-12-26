@@ -117,7 +117,7 @@ describe('credentials through a login', () => {
   test('other refusals keep the saved login', () => {
     const { account, saved } = setup();
     saved.set('al', token(1)); account.withSaved(); account.credentials();
-    for (const code of [-5, 5, 7, 9, 14]) expect(account.refused(code)).toBeUndefined();
+    for (const code of [-4, -5, 5, 7, 9, 14]) expect(account.refused(code)).toBeUndefined();
     expect(saved.get()?.token).toEqual(token(1));
   });
   test('a server without the extension: one retry with the original block', () => {
@@ -152,5 +152,5 @@ test('revoking waits for the confirmation of a type-19 login and opens no lobby'
   expect(closed).toBe(true);
   const lost = LobbyClient.revoke({ url: 'ws://x', username: 'al', token: token(1), key: { modulus: 'f'.repeat(128) }, timeoutMs: 500, socketFactory: () => sock });
   sock.onopen(); sock.onclose();
-  expect((await lost.then(() => undefined, e => e as LoginRefused))?.code).toBe(-5);
+  expect((await lost.then(() => undefined, e => e as LoginRefused))?.code).toBe(-4);
 });

@@ -29,7 +29,9 @@ export const enum ResponseCode {
     Pending = -2,
     /** A login request is in flight: the title scripts show "Logging in..." on the Log In button. */
     InProgress = -3,
-    /** Transport failure of the login pump (`aca.a(-5)`): could not connect / no reply. */
+    /** The login pump's IOException path (`aca.a(-4)`): connection refused, closed or broken. */
+    ConnectionError = -4,
+    /** The login pump's cycle limit (`aca.a(-5)`): no reply in time. */
     CouldNotConnect = -5,
     Success = 2,
     InvalidCredentials = 3,

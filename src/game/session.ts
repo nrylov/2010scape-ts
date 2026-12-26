@@ -59,6 +59,8 @@ export class Session {
   logoutTarget?: 'login' | 'lobby';
   /** A type-18 reconnect handshake is in flight on this session (client state 13). */
   private resuming = false;
+  /** The login was given up because no reply arrived in time (rather than a refused or broken connection). */
+  timedOut = false;
   private buffer = new Uint8Array(0);
   private stage: 'handshake' | 'response' | 'game' = 'handshake';
   private seeds: number[];
@@ -92,7 +94,7 @@ export class Session {
     this.ready.catch(() => {});
     this.loginReady = new Promise((res, rej) => { this.resolveLoginReady = res; this.rejectLoginReady = rej; });
     this.loginReady.catch(() => {});
-    this.loginTimeout = setTimeout(() => this.fail('Timed out waiting for revision-623 login response'), loginTimeoutMs);
+    this.loginTimeout = setTimeout(() => { this.timedOut = true; this.fail('Timed out waiting for revision-623 login response'); }, loginTimeoutMs);
     const hash = Number((base37(credentials.username) >> 16n) & 31n);
     try { transport.send(Uint8Array.of(14, hash)); }
     catch (e) { this.fail(`Could not start login handshake: ${(e as Error).message}`); }

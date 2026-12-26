@@ -1,4 +1,5 @@
-import { CacheConnection } from './net/js5.ts';
+import { CacheConnection, CONNECT_ERROR_TEXT, retryWhile } from './net/js5.ts';
+import { UiPreloader } from './ui/preload.ts';
 import { CacheRepository } from './cache/repository.ts';
 import { Login623 } from './login/Login623.ts';
 import type { ScriptCache } from './ui/script.ts';
@@ -76,13 +77,19 @@ async function boot() {
   const progress = new BootProgress();
   const overlay = new LoadingOverlay(stage, progress);
   (window as any).__loading = overlay; (window as any).__bootProgress = progress;
-  const config = await (await fetch('/config.json')).json();
+  // Server or relay unreachable during the boot: say so and keep trying, as the original's loading screen does.
+  let booting = true;
+  const outage = document.createElement('div');
+  outage.id = 'connect-error'; outage.setAttribute('role', 'alert'); outage.textContent = CONNECT_ERROR_TEXT;
+  outage.style.cssText = 'position:absolute;left:0;right:0;top:12px;z-index:50;text-align:center;color:#fff;font:bold 14px Arial,sans-serif;text-shadow:1px 1px 0 #000;pointer-events:none';
+  const reachable = <T,>(load: () => Promise<T>) => retryWhile(load, () => booting, down => { if (down) stage.appendChild(outage); else outage.remove(); });
+  const config = await reachable(async () => { const r = await fetch('/config.json'); if (!r.ok) throw new Error(`config ${r.status}`); return r.json(); });
   if (!config.js5) throw new Error('relay has no JS5 key');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const conn = new CacheConnection(`${proto}://${location.host}/socket`);
   // JS5 requests sent/answered (main thread and scene workers): smooths the shown percent between the measured load steps
   const net = { sent: 0, done: 0 };
-  const repo = new CacheRepository({ request: (a, g) => { net.sent++; const r = conn.request(a, g); r.then(() => net.done++, () => net.done++); return r; } }, config.js5);
+  const repo = new CacheRepository({ request: (a, g) => { net.sent++; const r = reachable(() => conn.request(a, g)); r.then(() => net.done++, () => net.done++); return r; } }, config.js5);
   status.textContent = 'verifying cache…';
   progress.enter(1);
   const archives = await repo.initialise();
@@ -132,6 +139,8 @@ async function boot() {
   const report = () => { const ui = loginDone ? (login.ui.runtime.settled ? 1 : 0.9) : 0.85 * fetches.done / Math.max(1, fetches.started); progress.report(0.3 * ui + 0.7 * Math.min(1, sceneFrac + (sceneFrac < 1 ? 0.12 * net.done / Math.max(1, net.sent) : 0))); };
   const reporter = window.setInterval(report, 20);
   const loginOpen = login.start().then(async () => {
+    // What the title needs to answer a login attempt must be here before the server can go away.
+    await new UiPreloader(cache).titleAssets();
     loginDone = true;
     const t0 = performance.now();
     while (!login.ui.runtime.settled && performance.now() - t0 < 4000) await new Promise(r => setTimeout(r, 8));
@@ -177,6 +186,7 @@ async function boot() {
   login.ui.repaint();
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   await overlay.hide();
+  booting = false; outage.remove();
   progress.enter(21);
   status.textContent = 'ready';
   crumbPhase('login-screen');

@@ -75,6 +75,24 @@ interface Link {
   fail: (error: Error) => void;
 }
 
+/** Text the original shows when it cannot reach the server. */
+export const CONNECT_ERROR_TEXT = 'Error connecting to server.';
+
+/**
+ * While `active()` (the boot), a failed load is repeated until the server answers instead of ending the page: the relay
+ * or the game server may be down or restarting. `onState(true)` reports the outage, `onState(false)` the recovery.
+ */
+export async function retryWhile<T>(load: () => Promise<T>, active: () => boolean, onState: (down: boolean) => void, delayMs = 2000): Promise<T> {
+  for (let failed = false; ; ) {
+    try { const value = await load(); if (failed) onState(false); return value; }
+    catch (error) {
+      if (!active()) throw error;
+      failed = true; onState(true);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /**
  * The cache connection of a page or worker. A lost socket (server restart, device sleep, network change, request timeout) fails the
  * requests that were on it; the next request opens a new one, so a client left idle on the title screen keeps loading what it needs.

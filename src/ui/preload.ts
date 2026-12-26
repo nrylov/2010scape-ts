@@ -7,7 +7,7 @@
 import type { ScriptCache, ClientScript } from './script.ts';
 import { ScriptRepository } from './script.ts';
 import { WidgetRepository } from './widget.ts';
-import { LOGIN_EXTRAS, LOGIN_INTERFACES } from './login-extras.ts';
+import { LOGIN_EXTRAS, LOGIN_INTERFACES, TITLE_EXTRAS } from './login-extras.ts';
 
 const CALL_SCRIPT = 40, PUSH_INT = 0, GET_VARBIT = 25, SET_VARBIT = 27, ENUM_VALUE = 3408;
 export interface PreloadStats { interfaces: number; groups: number; failed: number; ms: number; }
@@ -54,6 +54,10 @@ export class UiPreloader {
       if (w.type === 6 && w.model >= 0 && (w.modelFlags & 3) !== 0) jobs.push(this.once(7, w.model));
     }
     await Promise.all(jobs);
+  }
+  /** The login screen and what its scripts fetch only once Log In is pressed: without these a dead server leaves "Logging in" up. */
+  async titleAssets(): Promise<void> {
+    await Promise.all([this.open(744), ...TITLE_EXTRAS.flatMap(([a, ids]) => ids.map(g => a === 12 ? this.script(g) : this.once(a, g)))]);
   }
   /** The game frame: every interface the server opens at world entry. Started in the lobby (or with a direct world login). */
   async gameFrame(): Promise<void> {

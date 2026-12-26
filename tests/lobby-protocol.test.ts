@@ -120,11 +120,11 @@ describe('lobby login refusals', () => {
     const e = await LobbyClient.connect({ url: 'ws://x', username: 'tester', password: 'pw', key, timeoutMs: 50, socketFactory: () => sock as unknown as WebSocket }).then(() => undefined, (x) => x as LoginRefused);
     expect(e?.code).toBe(-5);
   });
-  test('socket closed before a response is -5', async () => {
+  test('socket closed before a response is -4 ("Error connecting to server.")', async () => {
     const sock = new FakeSocket();
     const pending = LobbyClient.connect({ url: 'ws://x', username: 'tester', password: 'pw', key, timeoutMs: 500, socketFactory: () => sock as unknown as WebSocket });
     sock.onopen!(); sock.close();
-    expect((await pending.then(() => undefined, (x) => x as LoginRefused))?.code).toBe(-5);
+    expect((await pending.then(() => undefined, (x) => x as LoginRefused))?.code).toBe(-4);
   });
 });
 

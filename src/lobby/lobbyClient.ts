@@ -29,8 +29,9 @@ export class LoginRefused extends Error {
     constructor(readonly code: number, readonly extra = 0, message = `login response ${code}`) { super(message); }
 }
 
-/** Transport failure codes of the original login pump (`aca.a(-5)`: could not connect / timed out). */
-export const COULD_NOT_CONNECT = -5;
+/** Transport failure codes of the original login pump (wa.a): IOException (refused / closed) `aca.a(-4)`, no reply in time `aca.a(-5)`. */
+export const CONNECTION_ERROR = -4;
+export const TIMED_OUT = -5;
 
 /** Parse the lobby details block (client wa.a state 10, lobby branch) into the fields 6901-6912 expose. */
 export function parseLobbyDetails(block: Uint8Array | Reader): LobbyDetails {
@@ -101,21 +102,21 @@ export class LobbyClient {
     private open(): Promise<void> {
         return new Promise<void>((resolve, reject) => {
             let settled = false;
-            const timer = setTimeout(() => this.settle.fail(new LoginRefused(COULD_NOT_CONNECT, 0, "lobby login timed out")), this.options.timeoutMs ?? 15000);
+            const timer = setTimeout(() => this.settle.fail(new LoginRefused(TIMED_OUT, 0, "lobby login timed out")), this.options.timeoutMs ?? 15000);
             this.settle = {
                 ok: () => { settled = true; clearTimeout(timer); resolve(); },
                 fail: (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); this.shutdown(e.message); },
             };
             let socket: WebSocket;
             try { socket = (this.options.socketFactory ?? ((u) => new WebSocket(u)))(this.options.url); }
-            catch (e) { this.settle.fail(new LoginRefused(COULD_NOT_CONNECT, 0, (e as Error).message)); return; }
+            catch (e) { this.settle.fail(new LoginRefused(CONNECTION_ERROR, 0, (e as Error).message)); return; }
             this.socket = socket;
             socket.binaryType = "arraybuffer";
             socket.onopen = () => socket.send(Uint8Array.of(14, Number((base37(this.options.username) >> 16n) & 31n)));
             socket.onmessage = (e) => this.receive(new Uint8Array(e.data as ArrayBuffer));
-            socket.onerror = () => { if (this.stage !== "frames") this.settle.fail(new LoginRefused(COULD_NOT_CONNECT, 0, "lobby socket error")); };
+            socket.onerror = () => { if (this.stage !== "frames") this.settle.fail(new LoginRefused(CONNECTION_ERROR, 0, "lobby socket error")); };
             socket.onclose = () => {
-                if (this.stage !== "frames") this.settle.fail(new LoginRefused(COULD_NOT_CONNECT, 0, "lobby socket closed"));
+                if (this.stage !== "frames") this.settle.fail(new LoginRefused(CONNECTION_ERROR, 0, "lobby socket closed"));
                 else this.shutdown("Lobby connection closed");
             };
         });
@@ -124,7 +125,7 @@ export class LobbyClient {
     private receive(bytes: Uint8Array) {
         if (this.closed) return;
         this.buffer = this.buffer.length ? concat(this.buffer, bytes) : bytes.slice();
-        try { this.process(); } catch (e) { if (this.stage === "frames") this.shutdown((e as Error).message); else this.settle.fail(e instanceof LoginRefused ? e : new LoginRefused(COULD_NOT_CONNECT, 0, (e as Error).message)); }
+        try { this.process(); } catch (e) { if (this.stage === "frames") this.shutdown((e as Error).message); else this.settle.fail(e instanceof LoginRefused ? e : new LoginRefused(CONNECTION_ERROR, 0, (e as Error).message)); }
     }
 
     private take(n: number) { const out = this.buffer.slice(0, n); this.buffer = this.buffer.subarray(n); return out; }

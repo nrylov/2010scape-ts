@@ -17,7 +17,7 @@ import type { SceneCache } from "../scene/region.ts";
 import { RememberedLogins } from "../login/remembered.ts";
 import { isSavedLogin } from "../login/rememberPanel.ts";
 import { LoginAccount } from "./account.ts";
-import { COULD_NOT_CONNECT, LobbyClient, LoginRefused } from "./lobbyClient.ts";
+import { CONNECTION_ERROR, TIMED_OUT, LobbyClient, LoginRefused } from "./lobbyClient.ts";
 import { ConnectionLostOverlay } from "./overlay.ts";
 import { systemUpdate } from "./systemUpdate.ts";
 import { UiPreloader } from "../ui/preload.ts";
@@ -63,7 +63,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     /** The game frame's interfaces, scripts, sprites and fonts are fetched while the player is in the lobby (or while a direct login is answered). */
     const preloadGame = () => { const p = new UiPreloader(o.cache); (window as any).__uiPreload = p; void p.gameFrame(); };
     const closeLobby = () => { const l = lobby; lobby = undefined; login.session.requestWorldList = undefined; l?.close(); };
-    const errorOf = (e: unknown) => e instanceof LoginRefused ? { code: e.code, extra: e.extra } : { code: COULD_NOT_CONNECT, extra: 0 };
+    const errorOf = (e: unknown) => e instanceof LoginRefused ? { code: e.code, extra: e.extra } : { code: CONNECTION_ERROR, extra: 0 };
 
     /** Title screen (state 3), optionally with the refusal the scripts should explain. */
     const toLogin = async (error?: { code: number; extra?: number }) => {
@@ -92,8 +92,10 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             client.onSystemUpdate = (value) => systemUpdate.set(value, true);
             client.onPacket = (op, body) => void login.ui.runtime.packet(op, body).catch((e) => console.warn(`[lobby] packet ${op}:`, e));
             client.onLogout = () => { if (lobby === client) void toLogin(); };
-            client.onClose = () => { if (lobby === client) void toLogin({ code: COULD_NOT_CONNECT }); };
-            await login.showLobby(client.details);
+            client.onClose = () => { if (lobby === client) void toLogin({ code: CONNECTION_ERROR }); };
+            // The lobby's own assets still come from the server; if it died in between, say so on the title screen.
+            try { await login.showLobby(client.details); }
+            catch (e) { console.warn('[lobby] could not open the lobby screen', e); if (lobby === client) await toLogin({ code: CONNECTION_ERROR }); return; }
             crumbPhase('lobby');
             preloadGame();
             client.requestWorldList();
@@ -144,7 +146,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
             if (action === "expired") { void savedLoginExpired(!fromLobby); return; }
             crumbPhase(fromLobby ? 'lobby' : 'login-screen');
             login.session.attemptType = 2;
-            login.session.receiveResponse(session.responseCode || COULD_NOT_CONNECT, session.responseExtra);
+            login.session.receiveResponse(session.responseCode || (session.timedOut ? TIMED_OUT : CONNECTION_ERROR), session.responseExtra);
             // From the lobby the failed entry returns to the lobby (client iq.j: state 9 -> 5 -> 7); from the title, to the title.
             login.session.setState(fromLobby ? GameStateId.Lobby : GameStateId.Login);
         });
@@ -189,7 +191,7 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
         active = undefined;
         disposeView(view);
         session.close();
-        if (expired) await savedLoginExpired(false); else await toLogin({ code: code || COULD_NOT_CONNECT });
+        if (expired) await savedLoginExpired(false); else await toLogin({ code: code || CONNECTION_ERROR });
     };
 
     login.onLoginRequest = (username, password, type) => {

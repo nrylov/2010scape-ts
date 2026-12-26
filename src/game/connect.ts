@@ -1,5 +1,8 @@
 import { Session, type ClientTransport, type Credentials, type ServerKey } from './session.ts';
 
+/** A world that stays silent this long is lost: the server sends the player update every 600 ms tick. */
+export const SILENCE_MS = 15_000;
+
 export interface GameSessionHooks {
   /** The socket closed while the player was in the world without a Logout / LogoutToLobby packet (client state 13). */
   onLost?: (reason: string) => void;
@@ -16,8 +19,19 @@ function wire(ws: WebSocket, hooks: GameSessionHooks | undefined) {
   // Test/diagnostic handle: lets a harness drop the live socket the way a network failure would (events fire).
   (transport as ClientTransport & { socket?: WebSocket }).socket = ws;
   const bind = (session: Session) => {
+    let idle = 0, last = Date.now();
+    // Counted in timer runs, not wall time: after a suspended tab or device sleep the queued packets get a chance to arrive first.
+    const watchdog = setInterval(() => {
+      const now = Date.now(), gap = now - last; last = now;
+      if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED || session.status === 'closed' || session.status === 'error') { clearInterval(watchdog); return; }
+      if (session.status !== 'playing' || gap > 3000) { idle = 0; return; }
+      if (++idle * 1000 < SILENCE_MS) return;
+      clearInterval(watchdog);
+      transport.close();
+      session.suspend(); hooks?.onLost?.('Connection timed out');
+    }, 1000);
     ws.onopen = () => { for (const q of queue.splice(0)) ws.send(q); };
-    ws.onmessage = e => session.receive(new Uint8Array(e.data as ArrayBuffer));
+    ws.onmessage = e => { idle = 0; session.receive(new Uint8Array(e.data as ArrayBuffer)); };
     ws.onerror = () => { if (session.status === 'connecting' || session.status === 'login') session.fail('Could not connect to the game server'); };
     ws.onclose = () => {
       if (session.status === 'connecting' || session.status === 'login') session.fail('Connection closed');
