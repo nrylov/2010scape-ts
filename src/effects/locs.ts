@@ -11,7 +11,7 @@ import { boundsOf, makeContour, type Contour } from '../scene/contour.ts';
 import type { DecodedModel } from '../scene/model.ts';
 import type { LocType } from '../scene/defs.ts';
 import type { TextureAtlas } from '../render/textures.ts';
-import { poseModel, type Animations, type Seq } from '../render/actors/anim.ts';
+import { frameHasAlpha, poseModel, type AlphaPose, type Animations, type Seq } from '../render/actors/anim.ts';
 import type { AnimLoc } from './types.ts';
 import { ModelInstance, ModelTemplate } from './gpu.ts';
 import { seqLoopFrame } from './motion.ts';
@@ -24,7 +24,7 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
   let nv = 0, nf = 0; for (const m of parts) { nv += m.x.length; nf += m.a.length; }
   const x = new Int32Array(nv), y = new Int32Array(nv), z = new Int32Array(nv), a = new Int32Array(nf), b = new Int32Array(nf), c = new Int32Array(nf);
   const colors = new Uint16Array(nf), alphas = new Int8Array(nf), textures = new Int16Array(nf).fill(-1), texCoords = new Int8Array(nf).fill(-1), renderTypes = new Int8Array(nf);
-  const vertexSkins = new Uint8Array(nv).fill(255);
+  const vertexSkins = new Uint8Array(nv).fill(255), faceSkins = new Uint8Array(nf).fill(255);
   const texP: number[] = [], texM: number[] = [], texN: number[] = [];
   let faceUv: Float32Array | undefined;
   let vo = 0, fo = 0;
@@ -41,6 +41,7 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
         else for (let j = 0; j < 6; j++) faceUv[o + j] = f[s + j];
       }
       if (m.alphas) alphas[fo + i] = m.alphas[i];
+      if (m.faceSkins) faceSkins[fo + i] = m.faceSkins[i] as number;
       if (m.textures) textures[fo + i] = m.textures[i];
       if (m.texCoords && m.texCoords[i] >= 0) texCoords[fo + i] = to + m.texCoords[i];
       if (m.renderTypes) renderTypes[fo + i] = m.renderTypes[i];
@@ -48,7 +49,7 @@ function mergeLoc(parts: DecodedModel[], mirrored: boolean): DecodedModel {
     if (m.texP) for (let i = 0; i < m.texP.length; i++) { texP.push(m.texP[i] + vo); texM.push(m.texM![i] + vo); texN.push(m.texN![i] + vo); }
     vo += m.x.length; fo += m.a.length;
   }
-  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, ...(faceUv ? { faceUv } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 /** Rotation / scale / offset steps of `buildLocMesh` after merging, applied to `pre` (RS axes) into `out`. */
@@ -72,6 +73,8 @@ interface Entity {
   tpl?: ModelTemplate; inst?: ModelInstance;
   pre?: { x: Int32Array; y: Int32Array; z: Int32Array }; posed?: { x: Int32Array; y: Int32Array; z: Int32Array }; fin?: { x: Int32Array; y: Int32Array; z: Int32Array };
   seqId: number; seq?: Seq; start: number; lastFrame: number;
+  /** Face transparency posed by the sequence (posts whose rings appear only while lit, ...). */
+  ap?: AlphaPose;
   /** Ground contour built from the rest model's bounds (null = none). */
   contour?: Contour | null;
 }
@@ -127,7 +130,11 @@ export class AnimatedLocs {
   }
   private setSeq(e: Entity, seqId: number, now: number) {
     e.seqId = seqId; e.seq = undefined; e.start = now; e.lastFrame = -1;
-    if (seqId >= 0) void this.anims.ensure(seqId).then(s => { if (e.seqId === seqId) e.seq = s; });
+    if (seqId >= 0) void this.anims.ensure(seqId).then(async s => {
+      // the template in use cannot change face transparency: build one that can before this sequence plays
+      if (e.state === 'ready' && !e.tpl!.faceOf && this.fades(s)) { e.loaded = this.load(e); await e.loaded; }
+      if (e.seqId === seqId) { e.seq = s; e.start = performance.now(); e.lastFrame = -1; }
+    });
   }
 
   private sync(now: number) {
@@ -144,6 +151,8 @@ export class AnimatedLocs {
     }
   }
 
+  private fades(s: Seq | undefined) { return !!s && s.frameIds.some(id => { const f = this.anims.frame(id); return !!f && frameHasAlpha(f); }); }
+
   private async load(e: Entity) {
     try {
       const { lt, modelType: type, rotation } = e.al;
@@ -159,9 +168,11 @@ export class AnimatedLocs {
       if (merged.textures) for (let i = 0; i < merged.textures.length; i++) if (merged.textures[i] !== -1) { const ti = lt.retextureFrom.indexOf(merged.textures[i]); if (ti >= 0) merged.textures[i] = lt.retextureTo[ti]; }
       const n = merged.x.length, mk = () => ({ x: new Int32Array(n), y: new Int32Array(n), z: new Int32Array(n) });
       const fin = mk(); placeLocVertices(lt, type, rotation, merged, fin);
-      const tpl = await ModelTemplate.build(this.textures, { mesh: merged, pos: fin, ambient: lt.ambient + 64, contrast: lt.contrast + GL_CONTRAST_BASE, light: [-50, -10, -50] }, this.data.options.materials);
+      const animAlpha = this.fades(await this.anims.ensure(e.seqId));
+      const tpl = await ModelTemplate.build(this.textures, { mesh: merged, pos: fin, animAlpha, ambient: lt.ambient + 64, contrast: lt.contrast + GL_CONTRAST_BASE, light: [-50, -10, -50] }, this.data.options.materials);
       if (!tpl) { e.state = 'failed'; return; }
-      e.pre = { x: merged.x, y: merged.y, z: merged.z }; e.posed = mk(); e.fin = fin; e.tpl = tpl; e.state = 'ready';
+      e.pre = { x: merged.x, y: merged.y, z: merged.z }; e.posed = mk(); e.fin = fin; e.inst?.free(); e.inst = undefined; e.tpl = tpl; e.state = 'ready';
+      e.ap = tpl.faceLabels && tpl.baseAlpha ? { base: tpl.baseAlpha, faceLabels: tpl.faceLabels, alpha: Uint8Array.from(tpl.baseAlpha) } : undefined;
     } catch (err) { console.warn('animated loc', e.al.lt.id, err); e.state = 'failed'; }
   }
 
@@ -188,8 +199,8 @@ export class AnimatedLocs {
         e.lastFrame = fk;
         let pose: { x: Int32Array; y: Int32Array; z: Int32Array } = e.fin!;
         const fr = e.seq ? this.anims.frame(e.seq.frameIds[frame]) : undefined;
-        if (fr && e.tpl!.labels.length) {
-          poseModel(e.tpl!.base, fr, e.tpl!.labels, e.posed!);
+        if (fr && (e.tpl!.labels.length || e.ap)) {
+          poseModel(e.tpl!.base, fr, e.tpl!.labels, e.posed!, e.ap);
           placeLocVertices(al.lt, al.modelType, al.rotation, e.posed!, e.fin!); pose = e.fin!;
         } else placeLocVertices(al.lt, al.modelType, al.rotation, e.pre!, e.fin!);
         const { px, py, pz } = al;
@@ -199,7 +210,7 @@ export class AnimatedLocs {
         else e.inst.upload(pose, undefined, (o) => {
           if (contour) { v[0] = o[0]; v[1] = -o[1]; v[2] = -o[2]; contour(v); o[0] = v[0]; o[1] = -v[1]; o[2] = -v[2]; }
           o[0] += px; o[1] -= py; o[2] -= pz;
-        }, undefined, cacheable ? fk : undefined);
+        }, e.ap?.alpha, cacheable ? fk : undefined);
       }
       this.draws.push(share ? { inst: e.inst, o: [al.px, -al.py, -al.pz] } : { inst: e.inst });
     }
