@@ -415,6 +415,8 @@ export class Rs623Ui {
             if (h.widget.contentType === 1337) return false;
             // An empty, non-interactive text line paints nothing and carries no hooks (e.g. group 754's chat message rows): the scene below stays clickable.
             if (h.widget.type === 4 && !h.widget.text && !h.widget.noClickThrough && !this.interactive(h.widget)) continue;
+            // Nor does a decorative model: the pinball score screen (263:0) lays one over the whole viewport and the posts below stay clickable.
+            if (h.widget.type === 6 && !h.widget.noClickThrough && !this.interactive(h.widget)) continue;
             if (h.widget.type !== 0) return true;
         }
         // No 3D viewport on screen (a full-screen interface such as the world map replaced it): every point inside the interface is UI,
