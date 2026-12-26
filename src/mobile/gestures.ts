@@ -10,6 +10,8 @@ export type TouchCtx = 'scene' | 'ui' | 'scroll' | 'menu' | 'dismiss';
 export type Action =
   | { type: 'hover'; x: number; y: number }
   | { type: 'click'; x: number; y: number }
+  /** release of a finger tracking an open menu: picks the row under it; anywhere else it only closes the menu, never clicks */
+  | { type: 'select'; x: number; y: number }
   | { type: 'menu'; x: number; y: number }
   | { type: 'dragStart'; x: number; y: number }
   | { type: 'dragMove'; x: number; y: number }
@@ -97,9 +99,9 @@ export class GestureMachine {
       switch (this.state) {
         case 'pending': out.push({ type: 'hover', x: this.start.x, y: this.start.y }, { type: 'click', x: this.start.x, y: this.start.y }); break;
         case 'drag': out.push({ type: 'dragEnd', x, y }); break;
-        // a held finger that slid onto a menu row selects it; released in place the menu stays open for a later tap
-        case 'held': if (this.moved) out.push({ type: 'click', x, y }); break;
-        case 'menuTrack': out.push({ type: 'click', x, y }); break;
+        // a held finger that slid onto a menu row selects it (off the menu it cancels); released in place the menu stays open for a later tap
+        case 'held': if (this.moved) out.push({ type: 'select', x, y }); break;
+        case 'menuTrack': out.push({ type: 'select', x, y }); break;
         default: break;
       }
       if (this.state !== 'two') this.state = 'done';

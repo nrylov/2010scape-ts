@@ -139,10 +139,16 @@ async function device(name: keyof typeof DEVICES) {
   }
 
   // ---- tile markers (switches ground edit off) ----
-  await hot(p, 'hk4', 1200);
-  c('Tile markers lights up, ground edit off (exclusive)', await ev<boolean>(p, `document.querySelector('[data-hot="hk4"]').classList.contains('lit') && !document.querySelector('[data-hot="hk3"]').classList.contains('lit') && window.__plugins.isEnabled('ground-markers')`));
+  // the button's own tap must not act on the tile drawn under it, switching the mode on or off
   const marks = () => ev<number>(p, `[...window.__plugins.get('ground-markers').regions.values()].reduce((n, l) => n + l.length, 0)`);
   const me = () => ev<{ x: number; y: number }>(p, `(({ x, y }) => ({ x, y }))(window.__view.session.world)`);
+  const still = async () => [await marks(), await me()] as const;
+  const b0 = await still();
+  await hot(p, 'hk4', 1200); const on = await still();
+  await hot(p, 'hk4', 2000); const off = await still();
+  c('switching Tile markers on and off marks no tile and does not walk', JSON.stringify([on, off]) === JSON.stringify([b0, b0]), JSON.stringify([b0, on, off]));
+  await hot(p, 'hk4', 1200);
+  c('Tile markers lights up, ground edit off (exclusive)', await ev<boolean>(p, `document.querySelector('[data-hot="hk4"]').classList.contains('lit') && !document.querySelector('[data-hot="hk3"]').classList.contains('lit') && window.__plugins.isEnabled('ground-markers')`));
   const m0 = JSON.stringify(await ev(p, `({ ...localStorage })`)), p0 = await me();
   const spot = { x: d.w * 0.5 + 70, y: d.h * (name === 'portrait' ? 0.38 : 0.45) };
   await tapAt(p, spot.x, spot.y, 2500);

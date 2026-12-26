@@ -126,7 +126,7 @@ px on a 390 px wide phone held upright). Taps map through the canvas rectangle a
 | tap (< 10 px, < 450 ms) | anything | mousemove + left mousedown/mouseup at the start point (moved onto a small widget within reach, hit-slop); hover cleared afterwards |
 | tap while a menu is open | outside the menu | mousemove only (closes it, no world click) |
 | touch & hold 450 ms | anything | mousemove + right mousedown/contextmenu/mouseup: the original menu |
-| hold, slide, release (> 10 px) | open menu | hover follows the finger; release selects the row (left click) |
+| hold, slide, release (> 10 px) | open menu | hover follows the finger; release over the menu selects the row (left click); release off the menu closes it, nothing is clicked |
 | hold, release in place | open menu | menu stays; the next tap selects |
 | one-finger drag | 3D view | camera yaw/pitch (screen width = half turn; finger right = Left arrow, finger down = Up arrow; More inverts) |
 | one-finger drag | interface | left-button drag (item moves, scrollbars, sliders) |

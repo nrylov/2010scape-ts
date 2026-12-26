@@ -110,12 +110,17 @@ export class TouchInput {
     const s = this.o.surface(), fx = this.o.feedback;
     for (const a of actions) {
       this.log.push(a.type);
-      if (fx) { if (a.type === 'click') fx.tap(this.finger.x, this.finger.y); else if (a.type === 'menu') fx.menu(this.finger.x, this.finger.y); else if (a.type !== 'hover') fx.cancel(); } if (this.log.length > 200) this.log.splice(0, 100);
+      if (fx) { if (a.type === 'click' || (a.type === 'select' && s?.menuOpen() && !s.outsideOpenMenu(a.x, a.y))) fx.tap(this.finger.x, this.finger.y); else if (a.type === 'menu') fx.menu(this.finger.x, this.finger.y); else if (a.type !== 'hover') fx.cancel(); } if (this.log.length > 200) this.log.splice(0, 100);
       switch (a.type) {
         case 'hover': this.mouse('mousemove', a.x, a.y, 0, 0); break;
         case 'click':
           if (s?.outsideOpenMenu(a.x, a.y)) { this.o.press?.(a.x, a.y, 'menu'); this.mouse('mousemove', a.x, a.y, 0, 0); break; } // dismiss only, no world click
           { const q = this.o.press?.(a.x, a.y, 'click') ?? s?.snap?.(a.x, a.y); this.tapAt(q?.x ?? a.x, q?.y ?? a.y, false); } break;
+        case 'select':
+          this.mouse('mousemove', a.x, a.y, 0, 0); // far off the menu this already closes it
+          // the menu owns a click while it is open (row, or dismiss); once it is gone there is nothing to click
+          if (s?.menuOpen()) { this.o.press?.(a.x, a.y, 'menu'); this.tapAt(a.x, a.y, false); }
+          break;
         case 'menu':
           this.o.press?.(a.x, a.y, 'menu');
           this.mouse('mousemove', a.x, a.y, 0, 0); this.mouse('mousedown', a.x, a.y, 2, 2); this.mouse('contextmenu', a.x, a.y, 2, 0); this.mouse('mouseup', a.x, a.y, 2, 0);

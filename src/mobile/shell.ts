@@ -455,7 +455,7 @@ export class MobileShell {
    * starts with the inventory selected, OSRS Mobile starts with no panel; the highlight is hidden with it, MobileFrame.blankSprite): that first tap on the already selected stone just reveals it.
    */
   private onStonePress(e: MouseEvent) {
-    if (!this.frame || !this.frameUi || e.button !== 0) return;
+    if (!this.frame || !this.frameUi || e.button !== 0 || (e.target as Element | null)?.closest?.(`[${SHELL_ATTR}]`)) return;
     const ui = this.frameUi, p = this.logical(ui, e.clientX, e.clientY);
     if (ui.menu.open) return;
     const under = (h: PaintHit) => p.x >= h.clip[0] && p.y >= h.clip[1] && p.x < h.clip[2] && p.y < h.clip[3];

@@ -1,5 +1,6 @@
 import { test, expect, describe } from 'bun:test';
-import { GestureMachine } from '../src/mobile/gestures.ts';
+import { GestureMachine, type Action } from '../src/mobile/gestures.ts';
+import { TouchInput } from '../src/mobile/touch.ts';
 import { resolveMobile } from '../src/mobile/mode.ts';
 import { shellButtons, logicalInsets } from '../src/layout/mobile.ts';
 import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, setLayoutFill, mobileUiDensity } from '../src/layout/display.ts';
@@ -38,7 +39,7 @@ describe('gestures', () => {
     h.down(1, 50, 50, 0, 'scene'); h.tick(500);
     expect(types(h.move(1, 50, 90, 550))).toEqual(['hover']);
     const u = h.up(1, 50, 90, 600);
-    expect(types(u)).toEqual(['click', 'end']); expect(u[0]).toMatchObject({ x: 50, y: 90 });
+    expect(types(u)).toEqual(['select', 'end']); expect(u[0]).toMatchObject({ x: 50, y: 90 });
   });
   test('drag on the scene is camera input, never a click', () => {
     const g = new GestureMachine();
@@ -78,7 +79,7 @@ describe('gestures', () => {
   test('open menu: the finger tracks and a tap selects; cancel releases drags', () => {
     const g = new GestureMachine();
     expect(types(g.down(1, 5, 5, 0, 'menu'))).toEqual(['hover']);
-    expect(types(g.up(1, 5, 5, 50))).toEqual(['click', 'end']);
+    expect(types(g.up(1, 5, 5, 50))).toEqual(['select', 'end']);
     const c = new GestureMachine(); c.down(1, 0, 0, 0, 'ui'); c.move(1, 50, 0, 10);
     expect(c.cancel()).toEqual([{ type: 'dragEnd', x: 0, y: 0 }, { type: 'end' }]);
     expect(c.active).toBe(false);
@@ -89,6 +90,34 @@ test('a lost pointer up is detectable (the touch layer cancels the stale gesture
   const g = new GestureMachine({ longPressMs: 450, slop: 10 });
   g.down(1, 10, 10, 0, 'ui'); expect(g.has(1)).toBe(true); expect(g.active).toBe(true);
   g.cancel(); expect(g.has(1)).toBe(false); expect(g.active).toBe(false);
+});
+
+describe('releasing a finger that tracks a menu', () => {
+  /** The mouse events TouchInput.run dispatches for `actions`, with an original menu that a pointer move far off it closes. */
+  function run(actions: Action[], menu: { open: boolean }) {
+    const sent: string[] = [], g = globalThis as Record<string, unknown>;
+    const saved = ['window', 'document', 'MouseEvent'].map(k => [k, g[k]] as const);
+    const target = { dispatchEvent: (e: { type: string; clientX: number; clientY: number }) => { sent.push(e.type); if (e.type === 'mousemove' && e.clientY > 200) menu.open = false; if (e.type === 'mousedown') menu.open = false; return true; } };
+    g.window = { addEventListener() {}, removeEventListener() {}, setTimeout: () => 0 };
+    g.document = { elementsFromPoint: () => [] };
+    g.MouseEvent = class { constructor(readonly type: string, init: object) { Object.assign(this, init); } };
+    try {
+      const touch = new TouchInput({ stage: target as unknown as HTMLElement, camera() {}, surface: () => ({ classify: () => 'scene', outsideOpenMenu: () => false, menuOpen: () => menu.open, viewSize: () => ({ w: 400, h: 800 }) }) });
+      touch.run(actions); touch.dispose();
+    } finally { for (const [k, v] of saved) g[k] = v; }
+    return sent;
+  }
+  test('over the menu it clicks (the open menu picks the row)', () => {
+    expect(run([{ type: 'select', x: 50, y: 90 }], { open: true })).toEqual(['mousemove', 'mousemove', 'mousedown', 'mouseup']);
+  });
+  test('dragged off the menu it closes it and clicks nothing', () => {
+    const menu = { open: true };
+    expect(run([{ type: 'select', x: 50, y: 600 }], menu)).toEqual(['mousemove']);
+    expect(menu.open).toBe(false);
+  });
+  test('with the menu already gone (dragged off and back) nothing is clicked', () => {
+    expect(run([{ type: 'select', x: 50, y: 90 }], { open: false })).toEqual(['mousemove']);
+  });
 });
 
 describe('mode', () => {

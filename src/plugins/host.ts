@@ -48,6 +48,9 @@ export interface PluginHostOptions {
   destination?: () => { x: number; y: number; plane: number } | undefined;
 }
 
+/** Controls drawn over the game: plugin overlays, the plugin sidebar/drawer and the mobile shell buttons. */
+const OVERLAY_UI = '[data-plugin-ui],[data-mobile-shell],.rsb';
+
 /** Glue between the running game view and the plugin layer (events, overlay, mouse, packet and interaction taps). One per GameView. */
 export class PluginHost {
   readonly overlay: OverlayLayer;
@@ -117,7 +120,8 @@ export class PluginHost {
   private mouseListeners() {
     const { plugins, sceneCanvas } = this.o;
     const make = (type: MouseInfo['type']) => (e: Event) => {
-      if (sceneCanvas.style.display === 'none' || (e.target as Element | null)?.closest?.('[data-plugin-ui]')) return;
+      // presses on overlay controls floating over the canvas (also the mouse events a tap synthesizes there) are not canvas input
+      if (sceneCanvas.style.display === 'none' || (e.target as Element | null)?.closest?.(OVERLAY_UI)) return;
       const me = e as MouseEvent & WheelEvent, r = sceneCanvas.getBoundingClientRect();
       const inScene = me.clientX >= r.left && me.clientY >= r.top && me.clientX < r.right && me.clientY < r.bottom;
       const m: MouseInfo = { type, x: me.clientX, y: me.clientY, button: me.button ?? 0, deltaY: me.deltaY ?? 0, shift: me.shiftKey, ctrl: me.ctrlKey || me.metaKey, alt: me.altKey, inScene, tile: inScene ? this.o.tileAtPointer() : undefined, overUi: this.o.ui.eventOverUi(me) };
