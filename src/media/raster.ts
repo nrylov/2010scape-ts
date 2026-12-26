@@ -153,6 +153,8 @@ export interface Camera {
     xoff: number; yoff: number; zoom: number;
     /** screen centre and projection scale (original `la(cx, cy, sx, sy)`, scale 512 = 1:1) */
     cx: number; cy: number; sx: number; sy: number;
+    /** widget model flag 4: parallel projection, every vertex divided by the camera distance (`zoom`) instead of its own depth */
+    flat?: boolean;
 }
 
 export const SIN = new Float64Array(2048), COS = new Float64Array(2048);

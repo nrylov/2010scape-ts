@@ -125,6 +125,8 @@ export class WidgetModels implements WidgetModelRenderer {
         const cam: Camera = {
             xan: w.modelAngleX, yan: w.modelAngleY, zan: w.modelAngleZ, xoff: w.projectionOffsetX, yoff: w.projectionOffsetY, zoom: w.modelZoom,
             cx: (w.modelOffsetX * sx) >> 9, cy: (w.modelOffsetY * sy) >> 9, sx, sy,
+            // ei.java type 6: flag 4 (also CS2 1111) draws with model.a(matrix, null, zoom << 2), a parallel projection at that distance
+            flat: !!(w.modelFlags & 4),
         };
         const raster = this.raster;
         const bb = raster.bounds(lit, cam);

@@ -91,8 +91,9 @@ export class GlRaster {
             t = (vy * cosX - vz * sinX) / 65536 | 0; vz = (vy * sinX + vz * cosX) / 65536 | 0; vy = t;
             this.sz[i] = vz;
             if (vz < 12) { this.sx[i] = NaN; continue; }
-            this.sx[i] = cam.cx + vx * cam.sx / vz;
-            this.sy[i] = cam.cy + vy * cam.sy / vz;
+            const d = cam.flat && cam.zoom > 0 ? cam.zoom : vz;
+            this.sx[i] = cam.cx + vx * cam.sx / d;
+            this.sy[i] = cam.cy + vy * cam.sy / d;
         }
     }
 
