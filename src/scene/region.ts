@@ -542,22 +542,26 @@ export class SceneData {
   }
 
   // ---- locs of a level ------------------------------------------------------------------------------------------
-  /** Resolves the locs of a level to their current types, in the deterministic draw order; `deps` receives the variables they depend on. */
-  private async resolveLocs(placements: readonly Placement[], deps: LocDep[]): Promise<{ p: Placement; lt: LocType }[]> {
-    const out: { p: Placement; lt: LocType }[] = [];
+  /** Resolves the locs of a level to their current types (`lt`; `base` = the placed type), in the deterministic draw order; `deps` receives the variables they depend on. */
+  private async resolveLocs(placements: readonly Placement[], deps: LocDep[]): Promise<{ p: Placement; lt: LocType; base: LocType }[]> {
+    const out: { p: Placement; lt: LocType; base: LocType }[] = [];
     await limited(placements, 8, async p => {
       const chain: { varbit: number; varp: number }[] = [];
       const lt = await this.resolveLoc(p.id, chain); if (!lt) return;
       for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: lt.id, varbit: c.varbit, varp: c.varp });
-      out.push({ p, lt });
+      out.push({ p, lt, base: (await this.locType(p.id))! });
     });
     return out.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x || a.p.shape - b.p.shape || a.p.id - b.p.id);
   }
-  /** The placed models of one loc (`wall`: the wall on its tile, wall decorations are displaced by it); drawn at mesh level `level`, on its own plane's heights. */
-  private locDraws(p: Placement, lt: LocType, level: number, wall: LocType | undefined): LocDraw[] {
+  /**
+   * The placed models of one loc (`wall`: the placed type of the wall on its tile, wall decorations are displaced by it); drawn at mesh level
+   * `level`, on its own plane's heights. The footprint is the one of the placed type `base`, never of the state shown: js.a fixes centre and
+   * height of a multi-state loc from the placed definition once, lq only swaps the model (farming patches are 3x3 with states declared 1x1 / 2x2).
+   */
+  private locDraws(p: Placement, lt: LocType, base: LocType, level: number, wall: LocType | undefined): LocDraw[] {
     const draw: LocDraw[] = [];
-    let sizeX = lt.sizeX, sizeY = lt.sizeY;
-    if (p.rotation === 1 || p.rotation === 3) { sizeX = lt.sizeY; sizeY = lt.sizeX; }
+    let sizeX = base.sizeX, sizeY = base.sizeY;
+    if (p.rotation === 1 || p.rotation === 3) { sizeX = base.sizeY; sizeY = base.sizeX; }
     const sX = (sizeX >> 1) + p.x, eX = ((sizeX + 1) >> 1) + p.x, sY = (sizeY >> 1) + p.y, eY = p.y + ((sizeY + 1) >> 1);
     const hp = p.plane;
     const centerHeight = (this.height(hp, eX, eY) + this.height(hp, sX, eY) + this.height(hp, sX, sY) + this.height(hp, eX, sY)) >> 2;
@@ -626,8 +630,8 @@ export class SceneData {
     const placements = base.filter(p => this.visibleOnPlane(p, level));
     await this.warmModels(sx, sy, level, placements);
     const locs = await this.resolveLocs(placements, deps);
-    let wall: LocType | undefined; for (const q of locs) if (q.p.shape <= 3) wall = q.lt;
-    const draw = locs.flatMap(q => this.locDraws(q.p, q.lt, level, wall));
+    let wall: LocType | undefined; for (const q of locs) if (q.p.shape <= 3) wall = q.base;
+    const draw = locs.flatMap(q => this.locDraws(q.p, q.lt, q.base, level, wall));
     const opaque = new VertexWriter(), alpha = new VertexWriter(), emit = this.emitter(sx * 64, sy * 64, { minY: 0, maxY: 0 });
     const anim: LevelSide['anim'] = [], emitters: TileMesh['emitters'] = [];
     for (const d of draw) {
@@ -685,9 +689,9 @@ export class SceneData {
 
     const deps: LocDep[] = [], prepared = await this.resolveLocs(placements, deps);
     const wallsAt = new Map<number, LocType>();
-    for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.lt);
+    for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.base);
     const draw: LocDraw[] = [];
-    for (const q of prepared) { await slice(); draw.push(...this.locDraws(q.p, q.lt, plane, wallsAt.get((q.p.x << 16) | q.p.y))); }
+    for (const q of prepared) { await slice(); draw.push(...this.locDraws(q.p, q.lt, q.base, plane, wallsAt.get((q.p.x << 16) | q.p.y))); }
 
     // --- terrain
     const emit = this.emitter(ox, oy, mesh);
