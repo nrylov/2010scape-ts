@@ -45,6 +45,8 @@ export const enum ResponseCode {
     CouldNotComplete = 13,
     Updating = 14,
     AttemptsExceeded = 16,
+    /** A free world and a character in a members area; the title and lobby scripts have the text. */
+    MembersArea = 17,
     /** "You have only just left another world", not a login limit: `retrySeconds` carries the countdown start (client `aj.j = 60 * (3 + n)`). */
     RetryAfter = 21,
     /** Account locked / disabled with a detail byte in `extraResponse` (`tb.G`). */

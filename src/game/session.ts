@@ -151,7 +151,7 @@ export class Session {
         }
         if (code !== 2) {
           this.responseCode = code;
-          const messages: Record<number, string> = { 3: 'Invalid username or password.', 4: 'This account has been disabled.', 5: 'Your account is already logged in. Please try again shortly.', 6: 'This world requires a different client revision.', 7: 'This world is full. Please try again shortly.', 8: 'The login server is unavailable.', 9: 'Login limit exceeded: too many connections from your address.', 10: 'Your login session expired. Please try again.', 13: 'The server could not complete your login.', 14: 'This world is being updated.', 16: 'Too many incorrect logins from your address. Please wait 5 minutes before trying again.' };
+          const messages: Record<number, string> = { 3: 'Invalid username or password.', 4: 'This account has been disabled.', 5: 'Your account is already logged in. Please try again shortly.', 6: 'This world requires a different client revision.', 7: 'This world is full. Please try again shortly.', 8: 'The login server is unavailable.', 9: 'Login limit exceeded: too many connections from your address.', 10: 'Your login session expired. Please try again.', 13: 'The server could not complete your login.', 14: 'This world is being updated.', 16: 'Too many incorrect logins from your address. Please wait 5 minutes before trying again.', 17: 'You are standing in a members-only area. To play on this world, move to a free area first.' };
           throw new Error(messages[code] ?? `Login rejected (response ${code})`);
         }
         if (this.reconnect || this.resuming) throw new Error('Reconnect received a normal login response');
