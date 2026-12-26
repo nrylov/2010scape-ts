@@ -399,16 +399,20 @@ export class WorldMap {
   }
 
   /** Runs the cycles elapsed since the last paint (20 ms each). */
-  private step(now: number) {
+  /** Driven by the 20 ms input timer, not by painting, and followed there by the interface timers: the scripts that place widgets on
+   *  the map (the "You are here" marker) then read the same centre and zoom as the next frame draws. */
+  step(now = performance.now()) {
+    if (!this.map) return;
+    const before = `${this.cx},${this.cy},${this.zoom}`;
     const c = Math.floor(now / 20);
     if (!this.lastCycle) this.lastCycle = c;
     let n = Math.min(10, c - this.lastCycle); this.lastCycle = c;
     while (n-- > 0) this.cycle();
+    if (before !== `${this.cx},${this.cy},${this.zoom}`) this.host.invalidate();
   }
 
   /** or.a: paints the map view into the widget rectangle (x, y, w, h of `ctx`). */
   paint(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ui: WorldMapUi) {
-    this.step(performance.now());
     ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
     ctx.fillStyle = '#000'; ctx.fillRect(x, y, w, h);
     const m = this.map, a = this.area;

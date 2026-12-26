@@ -216,7 +216,7 @@ export class Rs623Ui {
         // The game layer: per-cycle widget input walk and the server packet stream. The login layer has neither (its
         // pointer events are dispatched directly by attachLoginInput, its keys by Login623, its packets by the login host).
         if (!this.stackedPointer) {
-            this.inputTimer = window.setInterval(() => { try { this.input.step(); this.worldMapHoverCycle(); } catch (e) { this.noteError(e); } }, 20);
+            this.inputTimer = window.setInterval(() => { try { this.input.step(); this.worldMapCycle(); this.worldMapHoverCycle(); } catch (e) { this.noteError(e); } }, 20);
             this.unsubscribe = rs623Bus.subscribe((op, data) => { void this.packet(op, data); });
         } else this.inputTimer = window.setInterval(() => { try { this.input.dragCycle(); } catch (e) { this.noteError(e); } }, 20);
         let lastAnim = 0;
@@ -345,8 +345,10 @@ export class Rs623Ui {
         if (!this.painter.loading) this.loadingSince = -1;
         else if (this.loadingSince < 0) this.loadingSince = now;
         if (this.loadingSince >= 0 && now - this.loadingSince < LOAD_HOLD_MS) { this.dirty = true; return; }
-        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        // One operation replaces the shown frame: there is never a cleared canvas for the compositor to present.
+        this.ctx.globalCompositeOperation = "copy";
         this.ctx.drawImage(back, 0, 0);
+        this.ctx.globalCompositeOperation = "source-over";
         this.updateViewport();
     }
 
@@ -475,6 +477,12 @@ export class Rs623Ui {
         for (const e of this.worldMap.elementEntries(x, y)) m.add(makeEntry({ option: e.option, target: e.target, action: e.action, key: e.key, s: e.s, run: () => this.worldMap.elementOp(e.action, e.key, e.s) }));
     }
     /** rw.a per cycle while the pointer is over the map (ts.s): element enter / leave / repeat triggers. */
+    /** An open map moves and its interface timers run in the same 20 ms step (client order: pan, scripts, draw). */
+    private worldMapCycle() {
+        if (!this.worldMap.area) return;
+        this.worldMap.step();
+        this.runtime.tick().catch((e) => this.noteError(e));
+    }
     private worldMapHoverCycle() {
         const { x, y, inside } = this.input.pointer;
         if (!inside || this.menu.open || !this.worldMap.area || !this.worldMapAt(x, y)) return;
