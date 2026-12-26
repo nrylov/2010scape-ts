@@ -31,7 +31,9 @@ function position(mode: number, raw: number, size: number, parent: number): numb
 }
 /** One native layout algorithm for desktop and phone viewports. No device-specific interface IDs or action substitutes. */
 export function layoutWidget(widget: WidgetDefinition, parentWidth: number, parentHeight: number, previous?: WidgetLayoutState): WidgetLayoutState {
-  if (![parentWidth, parentHeight].every(n => Number.isInteger(n) && n >= 0 && n <= 65535)) throw new Error('Invalid parent dimensions');
+  // Scripts may leave a closed panel with a negative scroll size (the quest list 190:18 does). The original client just does the
+  // arithmetic; throwing here failed every later layout pass and froze the whole interface.
+  if (![parentWidth, parentHeight].every(n => Number.isInteger(n) && Math.abs(n) <= 65535)) throw new Error('Invalid parent dimensions');
   const aspectWidth = previous?.aspectWidth ?? 1, aspectHeight = previous?.aspectHeight ?? 1;
   if (!Number.isInteger(aspectWidth) || !Number.isInteger(aspectHeight) || aspectWidth <= 0 || aspectHeight <= 0) throw new Error('Invalid widget aspect ratio');
   let width = dimension(widget.widthMode, widget.rawWidth, parentWidth, previous?.width ?? 0);
