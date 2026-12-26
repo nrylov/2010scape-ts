@@ -139,13 +139,47 @@ describe('login session responses', () => {
   test('6001-6039 setters pop exactly one int, modelled or not (script 2710 underflow regression)', async () => {
     const { LoginCommands } = await import('../src/login/loginCommands.ts');
     const session = new LoginSession();
-    const cmds = new LoginCommands({ session, camera: {} as any, openSub: async () => {}, closeSub: async () => {} });
+    const cmds = new LoginCommands({ session, camera: {} as any, openSub: async () => {}, closeSub: async () => {}, fullscreen: { enter: () => false, leave() {} } });
     for (const op of [6001, 6002, 6011, 6021, 6035, 6039]) {
       const ints = [7, 1];
       const st = { popInt: () => { if (!ints.length) throw new Error('Integer stack underflow'); return ints.pop()!; }, pushInt: (v: number) => { ints.push(v); }, popString: () => '', pushString: () => {} } as any;
       expect(await cmds.execute(op, false, st)).toBe(true);
       expect(ints).toEqual([7]);
     }
+  });
+});
+
+describe('members account and fullscreen in the lobby', () => {
+  test('3325 follows the member days of the lobby block; before a login the page counts as a members page', async () => {
+    const { LoginCommands } = await import('../src/login/loginCommands.ts');
+    const { GameStateId } = await import('../src/login/session.ts');
+    const session = new LoginSession(), out: number[] = [];
+    const cmds = new LoginCommands({ session, camera: {} as any, openSub: async () => {}, closeSub: async () => {}, fullscreen: { enter: () => false, leave() {} } });
+    const ask = async () => { await cmds.execute(3325, false, { pushInt: (v: number) => out.push(v), pushString() {}, popInt: () => 0, popString: () => '' } as any); return out.pop(); };
+    expect(await ask()).toBe(1);
+    session.lobby = parseLobbyDetails(detailsBlock()); session.setState(GameStateId.Lobby);
+    expect(await ask()).toBe(1);
+    session.lobby = { ...session.lobby, memberDays: 0 };
+    expect(await ask()).toBe(0);
+  });
+  test('without element fullscreen (iPhone) the mode list is empty, with it 5300 asks the host', async () => {
+    const { fullscreenCommand } = await import('../src/layout/fullscreen.ts');
+    const g = globalThis as any, had = g.document, calls: string[] = [];
+    const run = (op: number, ints: number[] = []) => { fullscreenCommand(op, { popInt: () => ints.pop()!, pushInt: (v: number) => ints.push(v) } as any, { enter: () => { calls.push('enter'); return true; }, leave: () => { calls.push('leave'); } }); return ints; };
+    try {
+      g.document = { fullscreenEnabled: undefined }; expect([run(5302), run(5305)]).toEqual([[0], [-1]]);
+      g.document = { fullscreenEnabled: true }; expect([run(5302), run(5305), run(5300, [9, 1440, 900]), run(5301)]).toEqual([[1], [0], [9, 1], []]);
+    } finally { if (had === undefined) delete g.document; else g.document = had; }
+    expect(calls).toEqual(['enter', 'leave']);
+  });
+  test('website links: our own pages when a website is configured', async () => {
+    const { setWebsite, websiteUrl } = await import('../src/ui/website.ts');
+    setWebsite(undefined); expect(websiteUrl('members/members.ws')).toBe('https://www.runescape.com/members/members.ws');
+    setWebsite('https://site.test:8480/');
+    expect(websiteUrl('members/members.ws')).toBe('https://site.test:8480/pages/members/members');
+    expect(websiteUrl('kbase/view.ws?guid=controls_display_options')).toBe('https://site.test:8480/guide/controls-display-options');
+    setWebsite('javascript:alert(1)'); expect(websiteUrl('x.ws')).toStartWith('https://www.runescape.com/');
+    setWebsite(undefined);
   });
 });
 

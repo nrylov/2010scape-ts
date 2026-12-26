@@ -104,6 +104,7 @@ await p2.waitForFunction(() => (window as any).__login.session.state === 3, null
 check('Logout 19 returns to the title (direct login page)', (await p2.evaluate(() => (window as any).__login.session.state)) === 3);
 await shot(p2, 'a-logout-login');
 // after the other session left, entering works again from the lobby page
+await clickFrame(p, 382, 329); await p.waitForTimeout(1500); // Back: the refusal's dialog covers the lobby and takes the clicks
 await clickFrame(p, 321, 461);
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'in world', null, { timeout: 30000 }).catch(() => {});
 check('lobby entry succeeds once the account is free', (await p.evaluate(() => document.getElementById('status')!.textContent)) === 'in world');

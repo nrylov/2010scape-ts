@@ -15,7 +15,9 @@ import { createMedia } from './media/index.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { lazyModels } from './ui/modelHost.ts';
 import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
+import { enterFullscreen, fullscreenCommand, inFullscreenMode, leaveFullscreen, type FullscreenHost } from './layout/fullscreen.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
+import { openWebsite } from './ui/website.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
 import { graphicsOverrides, frameCapFor } from './render/options.ts';
@@ -120,7 +122,7 @@ export class GameView {
   /** Renderer preset: `?quality=` wins, then the stored choice (options interface 6031/7001-7004), default high. */
   quality: Quality = ((q) => q === 'safe' || q === 'high' ? q : budget.forceQuality ?? clientPrefs.quality ?? 'high')(new URLSearchParams(location.search).get('quality')); // lean (iOS): safe this session
   /** Current display mode (aba.f(3)): 1 fixed, 2 resizable, 3 fullscreen. The screen-size preference (5308) is the mode to return to. */
-  mode: DisplayMode = clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1; // Login623.syncMode folds ?mode= into the stored pref
+  mode: DisplayMode = inFullscreenMode() ? 3 : clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1; // fullscreen chosen in the lobby goes on in the world; Login623.syncMode folds ?mode= into the stored pref
   frameLayout?: FrameLayout;
   private reported = '';
   private reportTimer?: number;
@@ -608,7 +610,7 @@ export class GameView {
       if (op === 6031 && (v === 0 || v === 1)) this.setQuality(v === 0 ? 'safe' : 'high', false); // in use only, until Confirm
       else if (op === 6032 && (v === 0 || v === 1) && !budget.forceQuality) clientPrefs.setQuality(v === 0 ? 'safe' : 'high');
     };
-    client.host.request = (op) => { if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
+    client.host.request = (op, args) => { if (op === 5421) { this.fullscreen.leave(); openWebsite(String(args[0])); return true; } if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
     this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
   }
   // ---- Custom cursors (preference 6128, ig.c.C): the cache's cursor pictures over the stage, chosen by the top menu entry under the pointer ----
@@ -639,30 +641,24 @@ export class GameView {
     if (persist) { clientPrefs.setQuality(q); this.ui.commands.client.seedPreference(6132, q === 'safe' ? 0 : 1); } }
   /** CS2 display-mode commands (ot.java 5300-5309), the part of ds.a/la.a that is browser-visible. */
   private displayCommand(op: number, s: ScriptStacks): boolean {
+    if (fullscreenCommand(op, s, this.fullscreen)) return true;
     switch (op) {
-      case 5300: { s.popInt(); s.popInt(); s.pushInt(this.enterFullscreen() ? 1 : 0); return true; }
-      case 5301: if (this.mode === 3) { void document.exitFullscreen?.().catch(() => {}); this.setDisplayMode(this.screenPref()); } return true;
       case 3325: s.pushInt(this.session.world.accountFlag ? 1 : 0); return true; // lt.t: members account; script 2698 refuses fullscreen without it
-      case 5302: s.pushInt(1); return true; // one fullscreen "resolution": this screen
-      case 5303: { s.popInt(); s.pushInt(window.screen.width); s.pushInt(window.screen.height); return true; }
-      case 5305: s.pushInt(0); return true;
       case 5307: { const m = s.popInt(); if (m === 1 || m === 2) this.setDisplayMode(m); return true; }
       case 5308: s.pushInt(this.screenPref()); return true;
       case 5309: { const m = s.popInt(); if ((m === 1 && !isLayoutFill()) || m === 2) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m); } return true; }
       default: return false;
     }
   }
-  private enterFullscreen(): boolean {
-    if (!document.fullscreenEnabled) return false;
-    void document.documentElement.requestFullscreen().catch(() => { if (this.mode === 3) this.setDisplayMode(this.screenPref()); });
-    this.setDisplayMode(3);
-    return true;
-  }
+  private readonly fullscreen: FullscreenHost = {
+    enter: () => { if (!enterFullscreen(() => { if (this.mode === 3) this.setDisplayMode(this.screenPref()); })) return false; this.setDisplayMode(3); return true; },
+    leave: () => { if (this.mode === 3) this.setDisplayMode(this.screenPref()); },
+  };
   /** Changes the display mode: the interface space is resized first (CS2 reads 5306 while the new frame opens), then the server re-opens 548/746. */
   setDisplayMode(mode: DisplayMode) {
     if (isLayoutFill() && mode === 1) mode = 2; // the phone layout has no 765x503 fixed frame: "Fixed" keeps the (resizable) mobile frame
     if (mode === this.mode) return;
-    if (this.mode === 3 && document.fullscreenElement) void document.exitFullscreen?.().catch(() => {}); // Cancel / timeout revert through 5307
+    if (this.mode === 3) leaveFullscreen(); // Cancel / timeout revert through 5307
     this.mode = mode; if (mode !== 3) { this.ui.commands.client.seedPreference(SCREEN_SIZE_KEY, mode); clientPrefs.set(SCREEN_SIZE_KEY, mode); } this.layout(); this.reportSize(true);
   }
   private reportSize(immediate = false) {

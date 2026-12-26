@@ -10,6 +10,8 @@ import type { LoginSession } from "./session";
 import { GameStateId, ResponseCode } from "./session";
 import type { CutsceneCamera } from "./cutsceneCamera";
 import type { WorldEntry } from "../lobby/worldList";
+import { fullscreenCommand, type FullscreenHost } from "../layout/fullscreen";
+import { openWebsite } from "../ui/website";
 
 export interface LoginCommandHost {
     session: LoginSession;
@@ -20,14 +22,14 @@ export interface LoginCommandHost {
     /** Bumped for diagnostics. */
     note?(opcode: number): void;
     trace?: boolean;
+    /** 5300 / 5301: display mode 3. */
+    fullscreen: FullscreenHost;
 }
 
 /** Commands that read no operands and push a constant when this client has no matching hardware/state. */
 const CONSTANT_GETTERS: Record<number, number> = {
     3338: 100,  // GPU benchmark time in ms (cu.b): above 400 the scripts fall back to a static background
     3341: 0,    // applet parameter "frombilling"
-    5302: 2,    // number of selectable display modes
-    5305: 0,    // index of the current display mode
     6205: 0,
     6300: 0,
     6405: 0, 6406: 0,
@@ -45,6 +47,7 @@ export class LoginCommands {
         const I = (v: number) => st.pushInt(v), S = (v: string) => st.pushString(v);
         const pi = () => st.popInt(), ps = () => st.popString() ?? "";
         const s = this.s;
+        if (fullscreenCommand(opcode, st, this.host.fullscreen)) return true;
         const inLoginScreen = () => s.state === GameStateId.Login && !s.busy;
         switch (opcode) {
             // ---- login / lobby / world requests ----
@@ -93,7 +96,6 @@ export class LoginCommands {
             case 5411: return true; // exit applet: nothing to exit in a browser tab
 
             // ---- display / cursor settings the browser build fixes itself ----
-            case 5303: { const i = pi(); I(i === 0 ? 800 : 1024); I(i === 0 ? 600 : 768); return true; }
             case 5307: { const m = pi(); if (m === 1 || m === 2) s.onDisplayMode?.(m); return true; }
             case 5309: { const m = pi(); if (m === 1 || m === 2) s.setPref(5308, m); return true; }
             case 5308: I(s.pref(5308)); return true;
@@ -126,6 +128,9 @@ export class LoginCommands {
             // ---- client-side interface open/close (3111/3112) ----
             case 3111: { const group = pi(), parent = pi(); if (this.host.trace) console.log('3111 open', parent >>> 16, parent & 65535, '->', group); await this.host.openSub(parent, group, 3); return true; }
             case 3112: { const parent = pi(); if (this.host.trace) console.log('3112 close', parent >>> 16, parent & 65535); await this.host.closeSub(parent); return true; }
+            // lt.t, members account: set by the member-days field of the lobby block (wa.a: kq.C > 0); before a login by the page (sitesettings_member)
+            case 3325: I(s.state === GameStateId.Lobby || s.state === GameStateId.LobbyToWorld ? Number(s.lobby.memberDays > 0) : 1); return true;
+            case 5421: { const path = ps(); pi(); this.host.fullscreen.leave(); openWebsite(path); return true; } // the original leaves fullscreen for the browser window
             case 3113: ps(); return true; // open URL: not followed from the login screen
             case 3114: pi(); pi(); ps(); return true;
             case 3115: for (let i = 0; i < 11; i++) pi(); return true; // display mode request

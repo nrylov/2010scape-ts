@@ -27,6 +27,7 @@ import { installCrumb, crumbPhase, describeCrash, showCrashNotice } from './debu
 import { installRemoteDiag, diag } from './debug/remote.ts';
 import { SceneRenderer } from './render/index.ts';
 import { RegionStreamer } from './scene/stream.ts';
+import { setWebsite } from './ui/website.ts';
 import { applyClearParam, diagSummary } from './cache/manage.ts';
 import './cache/panel.ts';
 import { setStorageTransport } from './cache/store.ts';
@@ -84,6 +85,7 @@ async function boot() {
   outage.style.cssText = 'position:absolute;left:0;right:0;top:12px;z-index:50;text-align:center;color:#fff;font:bold 14px Arial,sans-serif;text-shadow:1px 1px 0 #000;pointer-events:none';
   const reachable = <T,>(load: () => Promise<T>) => retryWhile(load, () => booting, down => { if (down) stage.appendChild(outage); else outage.remove(); });
   const config = await reachable(async () => { const r = await fetch('/config.json'); if (!r.ok) throw new Error(`config ${r.status}`); return r.json(); });
+  setWebsite(config.website);
   if (!config.js5) throw new Error('relay has no JS5 key');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const conn = new CacheConnection(`${proto}://${location.host}/socket`);

@@ -126,6 +126,9 @@ export class Rs623Input {
     /** Hits under the pointer, bottom -> top. */
     hitsAt(x: number, y: number): PaintHit[] { return this.host.hits().filter((h) => h.widget.alive && this.inside(h, x, y)); }
 
+    /** Hits under the pointer that can react to it: nothing below the topmost click-blocking component (client.java:1408-1429). */
+    reachableAt(x: number, y: number): PaintHit[] { const under = this.hitsAt(x, y); return under.slice(Math.max(0, under.findLastIndex((h) => h.widget.noClickThrough))); }
+
     /** Ops enabled for a widget: [opNumber 1-10, text]; mirrors saa.a (bit n+1 of the settings and a non-blank text). */
     opsOf(w: WidgetInstance): [number, string][] {
         const settings = this.host.runtime.settings(w), out: [number, string][] = [];

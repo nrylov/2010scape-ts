@@ -176,3 +176,11 @@ test('world-map element ops (after the walk, actions >= 1000) sort below an inte
   (h2 as any).afterWalk = (host as any).afterWalk;
   expect(mapOnly.buildMenu(new Rs623Menu()).top?.action).toBe(1002);
 });
+
+test('a dialog backdrop hides what is below it, and a caption without an onOp hook has no op (lobby "Ok" button)', () => {
+  const below = widget({}, 0), backdrop = widget({ noClickThrough: true }, 0), button = widget({ options: ['Ok'], listeners: new Map([[1409, [3019, -1, '']]]) as never }, 0), caption = widget({ options: ['Ok'] }, 0);
+  const { input } = setup([below, backdrop, button, caption]);
+  expect(input.reachableAt(5, 5).map(h => h.widget)).toEqual([backdrop, button, caption] as never);
+  expect([button, caption].map(w => input.opsOf(w).length)).toEqual([1, 0]);
+  expect(setup([below, button]).input.reachableAt(5, 5)).toHaveLength(2);
+});

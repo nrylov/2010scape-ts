@@ -7,7 +7,7 @@ import type { ScriptCache } from "./script";
 import { Writer, Reader } from "./binary";
 import { NativeInterfaces } from "./runtime";
 import type { InterfaceGameQueries } from "./queries";
-import { isPressable, type WidgetInstance } from "./state";
+import { type WidgetInstance } from "./state";
 import { Painter, type PaintHit } from "./painter";
 import { ServerOp } from "./protocol";
 import { isAccountedFor } from "../game/shared/opcodes";
@@ -382,19 +382,11 @@ export class Rs623Ui {
     }
     /** Login layer: topmost widget under the pointer accepted by `accepts` (last painted wins). */
     private hit(x: number, y: number, accepts: (w: WidgetInstance) => boolean = (w) => this.interactive(w)): PaintHit | undefined {
-        for (let i = this.painter.hits.length - 1; i >= 0; i--) {
-            const h = this.painter.hits[i];
-            if (x < h.clip[0] || y < h.clip[1] || x >= h.clip[2] || y >= h.clip[3]) continue;
-            if (accepts(h.widget)) return h;
-        }
-        return undefined;
+        return this.input.reachableAt(x, y).findLast((h) => accepts(h.widget));
     }
-    /** Login layer: fires a listener on every widget under the pointer that has it, bottom to top. */
+    /** Login layer: fires a listener on every widget the pointer reaches that has it, bottom to top. */
     private fireUnder(x: number, y: number, command: number) {
-        for (const q of [...this.painter.hits]) {
-            if (!q.widget.alive || !q.widget.listeners.get(command)) continue;
-            if (x >= q.clip[0] && y >= q.clip[1] && x < q.clip[2] && y < q.clip[3]) this.fire(q.widget, command, { mouseX: x, mouseY: y });
-        }
+        for (const q of this.input.reachableAt(x, y)) if (q.widget.listeners.get(command)) this.fire(q.widget, command, { mouseX: x, mouseY: y });
     }
     /** Hover is tracked on widgets with enter/leave listeners; a full-screen widget that only listens for the held
      * pointer (1412, e.g. the login screen background) must not hide the widgets drawn above it. */
@@ -635,7 +627,8 @@ export class Rs623Ui {
 
     /**
      * Login / lobby layer pointer input (stacked pointer mode): hover goes to the topmost hoverable widget, held-pointer
-     * listeners (1412) see every move over their area, and press/release (1400/1401) reach every widget under the pointer.
+     * listeners (1412) see every move over their area, and press/release (1400/1401) reach every widget under the pointer
+     * above the topmost click-blocking component (a dialog's backdrop).
      * Keys are forwarded by Login623 (runtime.keyEvent), not here.
      */
     attachLoginInput(target: HTMLElement) {
@@ -654,7 +647,7 @@ export class Rs623Ui {
                 else { this.input.release(p.x, p.y); if (this.input.drag?.active) this.input.endPress(p.x, p.y); else this.input.cancelDrag(); }
             }
             const over = this.pointerOverUi(p.x, p.y);
-            const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => isPressable(w)) ?? this.hit(p.x, p.y);
+            const h = kind === "move" ? this.hit(p.x, p.y, (w) => this.hoverable(w)) : this.hit(p.x, p.y, (w) => !!w.hostAction || this.input.opsOf(w).length > 0); // the default menu entry: a caption that only names the op ("Ok") has none
             if (kind === "move") {
                 const w = h?.widget ?? null;
                 if (w !== this.hovered) {
@@ -666,9 +659,9 @@ export class Rs623Ui {
                 // Such a widget may also carry a leave hook (1404, e.g. the login text field restoring its normal sprites), which
                 // fires when the pointer leaves its area even though another widget on top holds the hover.
                 const nowOver = new Set<WidgetInstance>();
-                for (const q of this.painter.hits) {
+                for (const q of this.input.reachableAt(p.x, p.y)) {
                     if (q.widget === w || !q.widget.listeners.get(1412)) continue;
-                    if (p.x >= q.clip[0] && p.y >= q.clip[1] && p.x < q.clip[2] && p.y < q.clip[3]) { nowOver.add(q.widget); this.fire(q.widget, 1412, { mouseX: p.x, mouseY: p.y }); }
+                    nowOver.add(q.widget); this.fire(q.widget, 1412, { mouseX: p.x, mouseY: p.y });
                 }
                 for (const q of this.repeatOver) if (!nowOver.has(q) && q.alive && q !== w && q.listeners.get(1404)) this.fire(q, 1404, { mouseX: p.x, mouseY: p.y });
                 this.repeatOver = nowOver;

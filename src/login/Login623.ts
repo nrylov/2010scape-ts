@@ -7,6 +7,7 @@
  * world handshake, as in the original. AGPL-3.0-only.
  */
 import { computeLayout, initialMode, isLayoutFill, type DisplayMode, type FrameLayout } from "../layout/display.ts";
+import { enterFullscreen, inFullscreenMode, leaveFullscreen } from "../layout/fullscreen.ts";
 import { clientPrefs, SCREEN_SIZE_KEY } from "../ui/prefs.ts";
 import { Rs623Ui } from "../ui/Rs623Ui";
 import type { ScriptCache } from "../ui/script";
@@ -72,10 +73,15 @@ export class Login623 {
             camera: this.camera,
             openSub: (parent, group, type) => this.ui.runtime.openSubInline(parent, group, type),
             closeSub: (parent) => this.ui.runtime.closeSubInline(parent),
+            fullscreen: {
+                enter: () => { if (!enterFullscreen(() => this.leaveFullscreenMode())) return false; this.setMode(3); return true; },
+                leave: () => this.leaveFullscreenMode(),
+            },
         });
         this.ui.extensions.push((op, sec, st) => this.commands.execute(op, sec, st));
         Object.assign(this.ui.canvas.style, { position: "absolute", left: "0px", top: "0px", width: "100%", height: "100%", imageRendering: "auto" });
         this.session.onDisplayMode = (m) => this.setMode(m);
+        document.addEventListener("fullscreenchange", this.onFullscreen);
         // varc 1240 = 3: graphics options already configured, so the title skips the "options changed" prompt.
         this.ui.runtime.varcs.set(1240, 3);
         this.session.onEvent = (e) => this.onSessionEvent(e);
@@ -91,10 +97,15 @@ export class Login623 {
         this.timer = window.setInterval(() => this.update(), 20);
     }
 
-    /** Applies the persisted mode to the session prefs (call after the stored prefs were loaded) and re-lays-out. */
+    private screenPref(): DisplayMode { return clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1; }
+    private leaveFullscreenMode() { if (this.mode === 3) this.setMode(this.screenPref()); }
+    /** Escape or the browser ended fullscreen: back to the preferred mode. */
+    private readonly onFullscreen = () => { if (!document.fullscreenElement) this.leaveFullscreenMode(); };
+    /** Applies the persisted mode to the session prefs (call after the stored prefs were loaded) and re-lays-out. Fullscreen (3) is never stored. */
     syncMode(m: DisplayMode = initialMode(clientPrefs.get(SCREEN_SIZE_KEY))) {
+        if (this.mode === 3 && m !== 3) leaveFullscreen();
         this.mode = m; this.ui.displayMode = m;
-        this.session.setPref(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m);
+        if (m !== 3) { this.session.setPref(SCREEN_SIZE_KEY, m); clientPrefs.set(SCREEN_SIZE_KEY, m); }
         this.frameKey = "";
     }
     /** Title/lobby display option: switch live and remember it (the world opens in the same mode). */
@@ -208,7 +219,7 @@ export class Login623 {
 
     /** Lobby login accepted (client state 7): publish the lobby details and switch the top interface to the lobby screen (906). */
     async showLobby(details: LobbyDetails) {
-        this.syncMode(clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1);
+        this.syncMode(inFullscreenMode() ? 3 : this.screenPref());
         this.session.lobby = details;
         this.session.receiveResponse(ResponseCode.Success);
         this.session.setState(GameStateId.Lobby);
@@ -219,7 +230,7 @@ export class Login623 {
     /** Back to the title screen (client state 3) after a logout, a refused login or a lost session. */
     async showLogin(error?: { code: number; extra?: number }) {
         const s = this.session;
-        this.syncMode(clientPrefs.get(SCREEN_SIZE_KEY) === 2 ? 2 : 1);
+        this.syncMode(inFullscreenMode() ? 3 : this.screenPref());
         s.busy = false; s.lobbyResponse = s.worldResponse = s.enterResponse = ResponseCode.Pending;
         s.selectedWorld = null; s.requestWorldList = undefined;
         if (error) { s.attemptType = this.directLogin ? 2 : 1; s.receiveResponse(error.code, error.extra ?? 0); }
@@ -284,6 +295,7 @@ export class Login623 {
 
     dispose() {
         window.clearInterval(this.timer);
+        document.removeEventListener("fullscreenchange", this.onFullscreen);
         window.removeEventListener("keydown", this.onKeyDown, true);
         window.removeEventListener("keypress", this.onKeyPress, true);
         this.ui.dispose();

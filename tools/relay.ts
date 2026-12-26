@@ -3,6 +3,7 @@
  *  TRUSTED_PROXY_CIDRS: any other one closes the connection. PROXY_SECRET must equal the server's, if that has one. TRUSTED_PROXY_CIDRS here: the
  *  peers whose X-Forwarded-For counts (default loopback: the HTTPS proxy or Vite on this host).
  *  Several worlds: WORLDS=1=host:port,2=host:port; the client names one with /socket?world=id. The lobby, JS5 and a request without id use TARGET.
+ *  WEBSITE_URL=https://...: the server's website, for the links the interfaces open (served in /config.json).
  *  env: TARGET=host:port (required), RSA_JSON=path (public JS5 key is served at /config.json), RELAY_PORT (default 59320) */
 import { clientAddress, proxyPreface, trustedPeers } from './client-address.ts';
 const address = (s: string) => { const [host, port] = s.split(':'); if (!host || !(Number(port) > 0)) throw new Error(`"${s}" is not host:port`); return { host, port: Number(port) }; };
@@ -30,7 +31,7 @@ const server = Bun.serve<Data>({
   async fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname === '/config.json') {
-      return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, titleKeys, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
+      return Response.json({ js5: rsa ? { modulus: rsa.js5.modulus, exponent: rsa.js5.exponent } : null, titleKeys, website: process.env.WEBSITE_URL || undefined, login: rsa ? { modulus: rsa.login.modulus, exponent: rsa.login.exponent } : null });
     }
     const at = serverFor(url.searchParams.get('world'));
     if (url.pathname === '/socket' && at && srv.upgrade(req, { data: { ...at, client: clientAddress(srv.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trusted), queue: [], bytes: 0 } })) return;
