@@ -479,7 +479,14 @@ export class SceneRenderer {
    * (the original fixed minimap uses 4). Async because wall locs are resolved from the cache. Draw it rotated by the camera yaw.
    */
   mapIcons(sx: number, sy: number) { return squareMapIcons(this.data, sx, sy, this.plane); }
-  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const data = this.data, plane = this.plane; const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return Promise.resolve(base).then(b => renderMinimap(data, centerTileX, centerTileY, sizePx, pxPerTile, plane, b)); }
+  renderMinimap(centerTileX: number, centerTileY: number, sizePx: number, pxPerTile = 4): Promise<HTMLCanvasElement> { const data = this.data, plane = this.plane; const base = sizePx === 64 * pxPerTile && centerTileX % 64 === 32 && centerTileY % 64 === 32 ? this.renderTopDown(Math.floor(centerTileX / 64), Math.floor(centerTileY / 64), pxPerTile) : undefined; return Promise.resolve(base).then(async b => renderMinimap(data, centerTileX, centerTileY, sizePx, pxPerTile, plane, b && await this.addOpenLevels(b, centerTileX - 32, centerTileY - 32, pxPerTile, plane))); }
+  /** vi.a: tiles with plane-0 flag 2 show the ground of every level from the player's plane up, the higher over the lower. */
+  private async addOpenLevels(base: HTMLCanvasElement, x0: number, y0: number, n: number, plane: number): Promise<HTMLCanvasElement> {
+    const open: [number, number][] = [];
+    for (let i = 0; i < 64; i++) for (let j = 0; j < 64; j++) if (this.data.tileFlags(0, x0 + i, y0 + j) & 2) open.push([i * n, (63 - j) * n]);
+    if (open.length) for (let level = plane + 1; level < 4; level++) { const c = await this.renderTopDown(x0 >> 6, y0 >> 6, n, level); if (c) for (const [x, y] of open) base.getContext('2d')!.drawImage(c, x, y, n, n, x, y, n, n); }
+    return base;
+  }
   setQuality(q: Quality) { this.quality = q; this.qCache = undefined; if (this.lastSize) this.resize(...this.lastSize); }
   /**
    * The user's Custom Graphics Options (fog, water detail, lighting detail, scenery shadows, anti-aliasing: src/render/options.ts) layered on the

@@ -156,6 +156,7 @@ export interface MapElement {
   /** x: label text ('<br>' separated) */ text: string | null;
   /** a: label colour, A: font size index 0..2 */ textColour: number; fontSize: number;
   /** u / w: label box fill / outline colour (0 = none) */ fill: number; outline: number;
+  /** D (flags bit 1): drawn on the minimap */ minimap: boolean;
   /** H: enabled (flags bit 0), k: has highlighted sprite variant (op 8) */ enabled: boolean; highlight: boolean;
   /** M: selectable by the search list (op 16 clears) */ selectable: boolean;
   /** R: element group toggled by script 5231/5230 */ group: number;
@@ -170,7 +171,7 @@ export interface MapElement {
 
 export function decodeElement(id: number, bytes: Uint8Array): MapElement {
   const r = new Bytes(bytes);
-  const e: MapElement = { id, sprite: -1, sprite2: -1, text: null, textColour: 0, fontSize: 0, fill: 0, outline: 0, enabled: true, highlight: true, selectable: true, group: -1, polygon: null, polyBorder: 0, polyFill: 0, range1: null, range2: null, actions: [null, null, null, null, null], menuName: null, edgeSprite: -1, pminX: 2147483647, pmaxX: -2147483648, pminY: 2147483647, pmaxY: -2147483648 };
+  const e: MapElement = { id, sprite: -1, sprite2: -1, text: null, textColour: 0, fontSize: 0, fill: 0, outline: 0, minimap: false, enabled: true, highlight: true, selectable: true, group: -1, polygon: null, polyBorder: 0, polyFill: 0, range1: null, range2: null, actions: [null, null, null, null, null], menuName: null, edgeSprite: -1, pminX: 2147483647, pmaxX: -2147483648, pminY: 2147483647, pmaxY: -2147483648 };
   for (;;) {
     const op = r.u8(); if (op === 0) break;
     if (op === 1) e.sprite = r.u16();
@@ -179,7 +180,7 @@ export function decodeElement(id: number, bytes: Uint8Array): MapElement {
     else if (op === 4) e.textColour = r.u24();
     else if (op === 5) r.u24();
     else if (op === 6) e.fontSize = r.u8();
-    else if (op === 7) { const f = r.u8(); if ((f & 1) === 0) e.enabled = false; }
+    else if (op === 7) { const f = r.u8(); if ((f & 1) === 0) e.enabled = false; if ((f & 2) === 2) e.minimap = true; }
     else if (op === 8) e.highlight = r.u8() === 1;
     else if (op === 9) { const vb = r.u16(), vp = r.u16(); e.range1 = { varbit: vb === 0xffff ? -1 : vb, varp: vp === 0xffff ? -1 : vp, min: r.i32(), max: r.i32() }; }
     else if (op >= 10 && op <= 14) e.actions[op - 10] = r.str();

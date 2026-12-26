@@ -452,7 +452,7 @@ export class GameView {
     };
     world.onObject = o => { stream.objectChanged(o); ambient?.changed(o.x, o.y); };
     world.onZoneClear = (x, y, plane) => { stream.zoneCleared(x, y, plane); ambient?.changed(x, y); };
-    world.onVar = (kind, id) => { void stream.varChanged(kind, id); ambient?.varChanged(); };
+    world.onVar = (kind, id) => { void stream.varChanged(kind, id); ambient?.varChanged(); this.minimapVarChanged(); };
     this.pluginHost.hookWorld();
     this.off2 = this.session.subscribe(() => { void this.ensureRegion(); });
     await this.ensureRegion();
@@ -517,6 +517,19 @@ export class GameView {
   /** Scenery and NPC ambience (src/audio/ambientScene.ts). */
   private ambient?: AmbientScene;
   private minimapPlane = 0;
+  /** squares with map icons that depend on a client variable; their icons are read again (not the ground) after variable changes */
+  private minimapVariable = new Set<number>();
+  private minimapVarTimer = 0;
+  private minimapVarChanged() {
+    if (this.minimapVarTimer || !this.minimapVariable.size) return;
+    this.minimapVarTimer = window.setTimeout(async () => {
+      this.minimapVarTimer = 0; const scene = this.scene, plane = this.minimapPlane;
+      for (const key of this.minimapVariable) {
+        const now = await scene?.mapIcons(key >> 8, key & 255).catch(() => undefined);
+        if (now && plane === this.minimapPlane && this.minimapIcons.has(key)) { this.minimapIcons.set(key, now.icons); this.minimapIconRev++; }
+      }
+    }, 100);
+  }
   /** Minimap tile of one streamed square (drawn for the player's plane; rebuilt when the plane changes). */
   private async buildMinimapSquare(sx: number, sy: number) {
     const scene = this.scene, key = (sx << 8) | sy; if (!scene) return;
@@ -525,9 +538,9 @@ export class GameView {
     try {
       do {
         this.minimapDirty.delete(key);
-        const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4), icons = await scene.mapIcons(sx, sy);
+        const canvas = await scene.renderMinimap(sx * 64 + 32, sy * 64 + 32, 256, 4), { icons, variable } = await scene.mapIcons(sx, sy);
         if (!scene.loadedSquares().includes(key)) break;
-        this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); this.minimapIcons.set(key, icons); this.minimapIconRev++;
+        this.minimapTiles.set(key, { baseX: sx * 64, baseY: sy * 64, size: 64, url: '', canvas }); this.minimapIcons.set(key, icons); this.minimapIconRev++; if (variable) this.minimapVariable.add(key); else this.minimapVariable.delete(key);
       } while (this.minimapDirty.has(key));
     } catch (e) { console.debug('minimap tile skipped', sx, sy, (e as Error).message); }
     this.minimapBusy.delete(key);

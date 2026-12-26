@@ -111,7 +111,8 @@ popin-bench at 60 ms round trip, three runs each, frames over 50 ms: cold 7 / 5 
   shadow-casting locs (not op 88) rasterised along the sun at 16 texels/tile, alpha 68 / 17 per covered neighbour, linear, plane 0 ground.
   `tests/fidelity.ts` captures ours vs the reference client (title scene x3, spawn) plus renderer poses (courtyard, tree).
 - Actors: players (kits, worn items, colour palettes, NPC disguises) and NPCs; all stand / walk / run / crawl / turn / back / sidestep sequences of the BAS set (archive 2 group 32), server animation masks merged over them, 623 frame/base/seq decoding. Paths, speed, turning and sequence timing run in the client's 20 ms cycles (`render/actors/motion.ts`) and are interpolated for display. A pose that merges an action with the walk cycle is streamed, never put in the pose cache (it hardly ever repeats).
-- Minimap: underlay/overlay colours at light 96 with the 0.95 minimap palette, overlay shapes, wall lines.
+- Minimap: each square's ground is rendered top-down, then overlay opcode 7 colours and wall lines are added (`src/scene/minimap.ts`). The painter puts the 3x3 squares
+  around the player and the map-scene sprites on one canvas and rotates that; rotating squares separately leaves dark seams.
 - Picking: ray vs terrain height field (bisection), inverse of the last frame's view-projection.
 
 ## W10 fidelity pass 2 (2026-12-19; tests: `bun tests/w10-ref.ts` reference captures, harness poses via `tests/render-shot.ts`)

@@ -4,7 +4,9 @@
  * dynamic dots are not drawn here.
  */
 import { adjustOverlayLight, adjustUnderlayLight, hslPalette, packHsl } from './color.ts';
-import { tileShapeTriangles, type SceneData } from './region.ts';
+import { tileShapeTriangles, UNLIT_BRIGHTNESS, type SceneData } from './region.ts';
+import type { Placement } from './defs.ts';
+import { decodeElement, type MapElement } from '../worldmap/format.ts';
 
 const WALL = 0xeeeeee, DOOR = 0xee0000;
 
@@ -37,7 +39,7 @@ export async function renderMinimap(data: SceneData, centerX: number, centerY: n
     const ub = t.underlay ? blended(tx, ty) : -1;
     const underRgb = ub === -1 ? 0 : rgbOf(adjustUnderlayLight(ub, 96));
     let overRgb = -1;
-    if (t.overlay) { const o = overlays.get(t.overlay - 1); if (o && !o.hidden) overRgb = rgbOf(adjustOverlayLight(o.secondaryRgb !== -1 ? rgbToHslLocal(o.secondaryRgb) : o.hsl, 96)); }
+    if (t.overlay) { const o = overlays.get(t.overlay - 1); if (o && (!o.hidden || o.secondaryRgb !== -1)) overRgb = rgbOf(adjustOverlayLight(o.secondaryRgb !== -1 ? rgbToHslLocal(o.secondaryRgb) : o.hsl, 96)); }
     if (!t.underlay && !t.overlay) continue;
     const tris = t.overlay ? tileShapeTriangles(t.shape + 1, t.rotation) : null;
     for (let i = 0; i < pxPerTile; i++) for (let j = 0; j < pxPerTile; j++) {
@@ -50,34 +52,70 @@ export async function renderMinimap(data: SceneData, centerX: number, centerY: n
       if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(useOverlay ? overRgb : underRgb);
     }
   }
-  // walls
-  const sqs = new Set<number>();
-  for (let tx = x0; tx < x0 + tiles; tx += 32) for (let ty = y0; ty < y0 + tiles; ty += 32) { sqs.add((tx >> 6) << 8 | (ty >> 6)); }
-  for (const [tx, ty] of [[x0, y0], [x0 + tiles, y0], [x0, y0 + tiles], [x0 + tiles, y0 + tiles]]) sqs.add((tx >> 6) << 8 | (ty >> 6));
-  const put = (X: number, Y: number, rgb: number) => { if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(rgb); };
-  for (const key of sqs) {
-    // squares outside the server's window (no key sent) are not loaded: their encrypted loc files cannot be read (they only produced
-    // 'Invalid decompressed container length' diagnostics for the minimap's corner squares)
-    // instanced regions are composed destination squares: the server's keys belong to the template squares, so no key test there
-    if (!data.dynamicMode && data.options.keys?.size && !data.options.keys.has(key)) continue;
-    for (const p of await data.placements(key >> 8, key & 255)) {
-      if (p.plane !== plane || p.x < x0 || p.y < y0 || p.x >= x0 + tiles || p.y >= y0 + tiles || (p.shape > 3 && p.shape !== 9)) continue;
-      const lt = await data.resolveLoc(p.id); if (!lt) continue;
-      // gw.java: no lines for a loc with a map-scene sprite (drawn as an icon instead) nor for one without models (invisible barriers
-      // such as loc 85 are never in the client's wall slots); red when the loc has an option (fga.q > 0), else white.
-      if (lt.mapScene >= 0 || !hasModels(lt)) continue;
-      const rgb = hasOptions(lt) ? DOOR : WALL, X = cx(p.x), Y = cy(p.y), n = pxPerTile;
-      const edge = (r: number) => { for (let k = 0; k < n; k++) { if (r === 0) put(X, Y + k, rgb); else if (r === 1) put(X + k, Y, rgb); else if (r === 2) put(X + n - 1, Y + k, rgb); else put(X + k, Y + n - 1, rgb); } };
-      if (p.shape === 0) edge(p.rotation); else if (p.shape === 2) { edge(p.rotation); edge((p.rotation + 1) & 3); }
-      else if (p.shape === 3) put(p.rotation === 0 || p.rotation === 3 ? X : X + n - 1, p.rotation < 2 ? Y : Y + n - 1, rgb);
-      else if (p.shape === 9) for (let k = 0; k < n; k++) put(p.rotation & 1 ? X + n - 1 - k : X + k, Y + k, rgb);
-    }
+  // flat overlay colours, then walls
+  const ps = await minimapPlacements(data, x0, y0, tiles, plane), put = (X: number, Y: number, rgb: number) => { if (X >= 0 && Y >= 0 && X < sizePx && Y < sizePx) px[Y * sizePx + X] = abgr(rgb); };
+  if (base) for (let tx = x0; tx < x0 + tiles; tx++) for (let ty = y0; ty < y0 + tiles; ty++) {
+    // vi.a: nothing of a tile whose level is excluded is on the map
+    const levels = [0, 1, 2, 3].filter(l => l >= plane && minimapVisible(data, plane, l, tx, ty));
+    if (!levels.length) { for (let i = 0; i < pxPerTile * pxPerTile; i++) put(cx(tx) + i % pxPerTile, cy(ty) + ((i / pxPerTile) | 0), 0); continue; }
+    // qm.q (overlay opcode 7): the minimap draws the ground in this colour instead of its texture (ks: nArray3), also where the overlay is
+    // invisible in the scene (magenta: bridge decks and floors made of locs). The top-down render has neither.
+    const floors = levels.map(l => { const t = data.tileInfo(l, tx, ty), o = t.overlay ? overlays.get(t.overlay - 1) : undefined; return { t, flat: o ? o.secondaryRgb : -1, scene: t.underlay > 0 || (!!o && !o.hidden) }; });
+    floors.forEach(({ t, flat }, n) => {
+      if (flat === -1 || floors.slice(n + 1).some(f => f.flat === -1 && f.scene)) return; // a higher textured floor covers it
+      const rgb = flatColour(flat), tris = tileShapeTriangles(t.shape + 1, t.rotation).filter(f => f.overlay);
+      for (let i = 0; i < pxPerTile; i++) for (let j = 0; j < pxPerTile; j++) if (tris.some(f => inside((i + 0.5) / pxPerTile, (j + 0.5) / pxPerTile, f.pts))) put(cx(tx) + i, cy(ty) + (pxPerTile - 1 - j), rgb);
+    });
+  }
+  for (const p of ps) {
+    if (p.shape > 3 && p.shape !== 9) continue;
+    // gw.a looks the definition up by the placed id: a multi-state loc counts as its base type, whatever form it shows now
+    const lt = await data.locType(p.id); if (!lt || lt.mapScene >= 0) continue; // a map-scene id replaces the lines, also one without a sprite (invisible barriers)
+    const rgb = hasOptions(lt) ? DOOR : WALL;
+    for (const [i, j] of wallPixels(p.shape, p.rotation, pxPerTile)) put(cx(p.x) + i, cy(p.y) + j, rgb);
   }
   g.putImageData(img, 0, 0);
   return canvas;
 }
 
-const hasModels = (lt: { models: number[][] }) => lt.models.some(m => m.length > 0);
+/** Pixels (x right, y down, inside the tile's box of `n` pixels) of a wall (gw.a): shape 0 and 2 edges, 3 corner posts, 9 diagonals; shape 1 has none. */
+export function wallPixels(shape: number, rotation: number, n = 4): [number, number][] {
+  const out: [number, number][] = [], e = n - 1;
+  const edge = (r: number) => { for (let k = 0; k < n; k++) out.push(r === 0 ? [0, k] : r === 1 ? [k, 0] : r === 2 ? [e, k] : [k, e]); };
+  if (shape === 0) edge(rotation);
+  else if (shape === 2) { edge(rotation); edge((rotation + 1) & 3); }
+  else if (shape === 3) out.push([rotation === 0 || rotation === 3 ? 0 : e, rotation < 2 ? 0 : e]);
+  else if (shape === 9) for (let k = 0; k < n; k++) out.push([k, rotation & 1 ? k : e - k]); // 0 / 2 rise to the north-east, 1 / 3 fall to the south-east
+  return out;
+}
+
+interface TileFlags { tileFlags(plane: number, x: number, y: number): number; levelOf(plane: number, x: number, y: number): number }
+/** vi.a: is map plane `level` of a tile drawn on the minimap of a player on `plane`? Plane-0 flag 2 shows every level, flag 0x10 hides its own. */
+export function minimapVisible(d: TileFlags, plane: number, level: number, x: number, y: number): boolean {
+  if (d.tileFlags(0, x, y) & 2) return true;
+  if (d.tileFlags(level, x, y) & 0x10) return false;
+  return d.levelOf(level, x, y) === plane;
+}
+/** The plane a loc is stored on: one lower over a bridge (lt.a); -1 = below the deck, not on the map. */
+const storedPlane = (d: TileFlags, p: Placement) => p.plane - (d.tileFlags(1, p.x, p.y) & 2 ? 1 : 0);
+
+/** Locs (live changes included) in the window that the minimap of `plane` shows, lower planes first. */
+async function minimapPlacements(data: SceneData, x0: number, y0: number, tiles: number, plane: number): Promise<Placement[]> {
+  const out: Placement[] = [];
+  for (let sx = x0 >> 6; sx <= (x0 + tiles - 1) >> 6; sx++) for (let sy = y0 >> 6; sy <= (y0 + tiles - 1) >> 6; sy++) {
+    // squares outside the server's window (no key sent) are not loaded: their encrypted loc files cannot be read
+    // instanced regions are composed destination squares: the server's keys belong to the template squares, so no key test there
+    if (!data.dynamicMode && data.options.keys?.size && !data.options.keys.has((sx << 8) | sy)) continue;
+    for (const p of await data.effectivePlacements(sx, sy)) if (p.x >= x0 && p.y >= y0 && p.x < x0 + tiles && p.y < y0 + tiles && p.plane >= plane && storedPlane(data, p) >= 0 && minimapVisible(data, plane, p.plane, p.x, p.y)) out.push(p);
+  }
+  return out.sort((a, b) => a.plane - b.plane);
+}
+
+/** Lit colour of flat, untextured ground. One light value for every tile: the original's varies with relief and nearby walls (its bridge
+ *  decks come out near 98, the floor of the Lumbridge windmill between 96 and 118). */
+const flatColour = (rgb: number) => hslPalette(UNLIT_BRIGHTNESS)[adjustOverlayLight(rgbToHslLocal(rgb), FLAT_LIGHT)] & 0xffffff;
+const FLAT_LIGHT = 104;
+
 /** fga.q (opcode 19 value, else derived in fga.a: single type-10 model list or any visible option). */
 function hasOptions(lt: { interactType: number; types: number[] | null; actions: (string | null)[] }): boolean {
   if (lt.interactType >= 0) return lt.interactType > 0;
@@ -92,7 +130,7 @@ function inside(x: number, y: number, p: [number, number][]): boolean {
 }
 import { rgbToHsl as rgbToHslLocal } from './color.ts';
 
-export interface MinimapIcon { x: number; y: number; spriteId: number; /** map-scene sprite: south-west tile position, drawn rotating with the map texture */ scene?: { rot: number; tilesW: number; tilesH: number; colour: number; scaled: boolean } }
+export interface MinimapIcon { x: number; y: number; spriteId: number; /** map-scene sprite: south-west tile position, drawn rotating with the map texture */ scene?: { rot: number; tilesW: number; tilesH: number; colour: number; scaled: boolean; flipped?: boolean } }
 interface MapSceneDef { sprite: number; colour: number; scaled: boolean }
 const mapSceneCache = new WeakMap<SceneData, Promise<Map<number, MapSceneDef>>>();
 /** Config group 34 (rn.java): op 1 sprite, 2 colour, 3 scale to the loc footprint, 4 no sprite. */
@@ -110,24 +148,59 @@ function mapScenes(data: SceneData): Promise<Map<number, MapSceneDef>> {
   return p;
 }
 
-/** Map-function icons of one square on `plane` (loc placements whose type, or first transform with one, has a map function): tile-centre coordinates + sprite group. */
-export async function squareMapIcons(data: SceneData, sx: number, sy: number, plane: number): Promise<MinimapIcon[]> {
-  const sprites = await data.mapFunctions(), scenes = await mapScenes(data), out: MinimapIcon[] = [];
-  for (const p of await data.placements(sx, sy)) {
-    if (p.plane !== plane) continue;
-    const lt = await data.resolveLoc(p.id); if (!lt) continue;
-    if (lt.mapScene >= 0 && hasModels(lt) && (p.shape <= 3 || p.shape === 9 || p.shape === 10 || p.shape === 11)) {
-      // g.java: map-scene sprite (rn config 34) drawn with the minimap texture; rotated only for locs with opcode 97
-      const def = scenes.get(lt.mapScene); if (!def || def.sprite < 0) continue;
-      const rot = lt.mapSceneRotates ? (p.rotation + lt.mapSceneRotation) & 3 : 0, h = rot & 1 ? lt.sizeX : lt.sizeY, w = rot & 1 ? lt.sizeY : lt.sizeX;
-      out.push({ x: p.x, y: p.y, spriteId: def.sprite, scene: { rot, tilesW: w, tilesH: h, colour: def.colour, scaled: def.scaled } });
-      continue;
-    }
-    let mf = lt.mapFunction;
-    if (mf < 0 && lt.transforms) for (const t of lt.transforms) if (t >= 0) { const o = await data.locType(t); if (o && o.mapFunction >= 0) { mf = o.mapFunction; break; } }
-    const sprite = mf >= 0 ? sprites.get(mf) : undefined; if (sprite === undefined) continue;
-    const swap = p.rotation & 1, w = swap ? lt.sizeY : lt.sizeX, h = swap ? lt.sizeX : lt.sizeY;
-    out.push({ x: p.x + w / 2, y: p.y + h / 2, spriteId: sprite });
+const elementCache = new WeakMap<SceneData, Promise<Map<number, MapElement>>>();
+/** Map elements (config group 36, vc) with a sprite that belong on the minimap (flag D). */
+function elements(data: SceneData): Promise<Map<number, MapElement>> {
+  let p = elementCache.get(data);
+  if (!p) {
+    elementCache.set(data, p = (async () => {
+      const m = new Map<number, MapElement>();
+      for (const [id, b] of await data.cache.files(2, 36)) { try { const e = decodeElement(id, b); if (e.minimap && e.sprite >= 0) m.set(id, e); } catch { /* unreadable element: no icon */ } }
+      return m;
+    })());
+    p.catch(() => elementCache.delete(data));
   }
-  return out;
+  return p;
+}
+/** vc.a(ri): the element's variable ranges hold (varp first, else varbit). */
+async function inRange(data: SceneData, e: MapElement): Promise<boolean> {
+  for (const r of [e.range1, e.range2]) {
+    if (!r || (r.varp === -1 && r.varbit === -1)) continue;
+    const v = r.varp !== -1 ? data.varpValue(r.varp) : await data.varbitValue(r.varbit);
+    if (v < r.min || v > r.max) return false;
+  }
+  return true;
+}
+/** eu.a: the one loc of a tile whose map function counts: ground decoration, then object, wall, wall decoration. */
+const functionRank = (shape: number) => (shape === 22 ? 0 : shape >= 9 ? 1 : shape <= 3 ? 2 : 3);
+
+/** Map-scene sprites and map-function icons of one square for a player on `plane`; `variable` = some icon depends on a client variable. */
+export async function squareMapIcons(data: SceneData, sx: number, sy: number, plane: number): Promise<{ icons: MinimapIcon[]; variable: boolean }> {
+  const defs = await elements(data), scenes = await mapScenes(data), icons: MinimapIcon[] = []; let variable = false;
+  for (const p of await minimapPlacements(data, sx * 64, sy * 64, 64, plane)) {
+    const lt = await data.locType(p.id); if (!lt || lt.mapScene < 0 || (p.shape >= 4 && p.shape <= 8)) continue;
+    // g.a: map-scene sprite (rn config 34) of a wall, object or ground decoration; rotated only for locs with opcode 97
+    const def = scenes.get(lt.mapScene); if (!def || def.sprite < 0) continue;
+    const rot = lt.mapSceneRotates ? (p.rotation + lt.mapSceneRotation) & 3 : 0, h = rot & 1 ? lt.sizeX : lt.sizeY, w = rot & 1 ? lt.sizeY : lt.sizeX;
+    icons.push({ x: p.x, y: p.y, spriteId: def.sprite, scene: { rot, tilesW: w, tilesH: h, colour: def.colour, scaled: def.scaled, flipped: lt.mapSceneFlipped } });
+  }
+  // icons: the player's plane and the one above; here the plane a loc is stored on is tested, without the bridge step of the lines above
+  const first = new Map<string, Placement>();
+  for (const p of await data.effectivePlacements(sx, sy)) {
+    const s = storedPlane(data, p); if (s < plane || s > plane + 1 || !minimapVisible(data, plane, s, p.x, p.y)) continue;
+    const k = `${s}:${p.x}:${p.y}`, o = first.get(k); if (!o || functionRank(p.shape) < functionRank(o.shape)) first.set(k, p);
+  }
+  for (const p of first.values()) {
+    const base = await data.locType(p.id); if (!base) continue;
+    let mf = base.mapFunction;
+    if (base.transforms) {
+      for (const t of base.transforms) if (t >= 0 && mf < 0) mf = (await data.locType(t))?.mapFunction ?? -1;
+      if (mf < 0) continue;
+      variable = true; mf = (await data.resolveLoc(p.id))?.mapFunction ?? -1; // drawn as the current form's icon, if it has one
+    }
+    const e = mf >= 0 ? defs.get(mf) : undefined; if (!e) continue;
+    if (e.range1 || e.range2) { variable = true; if (!await inRange(data, e)) continue; }
+    icons.push({ x: p.x + 0.5, y: p.y + 0.5, spriteId: e.sprite }); // the south-west tile, also for large objects
+  }
+  return { icons, variable };
 }

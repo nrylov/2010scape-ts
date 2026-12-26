@@ -10,7 +10,7 @@ import type { SpriteFrame, SpriteSheet } from "./sprite";
 import { drawOrder, type InterfaceState, type WidgetInstance } from "./state";
 import type { ItemIconProvider } from "./itemIcons";
 import type { WidgetModelRenderer, ModelDraw } from "./modelHost";
-import type { MinimapSource } from "./minimapHost";
+import type { MinimapIconRef, MinimapSnapshot, MinimapSource, MinimapTileRef } from "./minimapHost";
 import { minimapToScreen } from "./minimapClick";
 import { outlineFrame } from "./spriteOutline";
 import type { WorldMap, WorldMapUi } from "../worldmap/WorldMap";
@@ -421,26 +421,44 @@ export class Painter {
     }
 
     private readonly tintScratch = document.createElement("canvas");
-    /** g.java: a map-scene sprite sits on the loc's footprint (left edge, top row) and rotates with the minimap texture. */
-    private paintMapScene(c: CanvasRenderingContext2D, i: import("./minimapHost").MinimapIconRef, wx: number, wy: number, Z: number) {
-        const sc = i.scene!, s = this.sprites.get(i.spriteId), f = s?.sheet.frames[0], fc = s?.frames[0];
-        if (!s || !f || !fc) return;
-        const k = Z / 4, natW = s.sheet.width, natH = s.sheet.height, odd = (sc.rot & 1) === 1;
-        // box on the map (after rotation) and the sprite's own drawn size (before rotation), in 1/4-tile units
-        const bw = sc.scaled ? 4 * sc.tilesW : odd ? natH : natW, bh = sc.scaled ? 4 * sc.tilesH : odd ? natW : natH;
-        const dw = (odd ? bh : bw) * k, dh = (odd ? bw : bh) * k, mx = dw / natW, my = dh / natH;
-        const left = (i.x - wx) * Z, top = (wy - i.y - 1) * Z - (sc.tilesH - 1) * Z;
+    /** g.a: a map-scene sprite sits on the loc's footprint (left edge, top row) of the north-up map texture; its padding is dropped (rn.a). */
+    private paintMapScene(c: CanvasRenderingContext2D, i: MinimapIconRef, baseX: number, topY: number): boolean {
+        const sc = i.scene!, fc = this.sprites.get(i.spriteId)?.frames[0];
+        if (!fc) return false;
+        const odd = (sc.rot & 1) === 1, w = sc.scaled ? 4 * sc.tilesW : odd ? fc.height : fc.width, h = sc.scaled ? 4 * sc.tilesH : odd ? fc.width : fc.height;
         c.save();
         c.imageSmoothingEnabled = sc.scaled;
-        c.translate(left + (bw * k) / 2, top + (bh * k) / 2); c.rotate((sc.rot * Math.PI) / 2);
+        c.translate((i.x - baseX) * 4 + w / 2, (topY - i.y - sc.tilesH) * 4 + h / 2); c.rotate((sc.rot * Math.PI) / 2); if (sc.flipped) c.scale(1, -1);
         let img: CanvasImageSource = fc;
         if (sc.colour) {
             const t = this.tintScratch; t.width = fc.width; t.height = fc.height;
             const tc = t.getContext("2d")!; tc.globalCompositeOperation = "source-over"; tc.clearRect(0, 0, t.width, t.height);
             tc.drawImage(fc, 0, 0); tc.globalCompositeOperation = "source-in"; tc.fillStyle = "#" + sc.colour.toString(16).padStart(6, "0"); tc.fillRect(0, 0, t.width, t.height); img = t;
         }
-        c.drawImage(img, -dw / 2 + f.offsetX * mx, -dh / 2 + f.offsetY * my, fc.width * mx, fc.height * my);
+        const dw = odd ? h : w, dh = odd ? w : h;
+        c.drawImage(img, -dw / 2, -dh / 2, dw, dh);
         c.restore();
+        return true;
+    }
+
+    private readonly mapTexture = document.createElement("canvas");
+    private mapTextureOf: { sx: number; sy: number; tiles: (MinimapTileRef | undefined)[]; icons: unknown; whole: boolean } | undefined;
+    /**
+     * eu.a draws the loaded scene into ONE 512x512 texture (4 px per tile, map-scene sprites included) and rotates that. Here: the 3x3 map
+     * squares around the player on one canvas, redrawn when a square, the icons or the centre square change. Rotating the squares one by one
+     * left their antialiased edges as dark lines across the map.
+     */
+    private minimapTexture(snap: MinimapSnapshot): { canvas: HTMLCanvasElement; baseX: number; topY: number } {
+        const sx = Math.floor(snap.worldX / 64) - 1, sy = Math.floor(snap.worldY / 64) - 1, baseX = sx * 64, topY = (sy + 3) * 64, had = this.mapTextureOf;
+        const tiles = Array.from({ length: 9 }, (_, i) => snap.tiles.find(t => t.baseX === baseX + (i % 3) * 64 && t.baseY === (sy + ((i / 3) | 0)) * 64));
+        if (had?.whole && had.sx === sx && had.sy === sy && had.icons === snap.icons && tiles.every((t, i) => t === had.tiles[i])) return { canvas: this.mapTexture, baseX, topY };
+        const cv = this.mapTexture; cv.width = cv.height = 768; // also clears
+        const c = cv.getContext("2d")!; c.fillStyle = "#000"; c.fillRect(0, 0, 768, 768);
+        let whole = true;
+        for (const t of tiles) if (t) { const img = t.canvas ?? this.image(t.url); if (img) c.drawImage(img, (t.baseX - baseX) * 4, (topY - t.baseY - t.size) * 4, t.size * 4, t.size * 4); else whole = false; }
+        for (const i of snap.icons) if (i.scene && i.x > baseX - 16 && i.x < baseX + 192 && i.y > topY - 208 && i.y < topY && !this.paintMapScene(c, i, baseX, topY)) whole = false;
+        this.mapTextureOf = { sx, sy, tiles, icons: snap.icons, whole };
+        return { canvas: cv, baseX, topY };
     }
 
     private paintMinimap(ctx: CanvasRenderingContext2D, w: WidgetInstance, x: number, y: number, ww: number, hh: number) {
@@ -454,11 +472,9 @@ export class Painter {
             c.translate(cx, cy);
             c.rotate(-snap.yaw * YAW_TO_RAD);
             c.imageSmoothingEnabled = true; // the original samples its minimap texture bilinearly
-            for (const t of snap.tiles) {
-                const img = t.canvas ?? this.image(t.url);
-                if (img) c.drawImage(img, (t.baseX - snap.worldX) * Z, (snap.worldY - t.baseY - t.size) * Z, t.size * Z, t.size * Z);
-            }
-            for (const i of snap.icons) if (i.scene) this.paintMapScene(c, i, snap.worldX, snap.worldY, Z);
+            // the player's position in whole minimap pixels (eu.a: jda.v.r / 128), so that the lines stay sharp while walking
+            const map = this.minimapTexture(snap);
+            c.drawImage(map.canvas, map.baseX * Z - Math.floor(snap.worldX * Z), Math.floor(snap.worldY * Z) - map.topY * Z, 192 * Z, 192 * Z);
             c.restore();
             // Upright sprites placed on rotated positions (function icons, dots).
             const place = (tx: number, ty: number) => {
