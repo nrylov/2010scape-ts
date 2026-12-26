@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { CollisionGrid, Flag, findPath } from '../src/scene/collision.ts';
+import { CollisionGrid, Flag, findPath, placedCollision, type LocCollision } from '../src/scene/collision.ts';
 import { tileIndex, type Terrain } from '../src/scene/defs.ts';
 
 const terrain = (blocked: [number, number][] = [], bridge: [number, number][] = []): Terrain => {
@@ -60,4 +60,9 @@ test('unreachable destination: the route ends at the closest reachable tile and 
   expect(r.complete).toBe(false);
   const end = r.tiles.at(-1)!;
   expect(Math.max(Math.abs(end.x - 3240), Math.abs(end.y - 3240))).toBe(2);
+});
+test('a multi-state loc clips with the placed type, not the shown state', () => {
+  const placed: LocCollision & { extra: number } = { ...big, extra: 1 }, shown = { ...door, solid: false };
+  expect(placedCollision(placed, shown)).toEqual({ ...placed, actions: door.actions });
+  expect(placedCollision(placed, undefined)).toBe(placed);
 });

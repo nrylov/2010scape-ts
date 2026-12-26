@@ -22,6 +22,8 @@ export interface MoveEvent { seq: number; x: number; y: number; type: number; fo
 
 /** A sequence that is loaded, or null when the cache has none (client: no frames). */
 export type SeqLookup = (id: number) => Seq | null;
+/** The turning tiles of a player's run step (scene/walk-routes.ts); undefined when the map is not known. */
+export type RunCorners = (from: { x: number; y: number }, to: { x: number; y: number }, size: number) => readonly { x: number; y: number }[] | undefined;
 export interface MotionEnv { seq: SeqLookup; /** a sequence entered a frame (lj.a) */ sound?: (seq: Seq, frame: number) => void }
 
 export const NO_BAS: Bas = Object.freeze({
@@ -139,7 +141,7 @@ export class ActorMotion {
     this.px[0] = x; this.py[0] = y; this.pt[0] = type;
   }
   /** rda.a / kfa.a: a step to a new tile. Stand precedence 1 ends the action. */
-  move(e: Pick<MoveEvent, 'x' | 'y' | 'type' | 'force' | 'moved'>, now: number, seq: SeqLookup) {
+  move(e: Pick<MoveEvent, 'x' | 'y' | 'type' | 'force' | 'moved'>, now: number, seq: SeqLookup, corners?: RunCorners) {
     if (e.force) {
       this.force = { ...e.force, t0: now + e.force.start, t1: now + e.force.end };
       this.steps = e.moved ? 0 : 1; this.actionSteps = 0;
@@ -148,10 +150,13 @@ export class ActorMotion {
     if (e.type === TELEPORT) { this.place(e.x, e.y); return; }
     if (this.action !== -1 && seq(this.action)?.standPrecedence === 1) this.stopAction();
     this.pendingHeading = -1;
-    // Client dga.a routes a two-tile step and queues its corner. The route search visits straight neighbours first, so an unobstructed
-    // knight's move turns at the straight tile; collision is not consulted here.
-    const dx = e.x - this.px[0], dy = e.y - this.py[0];
-    if (e.type === 2 && Math.abs(dx) + Math.abs(dy) === 3 && dx && dy) this.pushTile(this.px[0] + Math.trunc(dx / 2), this.py[0] + Math.trunc(dy / 2), 2);
+    if (e.type === 2) {
+      // dga.a: a run step is routed over the collision map and its corners are queued (also those of a one-tile diagonal run round a corner)
+      const from = { x: this.px[0], y: this.py[0] }, dx = e.x - from.x, dy = e.y - from.y, found = corners?.(from, e, this.size);
+      if (found) for (const c of found) this.pushTile(c.x, c.y, 2);
+      // map not loaded: as on open ground, where a knight's move turns at the straight tile
+      else if (Math.abs(dx) + Math.abs(dy) === 3 && dx && dy) this.pushTile(from.x + Math.trunc(dx / 2), from.y + Math.trunc(dy / 2), 2);
+    }
     this.pushTile(e.x, e.y, e.type);
   }
 

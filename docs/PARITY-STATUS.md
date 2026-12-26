@@ -11,7 +11,7 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | # | Item | Status | Size | Evidence |
 | --- | --- | --- | --- | --- |
-| 5 | Actor details left over from the movement port: lean while turning, ground tilt, per-body-part turning / animations, tweened frames, spot animations that hold an actor still, client route around a blocked corner in a two-tile run step | VERIFIED MISSING | S each | code: listed in `render/actors/motion.ts`; found while porting |
+| 5 | Actor details left over from the movement port: lean while turning, ground tilt, per-body-part turning / animations, tweened frames, spot animations that hold an actor still | VERIFIED MISSING | S each | code: listed in `render/actors/motion.ts`; found while porting |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
 | 7 | Actor face priorities | VERIFIED MISSING | M | code: none in `render/actors`; how often layered clothing visibly differs was not measured |
 | 8 | Graphics options that do nothing: ground decoration, idle animations, flickering lights, character shadows | VERIFIED MISSING | S each (shadows M) | `SETTINGS.md` rows |

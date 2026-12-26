@@ -42,7 +42,7 @@ import { AmbientScene } from './audio/ambientScene.ts';
 import { EffectSystem } from './effects/index.ts';
 import { HintArrows, TILE_OFFSET as HINT_TILE_OFFSET } from './effects/hintarrow.ts';
 import { setPathingHost, pathingHost, drawnPath, type PathingHost } from './plugins/pathing.ts';
-import type { LocCollision } from './scene/collision.ts';
+import { placedCollision, type LocCollision } from './scene/collision.ts';
 import { exchangeHost } from './interaction/exchange.ts';
 import { appearanceHost } from './ui/appearanceHost.ts';
 import { SocialClient } from './social/client.ts';
@@ -331,7 +331,7 @@ export class GameView {
         jobs.push((async () => {
           const [terrain, placements] = await Promise.all([data.terrain(sx, sy), data.effectivePlacements(sx, sy).catch(() => [])]);
           const types = new Map<number, LocCollision | undefined>();
-          await Promise.all([...new Set(placements.map(p => p.id))].map(async id => { const raw = await data.locType(id); types.set(id, raw?.transforms ? (await data.resolveLoc(id)) ?? raw : raw); }));
+          await Promise.all([...new Set(placements.map(p => p.id))].map(async id => { const raw = await data.locType(id); types.set(id, raw?.transforms ? placedCollision(raw, await data.resolveLoc(id)) : raw); }));
           grid.build({ sx, sy, terrain, placements }, id => types.get(id), placements.length > 0 || w.regionKeys.has((sx << 8) | sy));
         })());
       }

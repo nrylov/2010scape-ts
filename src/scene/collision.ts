@@ -15,7 +15,7 @@ const BLOCK_W = 0x1280108, BLOCK_E = 0x1280180, BLOCK_S = 0x1280102, BLOCK_N = 0
 const BLOCK_SW = 0x128010e, BLOCK_SE = 0x1280183, BLOCK_NW = 0x1280138, BLOCK_NE = 0x12801e0;
 
 /** What a loc type contributes: `solid` (not op 17) and the footprint; `door` marks walls a player can open (an "Open" action). */
-export type LocCollision = Pick<LocType, 'solid' | 'sizeX' | 'sizeY' | 'actions'>;
+export type LocCollision = Pick<LocType, 'solid' | 'sizeX' | 'sizeY' | 'actions'> & Partial<Pick<LocType, 'lowClip' | 'breaksRoutes'>>;
 
 export interface SquareInput {
   sx: number; sy: number;
@@ -23,13 +23,17 @@ export interface SquareInput {
   placements: readonly Placement[];
 }
 
+/** Collision of a multi-state loc: footprint and clipping of the placed type (js.a never looks at the shown state), options of the shown one. */
+export const placedCollision = <T extends LocCollision>(placed: T, shown: LocCollision | undefined): T => shown ? { ...placed, actions: shown.actions } : placed;
+
 /** Collision flags per 64x64 map square (4 planes), built square by square. */
 export class CollisionGrid {
   private readonly squares = new Map<number, Int32Array>();
   /** Squares whose locs were known when they were built (false: terrain only, walls and objects are missing). */
   readonly exact = new Map<number, boolean>();
   /** Treat walls/scenery that offer "Open" (doors, gates) as passable: the player opens them on the way. */
-  constructor(private readonly opts: { doorsPassable?: boolean } = {}) {}
+  /** `routes`: the flags the client's own route search reads (js.a / ga: no opcode-74 locs, shapes 12-21 and blocking floor decorations count). */
+  constructor(private readonly opts: { doorsPassable?: boolean; routes?: boolean } = {}) {}
 
   has(sx: number, sy: number) { return this.squares.has((sx << 8) | sy); }
   clear() { this.squares.clear(); this.exact.clear(); }
@@ -69,9 +73,13 @@ export class CollisionGrid {
 
   private addObject(t: LocCollision, x: number, y: number, plane: number, shape: number, rotation: number) {
     if (!t.solid) return;
+    if (this.opts.routes) {
+      if (shape === 22) { if (t.lowClip) this.add(x, y, plane, Flag.Floor); return; } // the client's 0x40000, always tested together with the floor flag
+      if (t.breaksRoutes) return;
+    }
     if (this.opts.doorsPassable && t.actions.some(a => a?.toLowerCase() === 'open')) return;
     if (shape >= 0 && shape <= 3) this.addWall(x, y, plane, shape, rotation);
-    else if (shape === 9 || shape === 10 || shape === 11) {
+    else if (shape === 9 || shape === 10 || shape === 11 || (this.opts.routes && shape >= 12 && shape <= 21)) {
       const w = rotation & 1 ? t.sizeY : t.sizeX, h = rotation & 1 ? t.sizeX : t.sizeY;
       for (let dx = 0; dx < w; dx++) for (let dy = 0; dy < h; dy++) this.add(x + dx, y + dy, plane, Flag.Object);
     }

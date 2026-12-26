@@ -186,6 +186,10 @@ export interface LocType {
   /** Opcode 19 interact type (fga.q): -1 = derived from model types and options, 0 = not clickable. */
   interactType: number;
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
+  /** Opcode 27 (fga.d = 1): as a floor decoration it blocks its tile. */
+  lowClip?: boolean;
+  /** Opcode 74 (fga.o): left out of the client's route-finding flags. */
+  breaksRoutes?: boolean;
   /** fga.Gb: casts a ground shadow in the GL scenery-shadow pass (default true, opcode 88 clears it; see ufa/rca constructors). */
   castsShadow: boolean;
   /** fga.fb (opcode 107): map-function id drawn as an icon on the minimap, -1 = none. */
@@ -232,7 +236,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 5) { bank(true); bank(false); }
     else if (op === 2) t.name = r.text();
     else if (op === 14) t.sizeX = r.u8(); else if (op === 15) t.sizeY = r.u8();
-    else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) t.interactType = r.u8(); if (op === 17) t.solid = false; }
+    else if (op === 17 || op === 18 || op === 19 || op === 27) { if (op === 19) t.interactType = r.u8(); if (op === 17) t.solid = false; if (op === 27) t.lowClip = true; }
     else if (op === 21) { t.contourType = 1; }
     else if (op === 22) t.mergeNormals = true;
     else if (op === 23) { /* model clipped */ }
@@ -253,7 +257,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 65) t.scaleX = u16(); else if (op === 66) t.scaleY = u16(); else if (op === 67) t.scaleZ = u16();
     else if (op === 69) r.u8();
     else if (op === 70) t.offsetX = r.i16(); else if (op === 71) t.offsetY = r.i16(); else if (op === 72) t.offsetZ = r.i16();
-    else if (op === 73 || op === 74) { /* flags */ }
+    else if (op === 73) { /* flag */ } else if (op === 74) t.breaksRoutes = true;
     else if (op === 75) r.u8();
     else if (op === 77 || op === 92) {
       t.transformVarbit = u16(); if (t.transformVarbit === 65535) t.transformVarbit = -1;

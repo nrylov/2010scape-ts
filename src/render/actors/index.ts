@@ -16,7 +16,8 @@ import { frameSoundHook } from '../../audio/frameSound.ts';
 import type { Gait } from '../../audio/ambient.ts';
 import type { NpcType } from '../../defs/npc.ts';
 import { Animations, faceLabelsOf, frameHasAlpha, poseModel, skinLabels, type AlphaPose, type Bas, type Frame, type PoseMerge, type Seq } from './anim.ts';
-import { ActorMotion, NO_BAS, basSeqs, gaitOf, type MotionEnv, type MoveEvent } from './motion.ts';
+import { ActorMotion, NO_BAS, basSeqs, gaitOf, type MotionEnv, type MoveEvent, type RunCorners } from './motion.ts';
+import { WalkRoutes } from '../../scene/walk-routes.ts';
 import type { DecodedModel } from '../../scene/model.ts';
 import { bodyFromVertices } from '../../pick/model.ts';
 
@@ -93,6 +94,8 @@ interface Entry {
   headIcon?: number;
   /** overlay data of the actor's definition / render animation (client rb.o / rb.c, tl.r / tl.j / tl.G); -1 = none */
   bars?: { hp: number; timer: number; height: number };
+  /** tile the walk routes were last prepared for */
+  routeX?: number; routeY?: number;
   topY?: number; pickKey?: number; pickBounds?: ReturnType<typeof bodyFromVertices>;
 }
 
@@ -107,6 +110,7 @@ const NO_HANDS = '';
 export class ActorSystem {
   private readonly models: ActorModels;
   private readonly anims: Animations;
+  private readonly routes: WalkRoutes;
   private entries = new Map<string | number, Entry>();
   /** client cycle (20 ms) the actors have been advanced to */
   private cycle = -1;
@@ -117,6 +121,7 @@ export class ActorSystem {
   constructor(private readonly gl: WebGL2RenderingContext, cache: SceneCache, private readonly scene: SceneData, private readonly textures: TextureAtlas, private readonly materials?: MaterialTable) {
     this.models = new ActorModels(cache as any);
     this.anims = new Animations(cache);
+    this.routes = new WalkRoutes(scene);
   }
 
   /** Scans the wearable-item list ahead of the first worn item (every item group: seconds on a cold cache). */
@@ -162,16 +167,18 @@ export class ActorSystem {
 
   /** Movement updates since the last call. */
   private applyMoves(e: Entry, a: ActorInput) {
-    const m = e.motion;
+    const m = e.motion, player = a.kind === 'player', plane = a.plane ?? 0;
+    if (player && (e.routeX !== a.x || e.routeY !== a.y)) { e.routeX = a.x; e.routeY = a.y; this.routes.prepare(a.x, a.y); }
+    const corners: RunCorners | undefined = player ? (from, to, size) => this.routes.corners(from, to, plane, size) : undefined;
     if (a.moves) {
       let fresh = 0; for (const v of a.moves) if (v.seq > e.lastMove) fresh++;
       if (fresh > 8) m.place(a.x, a.y); // after a pause: too far behind to walk
-      else if (fresh) for (const v of a.moves) if (v.seq > e.lastMove) m.move(v, this.cycle, this.seqOf);
+      else if (fresh) for (const v of a.moves) if (v.seq > e.lastMove) m.move(v, this.cycle, this.seqOf, corners);
       if (a.moves.length) e.lastMove = Math.max(e.lastMove, a.moves[a.moves.length - 1].seq);
       if (m.tileX !== a.x || m.tileY !== a.y) m.place(a.x, a.y);
     } else if (a.x !== m.tileX || a.y !== m.tileY) {
       const d = Math.max(Math.abs(a.x - m.tileX), Math.abs(a.y - m.tileY));
-      if (d > 2 || (a.plane ?? 0) !== e.plane) m.place(a.x, a.y); else m.move({ x: a.x, y: a.y, type: d, moved: true }, this.cycle, this.seqOf);
+      if (d > 2 || (a.plane ?? 0) !== e.plane) m.place(a.x, a.y); else m.move({ x: a.x, y: a.y, type: d, moved: true }, this.cycle, this.seqOf, corners);
     }
     e.plane = a.plane ?? 0; e.toX = a.x; e.toY = a.y;
   }
