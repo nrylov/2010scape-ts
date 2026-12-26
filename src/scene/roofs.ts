@@ -82,6 +82,13 @@ export function hostHidden(hostLevel: number, plane: number, tile: number | unde
   return !!hidden && hostLevel > plane && tile !== undefined && hidden.has(tile);
 }
 
+/** The tiles of a map square (origin in absolute tiles) in `tiles` as a 64x64 bitmap (x | y << 6), undefined when there are none. */
+export function squareTiles(tiles: ReadonlySet<number>, originX: number, originY: number): Uint8Array | undefined {
+  let bits: Uint8Array | undefined;
+  for (const k of tiles) { const x = (k >> 14) - originX, y = (k & 0x3fff) - originY; if (x >= 0 && x < 64 && y >= 0 && y < 64) (bits ??= new Uint8Array(4096))[x | (y << 6)] = 1; }
+  return bits;
+}
+
 /** Cheap equality of two hidden sets (size and membership). */
 export function sameTiles(a: Set<number> | undefined, b: Set<number> | undefined): boolean {
   if (a === b) return true;

@@ -152,6 +152,27 @@ import { slice } from './sched.ts';
 /** A spatial cell of a square's vertex buffer: a contiguous triangle range plus exact bounds (batch-relative GL units) for culling. */
 export interface MeshCell { first: number; count: number; alpha: boolean; /** roof removal: visible triangles of this cell as an index range (indices) of the batch's element buffer; absent = draw all */ idx?: { first: number; count: number }; /** drawn as these (first, count) pairs instead: the cell without the locs of changed tiles (cutTiles) */ seg?: number[]; x0: number; x1: number; y0: number; y1: number; z0: number; z1: number; }
 /**
+ * Roof removal: gives every cell with triangles on a hidden tile (`hidden`: 64x64 bitmap by triTag & TAG_TILE, undefined: none) the index range
+ * of its remaining triangles and clears it on the others. Returns the element buffer's contents, undefined when no cell needs one.
+ */
+export function roofRanges(cells: readonly MeshCell[], triTags: Uint16Array | undefined, hidden: Uint8Array | undefined): Uint32Array | undefined {
+  let need = 0;
+  for (const c of cells) {
+    c.idx = undefined; if (!hidden || !triTags) continue;
+    const t0 = c.first / 3, t1 = t0 + c.count / 3;
+    for (let t = t0; t < t1; t++) if (hidden[triTags[t] & TAG_TILE]) { c.idx = { first: 0, count: 0 }; need += c.count; break; }
+  }
+  if (!need) return undefined;
+  const out = new Uint32Array(need); let used = 0;
+  for (const c of cells) {
+    if (!c.idx) continue;
+    const t0 = c.first / 3, t1 = t0 + c.count / 3, first = used;
+    for (let t = t0; t < t1; t++) if (!hidden![triTags![t] & TAG_TILE]) { const v = t * 3; out[used++] = v; out[used++] = v + 1; out[used++] = v + 2; }
+    c.idx = { first, count: used - first };
+  }
+  return out.subarray(0, used);
+}
+/**
  * Leaves the locs of some tiles out of a cell-ordered mesh without touching its buffers: a loc's triangles are contiguous in a cell, so each
  * affected cell is drawn as the runs between them. `tiles`: 64x64 bitmap (triangle tag & TAG_TILE), undefined: draw everything again.
  * `hidden`: the roof bitmap the cells' index ranges were made with (they skip those triangles).

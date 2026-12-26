@@ -38,7 +38,8 @@ r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
   after entry with 40 ms of added round trip; `--trace --route=none` lists cache groups the interface preloader missed. Tests: `tests/loading-gate.test.ts`.
 - Roof removal (`src/scene/roofs.ts`, client `mn.a` + `hw.a`): flood fill over flag-4 tiles from the player's tile (and, with camera pitch < 320/2048 turn, from the first
   flagged tile on the camera -> player line) hides those tiles plus a 1-tile fringe on every level above the player's plane. Every triangle carries its tile tag
-  (`VertexWriter.tag`), cells containing hidden tiles draw from a filtered element buffer (`MeshCell.idx`), swapped per batch when the set changes.
+  (`VertexWriter.tag`), cells containing hidden tiles draw from a filtered element buffer (`MeshCell.idx`), brought up to date before the frame draws when the set, the plane or a
+  level mesh changes (never later: a deferred update flashed the ceiling for one frame at the flour bin, hopper controls and stairs).
   `SceneRenderer.roofRemoval` toggles it. `groundHeight` follows `data.viewPlane` (player plane) so actors/picking/camera stand on upper floors.
 - Bridges (`SceneData.groundHeight`, client `tda.a`): the plane-1 flag 2 of the tile a point is ON picks one heightmap (plane + 1) for all four corners; neighbour flags are
   never mixed in (that sank everything on the outer row of a deck half way to the river bed). Actors, spot animations, projectiles, overlays (`tileToScreen`), picking and

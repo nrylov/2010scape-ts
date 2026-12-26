@@ -12,7 +12,7 @@
 import { SceneData, type LevelSide, type RegionOptions, type SceneCache, type TileMesh } from '../scene/region.ts';
 import type { RegionEnvironment } from '../scene/defs.ts';
 import { DEFAULT_ENV } from '../scene/defs.ts';
-import { TAG_TILE, VERTEX_STRIDE, bucketIntoCells, cutTiles, recycleVertexBuffer, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
+import { VERTEX_STRIDE, bucketIntoCells, cutTiles, recycleVertexBuffer, roofRanges, type MeshCell, type SquareMesh } from '../scene/mesh.ts';
 import { slice } from '../scene/sched.ts';
 import { FOG_DEFAULTS, fogRange, type FogOptions } from './fog.ts';
 import { time } from '../scene/prof.ts';
@@ -28,7 +28,7 @@ import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
-import { hiddenRoofTiles, sameTiles, tileKey } from '../scene/roofs.ts';
+import { hiddenRoofTiles, sameTiles, squareTiles, tileKey } from '../scene/roofs.ts';
 import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
 import { budget } from './budget.ts';
 
@@ -99,7 +99,6 @@ export class SceneRenderer {
   private roofHidden: Set<number> | undefined;
   private roofKey = '';
   private roofVersion = 0;
-  private roofApplying = false;
   private roofDirty = true;
   private sync = new Uint8Array(4);
   /** 0 normal, 2 = write material layer id as colour (debug) */
@@ -582,7 +581,11 @@ export class SceneRenderer {
   }
 
   // ---- roof removal -----------------------------------------------------------------------------------------------
-  /** Recomputes the hidden roof tiles when the player tile / camera tile / plane / loaded squares changed, then refreshes the affected batches. */
+  /**
+   * Recomputes the hidden roof tiles when the player tile / camera tile / plane / loaded squares changed and brings every batch in line before
+   * this frame draws, as the original decides them per frame (mn.a). Never deferred: a frame drawn with the previous index ranges showed the
+   * ceiling after a level was meshed again (flour bin, hopper controls), and the floors above, or none, after a plane change (stairs).
+   */
   private updateRoofs(eye: readonly number[]) {
     const c = this.camera, px = Math.floor(c.x), py = Math.floor(c.y), ex = Math.floor(eye[0] / 128), ey = Math.floor(-eye[2] / 128);
     const key = `${this.roofRemoval ? 1 : 0}|${this.plane}|${px},${py}|${c.pitch < 0.98 ? `${ex},${ey}` : ''}`;
@@ -590,59 +593,24 @@ export class SceneRenderer {
     this.roofKey = key; this.roofDirty = false;
     const d = this.data;
     const hidden = this.roofRemoval ? hiddenRoofTiles({ plane: this.plane, flags: (p, x, y) => d.tileFlags(p, x, y), loaded: (x, y) => d.hasTerrain(x, y), player: { x: px, y: py }, camera: { x: ex, y: ey }, pitch: c.pitch }) : undefined;
-    if (!sameTiles(hidden, this.roofHidden) || this.roofVersion === 0) this.roofVersion++;
-    this.roofHidden = hidden;
-    if (!this.roofApplying) for (const b of this.batches.values()) if (b.roofVersion !== this.roofVersion) { void this.applyRoofs(); break; }
+    // the plane counts too: the same tiles hide other levels
+    if (!sameTiles(hidden, this.roofHidden) || this.roofPlane !== this.plane || this.roofVersion === 0) this.roofVersion++;
+    this.roofHidden = hidden; this.roofPlane = this.plane;
+    for (const b of this.batches.values()) if (b.roofVersion !== this.roofVersion) this.applyBatchRoof(b);
   }
-  /** Brings every batch in line with the current hidden-tile set; per-batch swaps are atomic, work is time-sliced. */
-  private async applyRoofs() {
-    this.roofApplying = true;
-    try {
-      for (let again = true; again;) {
-        again = false;
-        const version = this.roofVersion;
-        for (const b of [...this.batches.values()]) {
-          if (b.roofVersion === version) continue;
-          await this.applyBatchRoof(b, version);
-          if (version !== this.roofVersion) { again = true; break; }
-        }
-      }
-    } finally { this.roofApplying = false; }
-  }
-  private async applyBatchRoof(b: Batch, version: number) {
+  private roofPlane = -1;
+  private applyBatchRoof(b: Batch) {
     const gl = this.gl, hidden = b.level > this.plane && b.triTags ? this.roofHidden : undefined;
-    const ox = b.mesh.originX, oy = b.mesh.originY;
-    let bitmap: Uint8Array | undefined;
-    if (hidden) { // hidden tiles of this square as a 64x64 bitmap
-      for (const k of hidden) { const x = (k >> 14) - ox, y = (k & 0x3fff) - oy; if (x >= 0 && x < 64 && y >= 0 && y < 64) (bitmap ??= new Uint8Array(4096))[x | (y << 6)] = 1; }
-    }
-    const pending = new Map<MeshCell, { first: number; count: number } | undefined>();
-    let indices: Uint32Array | undefined, used = 0;
-    if (bitmap) {
-      const tags = b.triTags!;
-      for (const c of b.cells) {
-        const t0 = c.first / 3, n = c.count / 3; let any = false;
-        for (let i = 0; i < n; i++) if (bitmap[tags[t0 + i] & TAG_TILE]) { any = true; break; }
-        if (!any) { pending.set(c, undefined); continue; }
-        indices ??= new Uint32Array(Math.min(b.mesh.totalVertices, 1 << 16));
-        if (used + c.count > indices.length) { const g = new Uint32Array(Math.max(indices.length * 2, used + c.count)); g.set(indices); indices = g; }
-        const first = used;
-        for (let i = 0; i < n; i++) if (!bitmap[tags[t0 + i] & TAG_TILE]) { const v = (t0 + i) * 3; indices[used++] = v; indices[used++] = v + 1; indices[used++] = v + 2; }
-        pending.set(c, { first, count: used - first });
-        await slice();
-        if (version !== this.roofVersion || !this.batches.has(batchKey(b.level, b.mesh.sx, b.mesh.sy))) return;
-      }
-    }
-    if (b.vao !== this.batches.get(batchKey(b.level, b.mesh.sx, b.mesh.sy))?.vao) return; // replaced meanwhile
-    if (indices && used) {
+    const bitmap = hidden && squareTiles(hidden, b.mesh.originX, b.mesh.originY);
+    const indices = roofRanges(b.cells, b.triTags, bitmap);
+    if (indices?.length) {
       gl.bindVertexArray(b.vao);
       b.ebo ??= gl.createBuffer()!;
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices.subarray(0, used), gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.DYNAMIC_DRAW);
       gl.bindVertexArray(null);
-      b.eboBytes = used * 4;
+      b.eboBytes = indices.byteLength;
     }
-    for (const c of b.cells) c.idx = pending.get(c);
-    b.roofVersion = version; b.roofBits = bitmap;
+    b.roofVersion = this.roofVersion; b.roofBits = bitmap;
     const key = batchKey(b.level, b.mesh.sx, b.mesh.sy); if (this.patches.has(key)) this.cutKeys.add(key);
   }
 
