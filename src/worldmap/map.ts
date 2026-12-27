@@ -22,6 +22,8 @@ export class Frame {
   fill(x: number, y: number, w: number, h: number, c: number) {
     if (c === 0) return;
     const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(this.w, x + w), y1 = Math.min(this.h, y + h);
+    // A rectangle wholly outside must not reach TypedArray.fill: a negative end counts from the end of the array and fills the frame.
+    if (x1 <= x0) return;
     for (let j = y0; j < y1; j++) this.data.fill(c, j * this.w + x0, j * this.w + x1);
   }
   /** r2.m: vertical line */
