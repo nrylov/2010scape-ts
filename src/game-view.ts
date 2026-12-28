@@ -17,7 +17,7 @@ import { lazyModels } from './ui/modelHost.ts';
 import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
 import { enterFullscreen, fullscreenCommand, inFullscreenMode, leaveFullscreen, type FullscreenHost } from './layout/fullscreen.ts';
 import { clientPrefs, SCREEN_SIZE_KEY } from './ui/prefs.ts';
-import { openWebsite } from './ui/website.ts';
+import { openWebsite, packetUrl, siteRequest } from './ui/website.ts';
 import { PREF_DEFAULTS } from './login/session.ts';
 import { roofRemovalFromPref } from './scene/roofs.ts';
 import { graphicsOverrides, frameCapFor } from './render/options.ts';
@@ -206,7 +206,7 @@ export class GameView {
     this.ui.attachInput(stage);
     Object.assign(this.hud.style, { position: 'absolute', left: '8px', top: '8px', margin: '0', color: '#ff0', font: '12px monospace', zIndex: '3', display: 'none', pointerEvents: 'none' });
     stage.appendChild(this.hud);
-    this.offPackets = session.onPacket((op, body) => { if (this.social.packet(op, body)) return; getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
+    this.offPackets = session.onPacket((op, body) => { if (this.social.packet(op, body)) return; getAudio()?.handlePacket(op, body); if (applyCameraPacket(this.gcam, op, body, this.session.world)) { /* camera packet handled */ } else if (op === 61) this.publicChat(body); else if (op === 49) openWebsite(packetUrl(body)); else if (op === 11) this.playerOption(body); void this.ui.packet(op, body); });
     session.world.onMisc = p => this.onMisc(p);
     this.off = session.subscribe(() => this.update());
     const audio = getAudio();
@@ -619,7 +619,7 @@ export class GameView {
       if (op === 6031 && (v === 0 || v === 1)) this.setQuality(v === 0 ? 'safe' : 'high', false); // in use only, until Confirm
       else if (op === 6032 && (v === 0 || v === 1) && !budget.forceQuality) clientPrefs.setQuality(v === 0 ? 'safe' : 'high');
     };
-    client.host.request = (op, args) => { if (op === 5421) { this.fullscreen.leave(); openWebsite(String(args[0])); return true; } if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return cameraRequest(this.gcam, op, args, this.session.world); };
+    client.host.request = (op, args) => { if (op === 5421) { this.fullscreen.leave(); openWebsite(String(args[0])); return true; } if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } if (op === 5400) { this.session.send(59, siteRequest(String(args[0]), String(args[1]), Number(args[2]))); return true; } return cameraRequest(this.gcam, op, args, this.session.world); };
     client.host.query = op => cameraQuery(this.gcam, op);
     this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
     this.ui.extensions.push((op, _secondary, stack) => cutsceneCommand(this.gcam, op, stack));
