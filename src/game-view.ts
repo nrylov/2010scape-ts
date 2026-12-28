@@ -39,6 +39,7 @@ import { HeadIcons } from './overlays/headicons.ts';
 import { ClickCross } from './overlays/clickcross.ts';
 import { GameCamera } from './camera/gameCamera.ts';
 import { applyCameraPacket } from './camera/packets.ts';
+import { cameraQuery, cameraRequest, cutsceneCommand } from './camera/scripts.ts';
 import { getAudio } from './audio/index.ts';
 import { AmbientScene } from './audio/ambientScene.ts';
 import { EffectSystem } from './effects/index.ts';
@@ -618,8 +619,10 @@ export class GameView {
       if (op === 6031 && (v === 0 || v === 1)) this.setQuality(v === 0 ? 'safe' : 'high', false); // in use only, until Confirm
       else if (op === 6032 && (v === 0 || v === 1) && !budget.forceQuality) clientPrefs.setQuality(v === 0 ? 'safe' : 'high');
     };
-    client.host.request = (op, args) => { if (op === 5421) { this.fullscreen.leave(); openWebsite(String(args[0])); return true; } if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return false; };
+    client.host.request = (op, args) => { if (op === 5421) { this.fullscreen.leave(); openWebsite(String(args[0])); return true; } if (op >= 7001 && op <= 7004) { this.setQuality(op <= 7002 ? 'high' : 'safe'); return true; } return cameraRequest(this.gcam, op, args, this.session.world); };
+    client.host.query = op => cameraQuery(this.gcam, op);
     this.ui.extensions.push((op, _secondary, stack) => this.displayCommand(op, stack));
+    this.ui.extensions.push((op, _secondary, stack) => cutsceneCommand(this.gcam, op, stack));
   }
   // ---- Custom cursors (preference 6128, ig.c.C): the cache's cursor pictures over the stage, chosen by the top menu entry under the pointer ----
   private cursors?: CursorStore;

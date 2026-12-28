@@ -19,7 +19,8 @@ export const API_TO_CLIENT = 8;
 const CYCLE_MS = 20;
 const TO_RAD = (Math.PI * 2) / TURN;
 
-export type CameraMode = 1 | 2 | 5;
+export type CameraMode = 1 | 2 | 4 | 5;
+export type CameraKey = keyof CameraInputs;
 export interface Shake { active: boolean; jitter: number; amplitude: number; rate: number; phase: number }
 /** Final eye pose in renderer units (x east, y up, z south), angles in radians in the client's convention. */
 export interface EyePose { x: number; y: number; z: number; yaw: number; pitch: number; tanHalfFov: number }
@@ -63,6 +64,10 @@ export class GameCamera {
   /** Scripted pose one client cycle ago: frames between two cycles show the pose between them, so a pan does not stutter at 60 Hz. */
   private readonly scriptPrev = { ...this.script.pose };
   private returnStart?: { x: number; y: number; z: number; pitch: number; yaw: number }; private returnCycle = 0;
+  /** CS2 5511 focus (client units), used in mode 4. */
+  private lookX = 0; private lookY = 0;
+  /** CS2 5507-5510: client cycles for which a script holds a camera key (uh.e / hj.e: at most one impulse per axis and cycle). */
+  private readonly held = { left: 0, right: 0, up: 0, down: 0 };
   /** Camera zoom multiplier from the plugin API (1 = the original distance). */
   zoom = 1;
   private lastPose: EyePose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, tanHalfFov: 0.3262 };
@@ -73,7 +78,7 @@ export class GameCamera {
   get apiPitch() { return this.pitch / API_TO_CLIENT; }
   /** Plugins write the plugin-unit pose back after their update; the yaw is kept in the same sense as before (ours = -original). */
   setFromApi(yaw: number, pitch: number) {
-    if (this.mode !== 1) return;
+    if (this.mode !== 1 && this.mode !== 4) return;
     this.yaw = wrap(-yaw * API_TO_CLIENT);
     this.pitch = Math.min(PITCH_MAX, Math.max(PITCH_MIN, pitch * API_TO_CLIENT));
   }
@@ -82,6 +87,25 @@ export class GameCamera {
     this.pitch = pitch2048 << 3; this.yaw = yaw2048 << 3;
     if (this.mode === 2) { this.script.pose.yaw = this.yaw; this.script.pose.pitch = this.pitch; this.scriptCut(); }
     this.clampAngles();
+  }
+
+  /** CS2 5505 / 5506 (ifa.Cb >> 3, hu.g >> 3): pitch and yaw in 2048-unit angles. */
+  get scriptPitch() { return Math.trunc(this.pitch) >> 3; }
+  get scriptYaw() { return (Math.trunc(this.yaw) & 0x3fff) >> 3; }
+  /** CS2 5507-5510 (tn.b / qp.b / vl.b / jc.e): one cycle of an arrow key. */
+  holdKey(key: CameraKey) { this.held[key] = Math.min(3, this.held[key] + 1); }
+  /** CS2 5511: the camera orbits a fixed tile (mode gj.h = 4), clamped to the scene. */
+  lookAtTile(coord: number, baseX: number, baseY: number, sceneSize: number) {
+    const clamp = (v: number) => Math.min(sceneSize, Math.max(0, v));
+    this.lookX = (baseX + clamp(((coord >> 14) & 0x3fff) - baseX)) * 512 + 256;
+    this.lookY = (baseY + clamp((coord & 0x3fff) - baseY)) * 512 + 256;
+    this.script.reset(); this.returnStart = undefined; this.mode = 4;
+  }
+  /** CS2 5500 / 5501 (os.a / vj.a) with absolute packed coordinates. */
+  scriptMoveCoord(look: boolean, coord: number, height: number, constant: number, proportional: number) {
+    this.beginScript(); this.script.baseTileX = 0; this.script.baseTileZ = 0;
+    if (look) this.script.lookAt(coord, height, constant, proportional); else this.script.moveTo(coord, height, constant, proportional);
+    if (proportional >= 100) this.scriptCut();
   }
 
   /** Server packet 0: start a shake on one axis (ii.java ur.x). */
@@ -130,9 +154,10 @@ export class GameCamera {
     this.cycleAcc += dtMs;
     while (this.cycleAcc >= CYCLE_MS) { this.cycleAcc -= CYCLE_MS; this.cycle(keys); }
 
-    // hf.a: smooth the focus towards the player, then integrate angles
-    const tx = self.x * 512, ty = self.y * 512;
-    if (!this.focusInit || Math.abs(this.focusX - tx) > 2000 || Math.abs(this.focusY - ty) > 2000) { this.focusX = tx; this.focusY = ty; this.focusInit = true; }
+    // hf.a / ks.a: smooth the focus towards the player (mode 4: the scripted tile), then integrate angles
+    const look = this.mode === 4, target = look ? { x: this.lookX / 512, y: this.lookY / 512 } : self;
+    const tx = target.x * 512, ty = target.y * 512;
+    if (!this.focusInit || (!look && (Math.abs(this.focusX - tx) > 2000 || Math.abs(this.focusY - ty) > 2000))) { this.focusX = tx; this.focusY = ty; this.focusInit = true; }
     this.focusX += follow(tx - this.focusX, dtMs); this.focusY += follow(ty - this.focusY, dtMs);
     this.pitch += this.pitchVel * dtMs / 6;
     this.yaw += this.yawVel * dtMs / 6;
@@ -141,7 +166,7 @@ export class GameCamera {
 
     // ch.a mode 1 / vb.a mode 5: eye from the orbit parameters
     let pose: { x: number; y: number; z: number; pitch: number; yaw: number };
-    const placed = this.orbit(self, world, viewHeight);
+    const placed = this.orbit(target, world, viewHeight);
     if (this.mode === 2) {
       const p = this.script.pose, o = this.scriptPrev, f = this.cycleAcc / CYCLE_MS;
       let turn = p.yaw - o.yaw; if (turn > 8192) turn -= TURN; else if (turn < -8192) turn += TURN;
@@ -160,7 +185,7 @@ export class GameCamera {
     const out: EyePose = { x: pose.x / 4, y: -pose.y / 4, z: -pose.z / 4, yaw: pose.yaw * TO_RAD, pitch: pose.pitch * TO_RAD, tanHalfFov: tanHalfFov(viewHeight) };
     // never let the eye sink into the terrain (the original relies on the pitch floor; loc heights are not available here)
     const ground = world.heightAt(out.x / 128, -out.z / 128);
-    if (this.mode === 1 && out.y < ground + 40) out.y = ground + 40;
+    if ((this.mode === 1 || this.mode === 4) && out.y < ground + 40) out.y = ground + 40;
     this.lastPose = out;
     return out;
   }
@@ -168,6 +193,9 @@ export class GameCamera {
   /** One 20 ms client cycle: uba.java ends each cycle with the velocity decay, jc/vl/tn/qp apply the key impulses. */
   private cycle(k: CameraInputs) {
     this.cycles++;
+    const h = this.held;
+    k = { left: k.left || h.left > 0, right: k.right || h.right > 0, up: k.up || h.up > 0, down: k.down || h.down > 0 };
+    for (const key of ['left', 'right', 'up', 'down'] as const) if (h[key] > 0) h[key]--;
     if (k.left !== k.right) this.yawVel += ((k.left ? -24 : 24) - this.yawVel) / 2; else this.yawVel /= 2;
     if (k.up !== k.down) this.pitchVel += ((k.up ? 12 : -12) - this.pitchVel) / 2; else this.pitchVel /= 2;
     if (Math.abs(this.yawVel) < 1e-3) this.yawVel = 0;
