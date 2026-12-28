@@ -13,10 +13,8 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | --- | --- | --- | --- | --- |
 | 5 | Actor lean while turning and per-body-part turning / animations | NOT REACHABLE | - | no 623 render animation sets opcodes 27 / 31 / 33 / 34 / 36 / 55, and this server sends no per-part mask |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
-| 8 | Flickering lights option does nothing: the renderer draws no map point lights | VERIFIED MISSING | M-L (point lights first) | `SETTINGS.md` row |
-| 9 | CS2 camera operations (look-at, angle getters, reset: 5504-5512) | PARTIAL | S-M | code: server camera packets work (`src/camera`); the script-side operations do nothing |
-| 10 | External links and script-sent requests (5421 open URL, 5400, 3107, 3109) | PARTIAL | S | code: stack effect only; which buttons this breaks was not traced |
-| 11 | Particles: no scene collision or drag; detail counter not applied | PARTIAL | M | `RENDERER.md` "Particles"; spot-animation and actor emitters do work (`effects/index.ts`) |
+| 8 | Flickering lights option does nothing: the renderer draws no map point lights | VERIFIED MISSING | M-L (point lights first) | not attempted. Lights are `jq` objects read with the map squares (`js.java:44, 222`), stored in `so.f` and updated by `jq.a(time, !flicker)` (waveform from type `j & 31`) before drawing (`si.java:119`); they need a new lit path in the world shaders |
+| 11 | Particles: no per-particle loc collision (kea opcode 33) and no positional force fields (opcode 9 / model effectors, 11 emitters) | PARTIAL | M | `a.a(r, long)` tests the loc models of the particle's tile; drag, ground kill, plane limits and the detail level are done |
 | 12 | Scenery and terrain differences from the original: some tree shadows, grass contrast, a mound by the Draynor road, um-shore tiles | PARTIAL | M | `RENDERER.md`, earlier side-by-side; not re-measured |
 | 13 | Server opcodes 33, 60, 102 | VERIFIED MISSING | S | `coverage/packets.md`; skipped safely, the server does not send them |
 
@@ -24,6 +22,9 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 
 | Item | Before | Evidence now |
 | --- | --- | --- |
+| Camera operations of the interface scripts (5500-5512) | Stack effect only in the game; 5505 / 5506 were documented the wrong way round (5505 is pitch, 5506 yaw) | `camera/scripts.ts`, `GameCamera` (`rs.b`, `tn.b` / `qp.b` / `vl.b` / `jc.e`, look-at mode 4, `oo.a`). Unit test `tests/camera-scripts.test.ts`; live WebKit: cache script 2618 turns and tilts the camera for arguments 1-4, 5511 / 5512 enter and leave the look-at mode. 5500 / 5501 / 5503 by code only. The step mode of command 6600 is not ported (no cache script calls it) |
+| Website requests of the scripts (5400) | Stack effect only | Sends client packet 59 and opens the address of server packet 49. Reached by hooks on interfaces 801:18 and 907:15; this server ignores packet 59, so those links do nothing here, as with the original client. 5421 (login 596 / 673 / 910, game 767:39), 3107 and 3109 were already handled. Unit test `tests/website.test.ts`; live WebKit: script 1867 sends the packet, script 1666 calls `window.open`. A real click through a popup blocker, and packet 49 from a server, were not exercised |
+| Particle drag (emitter opcode 4, 61 of 203 emitters) | Not applied | `a.a`; unit test `tests/particle-drag.test.ts`. Not compared side by side |
 | Ground tilt, tweened frames, spot animations that hold an actor still | Not ported | Render animation opcodes 26 / 54 tilt 146 sets on slopes (`ec.a`); sequences with opcode 15 (3851) are tweened per client cycle (`da.a`), except on phones (low-memory profile: re-posing every cycle costs too much); spot animations with opcode 10 stop the path under a precedence-0 sequence (`pu.a`). Unit test `tests/actor-details.test.ts`; live WebKit: tilted cows, `tests/moving-anim-flow.ts` passes. Tilt is applied to the drawn model only (not picking or particle emitters). Not compared side by side |
 | Ground decoration, idle animations, character shadows options | No effect | See `SETTINGS.md`. Unit test `tests/actor-details.test.ts` (shadow geometry); live WebKit: tufts disappear and the shadow disc draws. Idle animations not exercised with 50+ players |
 | Actor face priorities | Priorities were not decoded; faces were drawn in model order | Ported the sort of the original GL model (`ji` constructor, `render/actors/faceOrder.ts`): material groups, blended faces last by priority; a transparency-animated model sorts every face by priority. Finding: the original HD renderer does not reorder opaque faces by priority, so this only changes blended and coplanar faces. Unit test `tests/face-order.test.ts`; live WebKit emote 8939 fade, no GL error. Not compared side by side with the original |
@@ -79,7 +80,7 @@ reaches the scene (checked every 8 px). A menu already open when a window appear
 
 `coverage/cs2-missing.md` (regenerated) lists 80 "seam-only" opcodes, but the list overstates the gap: the audio
 operations (3200-3209) and part of the world-map family (52xx) are answered at runtime and still classified as
-seam-only by `clientCoverage`. The visible gaps among the rest are rows 1, 6, 9 and 10 above. The remainder
+seam-only by `clientCoverage`. The visible gaps among the rest are rows 1 and 6 above. The remainder
 (3324-3343, 4600, 6140-6406, 6800, 70xx) are queries answered with the client's "no result" value; their screens were
 not traced.
 
@@ -88,5 +89,6 @@ not traced.
 On 2026-12-22 these flows did not pass cleanly, both on a build from before this pass and after it:
 
 - `ground-item-flow`: "diagonal 6 NE: picked up" failed; cause not diagnosed (only run on the old build).
+- `menu-flow`: fixed 2026-12-28 (test side: it expected wandering rats and patrolling Hans at fixed places); the imp check is still skipped when the imp is out of reach.
 - `spell-select-flow`: the fixed click position now lands on Confuse (component 26), the flow expects component 25.
 - `worldmap-flow` and `interfaces-audit-lib.ts` hardcode port 59331.

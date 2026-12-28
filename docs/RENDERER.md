@@ -186,8 +186,7 @@ popin-bench at 60 ms round trip, three runs each, frames over 50 ms: cold 7 / 5 
 - Particles (`render/particles`): emitter types (archive 27 group 0), forces (group 1), emitters attached to model faces (Type 1 model footer flag 2,
   `scene/model.ts`; 152 emitter models used to fail to decode), spawned per 20 ms tick at random points of the face, normal +- yaw/pitch window, constant
   forces (gravity 8, wind 9), colour/alpha/size/speed ramps, billboards sorted far to near, SRC_ALPHA, no depth write, scene fog; high preset only. Not
-  done: positional fields, drag, scene collision / kill-below-ground, particles of spot animations / NPCs / interfaces, the Particles A/B counter,
-  detail-level gating. Lumbridge's courtyard fountain (loc 36781) has no emitter: its models carry none; test cases are Falador 3038,3353 and Varrock 3212,3428.
+  done: positional fields, per-particle loc collision (op 33), particles of interfaces (drag, ground kill, moving emitters and detail gating are done). Lumbridge's courtyard fountain (loc 36781) has no emitter: its models carry none; test cases are Falador 3038,3353 and Varrock 3212,3428.
 - Bloom / post effects: none in the 623 GL path (searched `kga`, `dda`, the shader sources dca/em/mea/or): no HDR or post-processing pass exists.
 
 ## Flicker pass (2026-12-20; detector `bun tests/flicker.ts [renderUrl] [location]`, `GAME=<url>` for the live client)
