@@ -25,31 +25,42 @@ const hover = () => p.evaluate(() => (window as any).__view.ui.hoverText);
 const npcAt = (id: number) => p.evaluate(id => { const v = (window as any).__view, w = v.session.world, r = v.sceneCanvas.getBoundingClientRect(); const n: any = [...w.npcs.values()].filter((m: any) => m.id === id).sort((a: any, b: any) => Math.hypot(a.x - w.x, a.y - w.y) - Math.hypot(b.x - w.x, b.y - w.y))[0]; if (!n) return null; const hd = { x: 0, y: 0, top: 0 }, q = v.scene.actors.positionOf('n' + n.index) ?? n, s = v.scene.actors.headOf('n' + n.index, hd) ? v.scene.tileToScreen(hd.x, hd.y, hd.top / 2) : v.scene.tileToScreen(q.x + 0.5, q.y + 0.5, 45); return s && s.x > 0 && s.y > 0 && s.x < r.width && s.y < r.height ? { x: r.left + s.x, y: r.top + s.y, index: n.index, tx: n.x, ty: n.y } : null; }, id);
 const results: Record<string, unknown> = {};
 const rowsOfLoc = (): string[] => ((results.loc as any)?.rows ?? []) as string[];
-async function menuOn(label: string, id: number, tele?: string) {
-  if (tele) { await p.evaluate(c => (window as any).__session.command(c), `tele ${tele}`); await p.waitForTimeout(5000); }
-  await warm(); await p.waitForTimeout(500);
-  let at = await npcAt(id);
-  for (let i = 0; i < 6 && !at; i++) { const w = await info(); const n = w.npcs.find(m => m.id === id); if (n) await p.evaluate(t => (window as any).__session.walk(t.x + 1, t.y), n); await p.waitForTimeout(2500); at = await npcAt(id); }
-  if (!at) { results[label] = 'NPC not visible'; return; }
-  let h: unknown, rows: string[] = [];
-  for (let attempt = 0; attempt < 5; attempt++) {
-    at = (await npcAt(id)) ?? at;
-    await p.mouse.move(at.x, at.y); await p.waitForTimeout(350);
-    h = await hover();
-    await p.mouse.click(at.x, at.y, { button: 'right' }); await p.waitForTimeout(500);
-    rows = await rowsOf();
-    if (rows.length > 2) break;
-    await p.mouse.move(5, 5); await p.waitForTimeout(300);
+// NPCs wander and Hans patrols the whole castle, so a fixed stand point cannot work: look for the NPC around the given tiles, step next to
+// it, and click where it is at that moment. An attempt counts when the menu names the NPC (scenery can cover it from one side).
+const tp = async (x: number, y: number, ms = 3500) => { await p.evaluate(c => (window as any).__session.command(c), `tele ${x} ${y}`); await p.waitForTimeout(ms); };
+async function menuOn(label: string, id: number, name: string, around: [number, number][]) {
+  const sides = [[0, -2], [2, 0], [-2, 0], [0, 2]];
+  let at, h: unknown, rows: string[] = [], tries = 0;
+  for (const [ax, ay] of around) {
+    await tp(ax, ay); await warm();
+    const w = await info(), n = w.npcs.filter(m => m.id === id).sort((a, b) => Math.hypot(a.x - w.x, a.y - w.y) - Math.hypot(b.x - w.x, b.y - w.y))[0];
+    if (!n) continue;
+    for (const [dx, dy] of sides) {
+      const cur = (await info()).npcs.find(m => m.index === n.index) ?? n;
+      await tp(cur.x + dx, cur.y + dy, 2500); await warm(); await p.waitForTimeout(300);
+      for (let attempt = 0; attempt < 3; attempt++, tries++) {
+        const first = await npcAt(id); if (!first) { await p.waitForTimeout(700); continue; }
+        await p.mouse.move(first.x, first.y); await p.waitForTimeout(350);
+        at = (await npcAt(id)) ?? first;
+        await p.mouse.move(at.x, at.y); h = await hover();
+        await p.mouse.click(at.x, at.y, { button: 'right' }); await p.waitForTimeout(500);
+        rows = await rowsOf();
+        if (rows.some(r => r.includes(`>${name}`))) {
+          await shot(label, { x: Math.max(0, at.x - 150), y: Math.max(0, at.y - 40), width: 320, height: 180 });
+          await shot(`${label}-full`);
+          results[label] = { hover: h, rows, tries };
+          return at;
+        }
+        await p.mouse.move(5, 5); await p.waitForTimeout(300);
+      }
+    }
   }
-  await shot(label, { x: Math.max(0, at.x - 150), y: Math.max(0, at.y - 40), width: 320, height: 180 });
-  await shot(`${label}-full`);
-  results[label] = { hover: h, rows };
-  return at;
+  results[label] = at ? { hover: h, rows, tries } : 'NPC not visible';
 }
 // ---- NPCs: rat (level), imp, Hans
-await menuOn('rat', 47); await p.keyboard.press('Escape'); await p.mouse.move(100, 100); await p.waitForTimeout(300);
-await menuOn('imp', 708, process.env.IMP_TELE ?? '3109 3166'); await p.mouse.move(100, 100); await p.waitForTimeout(300);
-const hans = await menuOn('hans', 0, '3218 3224');
+await menuOn('rat', 47, 'Rat', [[3222, 3218], [3206, 3204]]); await p.keyboard.press('Escape'); await p.mouse.move(100, 100); await p.waitForTimeout(300);
+await menuOn('imp', 708, 'Imp', [(process.env.IMP_TELE ?? '3109 3166').split(' ').map(Number) as [number, number]]); await p.mouse.move(100, 100); await p.waitForTimeout(300);
+const hans = await menuOn('hans', 0, 'Hans', [[3218, 3224], [3222, 3210], [3206, 3228], [3205, 3210], [3222, 3232]]);
 // ---- Examine on Hans: click the Examine row, expect packet 75 and the server text in the chat box
 if (hans) {
   const geo = await p.evaluate(() => { const m = (window as any).__view.ui.menu, v = (window as any).__view, r = v.ui.canvas.getBoundingClientRect(), s = r.width / 765; return { x: m.x, y: m.y, w: m.w, n: m.entries.length, ox: r.left, oy: r.top, s, idx: m.entries.findIndex((e: any) => e.action === 1006) }; });
