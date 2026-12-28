@@ -38,6 +38,9 @@ export interface NativeInterfaceOptions {
 /** Ordered native interface lifecycle and script events shared by desktop and phone hosts.
  * It does not own a second login, fabricate inventories, or send automatic gameplay actions.
  */
+/** Listener commands with transmit cursors, in the order their hooks queue. */
+const TRANSMIT_COMMANDS = [1407,1414,1415,1422,1425,1428,1429,1418,1420,1421] as const;
+
 export class NativeInterfaces {
   readonly state: InterfaceState;
   readonly configs: InterfaceConfigs;
@@ -211,7 +214,9 @@ export class NativeInterfaces {
   }
   private liveWidgets() {
     const groups = new Set([this.state.top,...this.state.attachments.values()]);
-    return this.state.all().filter(widget => groups.has(widget.id >>> 16)).flatMap(widget => this.descendants(widget));
+    const out: WidgetInstance[] = [], add = (widget: WidgetInstance) => { out.push(widget); for (const child of widget.children) if (child) add(child); };
+    for (const widget of this.state.all()) if (groups.has(widget.id >>> 16)) add(widget);
+    return out;
   }
   private async closeGroup(group: number) {
     const widgets = this.state.all().filter(widget => widget.id >>> 16 === group);
@@ -283,11 +288,11 @@ export class NativeInterfaces {
       const timers: [WidgetInstance, NonNullable<ReturnType<WidgetInstance['listeners']['get']>>][] = [];
       const transmits: [WidgetInstance, number][] = [];
       for (const widget of this.liveWidgets()) {
-        if (!this.state.visible(widget)) continue;
+        if (!widget.listeners.size || !this.state.visible(widget)) continue;
         const timer = widget.listeners.get(1408);
         if (timer) timers.push([widget,timer]);
         let cursors = this.cursors.get(widget); if (!cursors) this.cursors.set(widget,cursors = new Map());
-        for (const command of [1407,1414,1415,1422,1425,1428,1429,1418,1420,1421]) {
+        for (const command of TRANSMIT_COMMANDS) {
           if (!widget.listeners.get(command)) continue;
           const log = this.changes.get(command) ?? {base:0,ids:[]}, end = log.base + log.ids.length, cursor = cursors.get(command);
           const triggers = widget.listenerTriggers.get(command);

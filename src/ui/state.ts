@@ -85,7 +85,7 @@ export class InterfaceState {
   setPresentation(p: LayoutPresentation | null) { this.presentation = p; this.relayout(); }
   constructor(private readonly definitions: WidgetGroups) {}
   get generation() { return this.epoch; }
-  all() { return [...this.groups.values()].flatMap(group => [...group.values()]); }
+  all() { const out: WidgetInstance[] = []; for (const group of this.groups.values()) for (const widget of group.values()) out.push(widget); return out; }
   resize(width: number, height: number) {
     if (![width, height].every(n => Number.isInteger(n) && n >= 0 && n <= 65535)) throw new Error('Invalid interface viewport');
     this.width = width; this.height = height;
@@ -150,20 +150,19 @@ export class InterfaceState {
     if (this.secondary === widget) this.secondary = null;
   }
   visible(widget: WidgetInstance): boolean {
-    const visited = new Set<WidgetInstance>();
+    // every live widget, every tick: no allocations (a depth bound catches cycles; real chains are under 128, see layoutNow)
     let current: WidgetInstance | undefined = widget;
-    while (current) {
+    for (let depth = 0; current; depth++) {
       if (!current.alive || current.hidden) return false;
-      if (visited.has(current)) throw new Error('Cyclic widget visibility chain');
-      visited.add(current);
+      if (depth >= 1024) throw new Error('Cyclic widget visibility chain');
       const parentId: number = current.childIndex !== -1 ? current.id : current.parent;
       if (parentId !== -1) {
         current = this.groups.get(parentId >>> 16)?.get(parentId & 65535);
         if (!current) return false;
       } else {
         const group: number = current.id >>> 16;
-        const attachment: [number,number] | undefined = [...this.attachments].find(([,child]) => child === group);
-        current = attachment ? this.groups.get(attachment[0] >>> 16)?.get(attachment[0] & 65535) : undefined;
+        current = undefined;
+        for (const [anchor, child] of this.attachments) if (child === group) { current = this.groups.get(anchor >>> 16)?.get(anchor & 65535); break; }
       }
     }
     return true;
