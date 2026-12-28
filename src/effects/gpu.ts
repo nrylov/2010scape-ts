@@ -120,13 +120,14 @@ export class ModelInstance implements PoseOwner {
         this.i8[b] = Math.round(mat[0] * ox + mat[1] * oy + mat[2] * oz); this.i8[b + 1] = Math.round(mat[3] * ox + mat[4] * oy + mat[5] * oz); this.i8[b + 2] = Math.round(mat[6] * ox + mat[7] * oy + mat[8] * oz);
       }
     }
-    const fo = t.faceOf;
-    if (fo) for (let o = 0; o < fo.length; o++) { const f = fo[o], tr = faceAlpha ? faceAlpha[f] : t.baseAlpha![f], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) this.data[(o * 3 + k) * 36 + 19] = a; }
+    // the interleaved buffer holds normals and alpha: `this.data` mirrors it, so an animated-alpha pose re-uploads it only when a byte changed
+    const fo = t.faceOf; let dirty = !!mat;
+    if (fo) for (let o = 0; o < fo.length; o++) { const f = fo[o], tr = faceAlpha ? faceAlpha[f] : t.baseAlpha![f], a = tr === 0 ? 255 : 255 - tr; for (let k = 0; k < 3; k++) { const i = (o * 3 + k) * 36 + 19; if (this.data[i] !== a) { this.data[i] = a; dirty = true; } } }
     const gl = this.gl;
     if (cacheKey !== undefined && !mat && !fo) { const b = storePose(owner, cacheKey, this.pos); if (b) { bindPositions(gl, this.vao, b); this.bound = b; return; } }
     if (this.bound !== this.posVbo) { bindPositions(gl, this.vao, this.posVbo); this.bound = this.posVbo; }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.pos);
-    if (mat || fo) { gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data); } // normals / alpha byte changed
+    if (dirty) { gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data); } // normals / alpha byte changed
   }
 
   /**
