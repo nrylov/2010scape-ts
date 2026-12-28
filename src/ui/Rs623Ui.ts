@@ -29,6 +29,8 @@ import { makeEntry } from "../menu/model";
 import { drawnPath } from "../plugins/pathing";
 import { decodeClientScript } from "./script";
 
+/** Map key for a packet's second container copy (flag bit 0: the other trader's / duellist's), read by CS2 3313-3315 (cp.a). */
+const SECONDARY_INVENTORY = 0x10000;
 /** Game-side providers for what the cache widgets draw from live state (models, minimap). */
 export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource; /** local player world tile (world map centre, current area) */ player?: () => { x: number; y: number; plane: number } | null }
 
@@ -113,7 +115,7 @@ export class Rs623Ui {
         const t = minimapClickTile({ lx, ly, width: h.w, height: h.h, yaw: snap.yaw, fineX, fineY });
         return { ...t, yaw: snap.yaw, fineX, fineY };
     }
-    private interactions?: InteractionCommands;
+    interactions?: InteractionCommands;
     /** Closes every modal sub interface as the close command (CS2 3103) does; the caller sends the packet. */
     async closeModals() { await this.interactions?.closeModals(); }
     /** clientscript 3312 (ot.java: sea.h, the login response members flag); the host wires it to the game session. */
@@ -144,7 +146,7 @@ export class Rs623Ui {
         const self = this;
         const game: InterfaceGameQueries = {
             cycle: () => self.cycle,
-            inventory: (id) => self.inventories.get(id) as any,
+            inventory: (id, other) => self.inventories.get(other ? id | SECONDARY_INVENTORY : id) as any,
             level: (id) => self.levels[id] ?? 1,
             baseLevel: (id) => self.baseLevels[id] ?? 1,
             experience: (id) => self.xp[id] ?? 0,
@@ -274,12 +276,12 @@ export class Rs623Ui {
                 this.dirty = true; return;
             }
             if (opcode === ServerOp.UpdateInvFull) {
-                const key = r.u16(); r.u8(); const count = r.u16(); const items: Item[] = [];
+                const id = r.u16(), key = r.u8() & 1 ? id | SECONDARY_INVENTORY : id; const count = r.u16(); const items: Item[] = [];
                 for (let i = 0; i < count; i++) { let amount = r.u8(); if (amount === 255) amount = r.i32(); const id = r.add16(); items.push(id ? { id: id - 1, amount } : null); }
                 this.inventories.set(key, items);
             } else if (opcode === ServerOp.UpdateInvPartial) {
                 // u16 key, u8 flags, then per changed slot: smart slot, u16 id+1, [u8 amount (255 -> i32)] (empty slots carry no amount). W05: partial updates were never applied.
-                const key = r.u16(); r.u8(); const items: (Item | null)[] = [...(this.inventories.get(key) ?? [])];
+                const id = r.u16(), key = r.u8() & 1 ? id | SECONDARY_INVENTORY : id; const items: (Item | null)[] = [...(this.inventories.get(key) ?? [])];
                 while (r.remaining) {
                     const slot = r.smart(), id = r.u16() - 1; let amount = 0;
                     if (id >= 0) { amount = r.u8(); if (amount === 255) amount = r.i32(); }

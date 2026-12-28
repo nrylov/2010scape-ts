@@ -147,7 +147,8 @@ function addPlayer(st: SceneState, out: MenuEntry[], index: number) {
 }
 
 function addLoc(st: SceneState, out: MenuEntry[], h: { id: number; x: number; y: number; plane: number }) {
-  if (h.plane !== st.plane) return;
+  // Only the placement plane can be higher than the viewed one: a bridge-deck loc (tile flag 2) is drawn and clicked one level down (kga: k.w).
+  if (h.plane !== st.plane && h.plane !== st.plane + 1) return;
   const def = st.defs.loc(h.id);
   if (!def) return;
   const target = `<col=00ffff>${def.name}`, t = st.target;

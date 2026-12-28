@@ -249,7 +249,7 @@ export class ClientWorld {
       case ServerOp.IfSetText: { const hash = r.inverse32(); this.texts.set(hash, r.text()); return; }
       case ServerOp.IfSetHide: { const hash = r.i32(); r.addLe16(); this.hiddenComponents.set(hash, r.sub8() === 1); return; }
       case ServerOp.UpdateInvFull: {
-        const key = r.u16(); r.u8(); const n = r.u16();
+        const id = r.u16(), key = r.u8() & 1 ? id | 0x10000 : id; const n = r.u16(); // flag 1: the other party's copy
         const items: (Item | null)[] = [];
         for (let i = 0; i < n; i++) {
           let amount = r.u8(); if (amount === 255) amount = r.i32();
@@ -260,7 +260,7 @@ export class ClientWorld {
         return;
       }
       case ServerOp.UpdateInvPartial: {
-        const key = r.u16(); r.u8();
+        const id = r.u16(), key = r.u8() & 1 ? id | 0x10000 : id;
         const items = this.inventories.get(key) ?? [];
         while (r.remaining) {
           const slot = r.smart(); const id = r.u16() - 1;
@@ -449,7 +449,8 @@ export class ClientWorld {
     const pos = this.positionOf(i);
     if (type === 0) {
       if (masks) return;
-      // Removed from view.
+      // Removed from view. il.a keeps the map square the player was last seen in: later external updates are relative to it.
+      if (this.players.has(i)) this.regionHashes[i] = (pos.plane << 16) | ((pos.x >> 6) << 8) | (pos.y >> 6);
       this.localList.delete(i);
       this.players.delete(i);
       this.animations.delete(i);

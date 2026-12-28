@@ -5,6 +5,7 @@
  *   3104  hp.n   packet 3      (string) amount entered: Integer.parseInt radix 10 when valid, else 0 (im.a / dba.a), i32 body
  *   3105  bba.f  packet 40     (string) name entered, var-byte string
  *   3106  ida.Q  packet 82     (string) text entered, var-byte string
+ *   3107  rh.a   PlayerOpN     (string name, int op 1/4/5/6/7) option on a local player by name (chat "Accept trade" / challenge links)
  *   3110  vd.B   packet 1      (int) item chosen in the item search, u16 body
  *   3111/3112  qj.a / ge.a     client-side open / close of a sub interface (script driven: no onSubChange, no packet)
  *   4210/4211  fr.a / jv.h     item name search (see ItemSearch)
@@ -25,6 +26,8 @@ export function parseAmount(text: string): number {
 
 export class InteractionCommands {
     readonly search: ItemSearch;
+    /** 3107: set by the game view (needs the player list and the chat box). */
+    playerByName?: (name: string, op: number) => void;
     constructor(private readonly out: Rs623Outgoing, private readonly runtime: () => NativeInterfaces, cache: ScriptCache, members: () => boolean = () => true) {
         this.search = new ItemSearch(cache, members);
     }
@@ -41,6 +44,7 @@ export class InteractionCommands {
             case 3104: this.out.resumeCount(parseAmount(s.popString() ?? '')); return true;
             case 3105: this.out.resumeName(s.popString() ?? ''); return true;
             case 3106: this.out.resumeString(s.popString() ?? ''); return true;
+            case 3107: { const op = s.popInt(), name = s.popString() ?? ''; this.playerByName?.(name, op); return true; }
             case 3110: this.out.resumeItem(s.popInt() & 0xffff); return true;
             case 3111: { const group = s.popInt(), parent = s.popInt(); await this.runtime().openSubInline(parent, group, 3); return true; }
             case 3112: await this.runtime().closeSubInline(s.popInt()); return true;

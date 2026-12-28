@@ -71,7 +71,8 @@ export class GameView {
   /** Enter toggles typing mode (as chat does in the original); outside it, plugins may claim keys such as WASD. */
   private typing = false;
   /** W13: a chatbox text-entry prompt (varc 5 != 0: add friend, private message, amounts) is typing too; plugins must not claim its letters (WASD camera dropped a, d, e, q, w). */
-  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0; }
+  /** The Grand Exchange item search (interface 389) takes typed letters too, without a varc prompt. */
+  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0 || [...this.ui.runtime.state.attachments.values()].includes(389); }
   /** Chat line gating while a key-claiming plugin runs (src/console/chatGate.ts). */
   private chatGate!: ChatGate;
   /** Developer console (backquote key; src/console). */
@@ -84,7 +85,7 @@ export class GameView {
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       // Outside typing mode Enter only enters it (the empty Enter must not reach the chat scripts); inside, Enter submits and leaves it.
       // A chatbox text-entry prompt (varc 5 != 0: enter amount/name/text, set by CS2 108-111) owns Enter: it must reach the prompt's onKey script (W05).
-      if (!this.typing && ((this.ui.runtime.varcs.get(5) ?? 0) === 0)) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); this.gateSync(); return; }
+      if (!this.typing && !this.prompting) { this.typing = true; e.preventDefault(); e.stopImmediatePropagation(); this.update(); this.gateSync(); return; }
       this.typing = false; this.update(); this.gateSync(); return;
     }
     if (e.code === 'Escape') {
@@ -151,6 +152,13 @@ export class GameView {
     this.initCursors();
     this.initSettings();
     this.ui.commands.localNameProvider = () => this.session.world.name || this.username;
+    // CS2 3107 (rh.a): clicking a trade / challenge / assist request in the chat box sends that player option.
+    if (this.ui.interactions) this.ui.interactions.playerByName = (name, op) => {
+      const w = session.world, wanted = name.toLowerCase();
+      const found = [...w.players.values()].find(p => p.index !== w.index && p.name.toLowerCase() === wanted);
+      if (!found) this.social.notice(`Unable to find ${name}`);
+      else if (op === 1 || (op >= 4 && op <= 7)) session.playerOption(op, found.index);
+    };
     this.ui.commands.localCombatProvider = () => this.session.world.combat;
     this.ui.commands.localFemaleProvider = () => !!((this.session.world.appearance?.[0] ?? 0) & 1);
     this.ui.onConsoleMessage = text => this.devConsole.print(text);
