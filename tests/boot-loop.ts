@@ -1,7 +1,6 @@
 /**
  * WebKit hang regression: boots the client N times in fresh persistent profiles (OPFS store active, unlike ephemeral contexts) and enters the
- * world, requiring every page to keep answering. Two worker VMs beside the page can deadlock JavaScriptCore's garbage collector for good
- * (JITWorklist::suspendAllThreads, see src/workers/pool.ts), so on WebKit the storage and scene work must share one worker.
+ * world, requiring every page to keep answering (docs/RENDERER.md, "WebKit hang").
  * usage: bun tests/boot-loop.ts --dist=<built client> --relay=127.0.0.1:59820 [--port=59840] [--n=10] [--rtt=20] [--query=]
  */
 import { webkit } from 'playwright-core';

@@ -100,8 +100,26 @@ popin-bench at 60 ms round trip, three runs each, frames over 50 ms: cold 7 / 5 
   phone profile. The interface is the largest share (tick every 30 ms plus a repaint after each), not actors (~0.1 ms).
 - Character shadows cost ~0.22 ms per frame with 40 actors (300-frame render + readPixels, shadows on 0.80 / off 0.59 ms), almost none of it JS.
 - Teleport ready time 1-2.7 s (localhost): WebKit meshes on one worker (see `pool.ts`), so it equals the summed worker build time.
-- Open: in Playwright WebKit the page sometimes hangs for good (main and worker thread both in `JITWorklist::suspendAllThreads`, the
-  deadlock described in `pool.ts`, seen with one worker too), and a teleport sometimes takes 16 s or more when a worker build times out.
+- The 16 s+ teleports and permanent freezes seen in these runs had one cause, fixed: next section.
+
+### WebKit hang (fixed 2026-12-28)
+- Cause: `ReadableStreamDefaultReader.releaseLock()`, called after every gzip group in `src/cache/container.ts`. WebKit creates a TypeError in it
+  while holding the reader's internal lock; if that allocation starts a garbage collection, the collector waits for the same lock
+  (`JSReadableStreamDefaultReaderOwner::isReachableFromOpaqueRoots` or the output constraint) and the thread deadlocks with itself. In the
+  worker: the build times out, and the page freezes too once it collects (`JITWorklist::suspendAllThreads`: those threads are victims, not the
+  cause). More workers only meant more chances. Current WebKit source no longer holds the lock there; which iOS versions do is not known.
+- Rule: no `releaseLock()`, `pipeThrough()` or `Blob.stream()` in client code; drop the stream instead.
+- Tests: `bun tests/gzip-gc-hang.ts [--old]` (no server; old code 4 of 4 hung within 1.3 s, new 0 of 4 in 3.4 M decodes) and
+  `bun tests/teleport-loop.ts` (sessions of back-to-back teleports, saves a `sample` of a stuck page).
+
+| teleport-loop, WebKit desktop | before | after |
+|---|---|---|
+| sessions that lost the worker or hung | 2 of 8 | 0 of 16 (phone profile: 0 of 3) |
+| teleports: median / p95 / max | 1585 / 3208 / 22416 ms (200) | 1476 / 2673 / 3681 ms (400) |
+| `&workers=4`: sessions hung; median / max | 1 of 4 at boot; 989 / 2148 ms | 0 of 6; 845 / 1661 ms |
+
+- `ScenePool` recovery: a build overdue after 15 s retires its worker only when that does not answer a probe within 3 s (else it is waiting for
+  data and has 60 s in all); a retired worker is replaced, at most 3 times per page. Before, all later squares were meshed on the main thread.
 
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).

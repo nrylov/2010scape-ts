@@ -16,7 +16,7 @@ import { budget } from '../render/budget.ts';
 import { createSceneWorker, isWebKit, sharedSceneWorker } from './shared.ts';
 import { vertexPoolStats } from '../scene/mesh.ts';
 
-interface Slot { w: Worker; busy: number; tex: number; broken: boolean; alive?: boolean; watchdog?: ReturnType<typeof setTimeout>; started?: number }
+interface Slot { w: Worker; busy: number; tex: number; broken: boolean; alive?: boolean; watchdog?: ReturnType<typeof setTimeout>; /** when its last message arrived */ heard: number }
 export interface PoolBuild { result: WireBuild; slot: number }
 
 export class ScenePool {
@@ -25,37 +25,60 @@ export class ScenePool {
   private waits = new Map<number, { resolve: (r: PoolBuild) => void; reject: (e: Error) => void; slot: number }>();
   private meshSinks = new Map<number, (key: string, mesh: LocMesh) => void>();
   private nextClient = 0;
-  readonly stats = { builds: 0, failed: 0, workerMs: 0, raw: 0 };
+  readonly stats = { builds: 0, failed: 0, workerMs: 0, raw: 0, replaced: 0 };
   /** per worker: its cumulative sync time per prof.ts bucket (diagnostics) */
   readonly prof: Record<string, number>[] = [];
 
-  /** `socket`: JS5 relay URL the workers open their own connections to (absent: every container goes through `remote`) */
-  constructor(private readonly remote: { source: GroupSource; key: PublicKey; store?: GroupStore }, size: number, factory: () => Worker, socket?: string) {
+  /** `socket`: JS5 relay URL the workers open their own connections to (absent: every container goes through `remote`); `spare`: makes the replacement of a dead worker */
+  constructor(private readonly remote: { source: GroupSource; key: PublicKey; store?: GroupStore }, size: number, factory: () => Worker, private readonly socket?: string, private readonly spare: () => Worker = factory) {
+    for (let i = 0; i < size; i++) this.start(factory());
+  }
+  private start(w: Worker) {
     const nocache = typeof location !== 'undefined' && /[?&]nocache(=|&|$)/.test(location.search);
-    for (let i = 0; i < size; i++) {
-      const w = factory(), slot: Slot = { w, busy: 0, tex: 0, broken: false }, index = i;
-      w.onmessage = (e: MessageEvent<FromWorker>) => time('pool.receive', () => this.receive(index, e.data)); // e.data: the structured-clone read happens here
-      w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message} (${String(e.filename ?? '').split('/').pop()}:${e.lineno}:${e.colno})`); };
-      w.onmessageerror = () => diagHook.event?.('worker-messageerror', { slot: index });
-      // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
-      slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
-      w.postMessage({ t: 'init', key: remote.key, nocache, socket, store: !!remote.store, lowMemory: budget.lowMemory, lean: budget.leanLevel } satisfies ToWorker);
-      this.slots.push(slot);
-    }
+    const slot: Slot = { w, busy: 0, tex: 0, broken: false, heard: 0 }, index = this.slots.length;
+    w.onmessage = (e: MessageEvent<FromWorker>) => time('pool.receive', () => this.receive(index, e.data)); // e.data: the structured-clone read happens here
+    w.onerror = e => { e.preventDefault?.(); this.fail(index, `scene worker failed: ${e.message} (${String(e.filename ?? '').split('/').pop()}:${e.lineno}:${e.colno})`); };
+    w.onmessageerror = () => diagHook.event?.('worker-messageerror', { slot: index });
+    // a worker whose script never starts (seen in WebKit: a second page of the same context got no running workers) must not hold builds
+    slot.watchdog = setTimeout(() => { if (!slot.alive) this.fail(index, 'scene worker did not start'); }, 8000);
+    w.postMessage({ t: 'init', key: this.remote.key, nocache, socket: this.socket, store: !!this.remote.store, lowMemory: budget.lowMemory, lean: budget.leanLevel } satisfies ToWorker);
+    this.slots.push(slot);
   }
   get size() { return this.slots.filter(s => !s.broken).length; }
-  /** Retires a worker: its build is rejected (the renderer meshes it on the main thread), other waits settle, later work goes elsewhere. */
+  /** dead workers replaced per page load at most (each may hold its memory until the page closes) */
+  static maxReplacements = 3;
+  /** Retires a worker: its build is rejected (the renderer meshes it on the main thread), other waits settle, later work goes to the others or its replacement. */
   private fail(index: number, why: string) {
     const slot = this.slots[index]; if (!slot || slot.broken) return;
     slot.broken = true; clearTimeout(slot.watchdog); console.warn(why); diagHook.event?.('worker-fail', { slot: index, why });
     slot.w.onmessage = null; // not terminated: terminating a worker stuck inside WebKit can block the page thread; it is simply dropped
+    // one that ran before gets a successor, or every later square would be meshed on the main thread; one that never started would not start now either
+    // (before the waits settle: each settled one dispatches the next build)
+    if (slot.alive && this.stats.replaced < ScenePool.maxReplacements) try { const w = this.spare(); this.stats.replaced++; this.start(w); } catch (e) { console.warn('scene worker not replaced', e); }
     for (const [id, x] of this.waits) if (x.slot === index) { this.waits.delete(id); x.reject(new Error(why)); }
     for (const x of this.unzipWaits.values()) x.reject(new Error(why)); this.unzipWaits.clear(); // callers decompress themselves
     for (const r of this.texWaits.values()) r(null); this.texWaits.clear();
     this.dispatch();
   }
-  /** a build that takes longer than this (ms) retires its worker (fallback: main thread); a cold square under heavy machine load takes ~2-3 s */
+  /**
+   * After this long (ms) a build is overdue: its worker is asked for a sign of life and retired without one (a cold square under heavy machine
+   * load takes ~2-3 s). A worker that answers is waiting for data (a lost connection costs it 8 s + 15 s) and keeps the build until `buildLimitMs`.
+   */
   static buildTimeoutMs = 15000;
+  static buildLimitMs = 60000;
+  static answerMs = 3000;
+  private watch(index: number, id: number, since: number) {
+    const slot = this.slots[index]; clearTimeout(slot.watchdog);
+    slot.watchdog = setTimeout(() => {
+      if (!this.waits.has(id) || slot.broken) return;
+      if (performance.now() - since >= ScenePool.buildLimitMs) { this.fail(index, 'scene worker build timed out'); return; }
+      const asked = performance.now(); slot.w.postMessage({ t: 'probe', quiet: true } satisfies ToWorker);
+      slot.watchdog = setTimeout(() => {
+        if (!this.waits.has(id) || slot.broken) return;
+        if (slot.heard >= asked) this.watch(index, id, since); else this.fail(index, 'scene worker build timed out, the worker does not answer');
+      }, ScenePool.answerMs);
+    }, ScenePool.buildTimeoutMs);
+  }
   /** A renderer's id in the workers; `onMesh` receives the loc meshes its picking entries reference. */
   client(onMesh: (key: string, mesh: LocMesh) => void): number { const id = ++this.nextClient; this.meshSinks.set(id, onMesh); return id; }
   dispose(client: number) { this.meshSinks.delete(client); this.broadcast({ t: 'dispose', client }); }
@@ -85,7 +108,7 @@ export class ScenePool {
       slot.busy++;
       this.waits.set(id, { resolve: r => { slot.busy--; job.resolve(r); this.dispatch(); }, reject: e => { slot.busy--; job.reject(e); this.dispatch(); }, slot: slotIndex });
       slot.w.postMessage({ t: 'build', id, client: job.client, sx: job.sx, sy: job.sy, level: job.level, state: job.state } satisfies ToWorker);
-      clearTimeout(slot.watchdog); slot.watchdog = setTimeout(() => { if (this.waits.has(id)) this.fail(slotIndex, 'scene worker build timed out'); }, ScenePool.buildTimeoutMs);
+      this.watch(slotIndex, id, performance.now());
     }
   }
   private texWaits = new Map<number, (a: Int32Array | null) => void>();
@@ -128,7 +151,7 @@ export class ScenePool {
   recycle(slot: number, buf: ArrayBufferLike) { const s = this.slots[slot]; if (s && !s.broken && buf instanceof ArrayBuffer && buf.byteLength) s.w.postMessage({ t: 'recycle', buf } satisfies ToWorker, [buf]); }
 
   private receive(slot: number, m: FromWorker) {
-    const sl = this.slots[slot];
+    const sl = this.slots[slot]; sl.heard = performance.now();
     if (!sl.alive) { sl.alive = true; if (!sl.busy) clearTimeout(sl.watchdog); this.dispatch(); }
     if (m.t === 'hello' || m.t === 'storage') return; // storage answers go to the store's own listener
     if (m.t === 'sget') {
@@ -137,7 +160,7 @@ export class ScenePool {
       return;
     }
     if (m.t === 'sput') { this.remote.store?.put(m.archive, m.group, m.crc, m.raw, m.version); return; }
-    if (m.t === 'probe') { const w = this.memWaits.get(slot); if (m.info.quiet && w) { this.memWaits.delete(slot); w(m.info); } else console.warn('scene worker probe', slot, JSON.stringify(m.info)); return; }
+    if (m.t === 'probe') { const w = this.memWaits.get(slot); if (m.info.quiet) { this.memWaits.delete(slot); w?.(m.info); } else console.warn('scene worker probe', slot, JSON.stringify(m.info)); return; }
     if (m.t === 'raw') {
       this.stats.raw++;
       const w = this.slots[slot].w;
@@ -166,14 +189,12 @@ export function scenePool(remote: { source: GroupSource; key: PublicKey; store?:
     if (typeof location !== 'undefined' && /[?&]noworkers(=|&|$)/.test(location.search)) return undefined;
     const forced = typeof location !== 'undefined' ? Number(/[?&]workers=(\d+)/.exec(location.search)?.[1] ?? NaN) : NaN;
     if (forced === 0) return undefined;
-    // WebKit (JavaScriptCore): with two or more worker VMs the page intermittently deadlocks for good: every thread's GC waits in
-    // JITWorklist::suspendAllThreads (macOS `sample` of a hung page, tests/world-entry-loop.ts SAMPLE=1: ~1 in 10 entries with 2 or 4
-    // workers, 0 in 45 with one). One worker there; Chromium / Firefox get hardwareConcurrency - 1 (at most 4).
-    // That one also hosts the persistent storage (src/workers/shared.ts): a separate storage worker brought the deadlock back.
+    // WebKit: one worker, which also hosts the persistent storage (src/workers/shared.ts). Chosen when pages hung more often with more workers;
+    // the cause was ReadableStreamDefaultReader.releaseLock() in the gzip decoder (docs/RENDERER.md, "WebKit hang"), any thread could hit it.
     const webkit = isWebKit();
     const n = forced > 0 ? Math.min(8, forced) : webkit ? 1 : Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
     const socket = typeof location !== 'undefined' && !/[?&]noworkersocket(=|&|$)/.test(location.search) ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket` : undefined; // main.ts' relay
-    const pool = shared = new ScenePool(remote, n, () => webkit && n === 1 ? sharedSceneWorker() : createSceneWorker(), socket);
+    const pool = shared = new ScenePool(remote, n, () => webkit && n === 1 ? sharedSceneWorker() : createSceneWorker(), socket, createSceneWorker);
     memoryHooks.workers = () => pool.memory(); memoryHooks.vertexPool = vertexPoolStats;
     setBzip2Offload((payload, length) => pool.size ? pool.bunzip2(payload, length) : Promise.reject(new Error('no scene worker')));
   } catch (e) { console.warn('scene workers unavailable, meshing on the main thread', e); shared = null; }

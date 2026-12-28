@@ -2,7 +2,7 @@
  * Storage host (worker side): owns the persistent Jagex store (jagex-store.ts) in OPFS (`.2010scape/`) or in a folder the user picked, because OPFS
  * synchronous access handles exist only in dedicated workers. The page talks to it by message (src/cache/store.ts). Reads strip and check
  * the revision trailer; every failure answers "missing" so the game falls back to the network and never breaks. It runs in its own worker
- * (storage-worker.ts) or, on WebKit, inside the scene worker (src/workers/scene-worker.ts): a second worker VM there deadlocks the page.
+ * (storage-worker.ts) or, on WebKit, inside the scene worker (src/workers/scene-worker.ts, see src/workers/shared.ts).
  */
 import { JagexStore, stripRevision, withRevision, type FileProvider } from './jagex-store.ts';
 import { opfsRoot, opfsProvider, fsaProvider, type DirHandle } from './rafs.ts';

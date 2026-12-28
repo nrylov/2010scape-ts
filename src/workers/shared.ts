@@ -1,7 +1,7 @@
 /**
- * WebKit runs one worker VM per page: with two (the scene worker plus the OPFS storage worker) JavaScriptCore's garbage collector deadlocks
- * for good every few page loads (every thread waits in JITWorklist::suspendAllThreads; tests/boot-loop.ts: 3 of 10 boots hung). The scene
- * worker therefore also hosts the storage (src/cache/storage-host.ts) there; other engines keep a dedicated storage worker.
+ * WebKit runs one worker per page: the scene worker also hosts the storage (src/cache/storage-host.ts); other engines keep a dedicated
+ * storage worker. Introduced against page hangs (tests/boot-loop.ts: 3 of 10 boots with two workers) whose cause turned out to be the gzip
+ * decoder's releaseLock() (docs/RENDERER.md, "WebKit hang"); kept, one worker also needs less memory on phones.
  */
 import type { StorageIn, StorageOut } from '../cache/storage-wire.ts';
 import type { StorageTransport } from '../cache/store.ts';

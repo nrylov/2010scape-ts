@@ -33,26 +33,21 @@ export async function decodeContainer(raw: Uint8Array): Promise<Uint8Array> {
 
 async function gunzipBounded(payload: Uint8Array, expectedLength: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') throw new Error('Browser gzip decompression is unavailable');
-  // Not Blob.stream(): headed WebKit loads it through an internal blob: URL and intermittently rejects with 'Cannot load blob: ... due to access control checks'.
-  const copy = new Uint8Array(payload);
-  const source = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { c.enqueue(copy); c.close(); } });
-  const stream = source.pipeThrough(new DecompressionStream('gzip'));
-  const reader = stream.getReader();
+  // Never call reader.releaseLock() (nor pipeThrough / Blob.stream()) here. WebKit's releaseLock() creates a TypeError while it holds the reader's
+  // internal lock; when that allocation starts a garbage collection, the collector waits for the same lock and the thread is stuck for good,
+  // and every other thread of the page at its next collection (docs/RENDERER.md, "WebKit hang"). The stream is dropped as a whole instead.
+  const { readable, writable } = new DecompressionStream('gzip');
+  const writer = writable.getWriter(), reader = readable.getReader();
+  const ignore = () => {}; // a corrupt payload also rejects the read below
+  writer.write(new Uint8Array(payload)).catch(ignore); writer.close().catch(ignore); writer.closed.catch(ignore); reader.closed.catch(ignore);
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > MAX_OUTPUT || total > expectedLength) {
-        await reader.cancel('Cache decompression output limit exceeded');
-        throw new Error('Gzip output exceeds declared cache length');
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_OUTPUT || total > expectedLength) throw new Error('Gzip output exceeds declared cache length'); // unread, the stream stops by itself
+    chunks.push(value);
   }
   if (total !== expectedLength) throw new Error(`Gzip length mismatch: ${total} != ${expectedLength}`);
   const output = new Uint8Array(total);
