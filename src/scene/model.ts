@@ -103,6 +103,7 @@ function decodeOld(data: Uint8Array): DecodedModel {
     x[i] = px; y[i] = py; z[i] = pz;
   }
 
+  const facePriorities = new Int8Array(faces);
   const colorReader = new Reader(data, colors, colors + faces * 2);
   const priorityReader = new Reader(data, priorities, priorities + (priorityFlag === 255 ? faces : 0));
   const alphaReader = new Reader(data, alphas, alphas + (hasAlpha ? faces : 0));
@@ -122,7 +123,7 @@ function decodeOld(data: Uint8Array): DecodedModel {
       if (flag & 1) faceRender![i] = 1;
       if (flag & 2) { faceTextures![i] = faceColors[i]; faceTexCoords![i] = flag >> 2; faceColors[i] = 127; }
     }
-    if (priorityFlag === 255) priorityReader.i8();
+    facePriorities[i] = priorityFlag === 255 ? priorityReader.i8() : priorityFlag;
     if (hasFaceSkin) faceSkinValues![i] = faceSkinReader.u8();
     if (hasAlpha) faceAlpha![i] = alphaReader.i8();
   }
@@ -145,7 +146,7 @@ function decodeOld(data: Uint8Array): DecodedModel {
   const tr = new Reader(data, texTriangles, texTriangles + texCount * 6);
   for (let i = 0; i < texCount; i++) { texP[i] = tr.u16(); texM[i] = tr.u16(); texN[i] = tr.u16(); }
   const texMaps: TextureMapping[] = Array.from({ length: texCount }, (_, i) => ({ type: 0, a: texP[i], b: texM[i], c: texN[i], j: 0, w: 0, v: 0, rotation: 0, orientation: 0, offset: 0, u: 0, cc: 0 }));
-  return { x, y, z, a, b, c, colors: faceColors, texCoords: faceTexCoords, texP, texM, texN, texMaps, renderTypes: faceRender, ...(faceAlpha ? { alphas: faceAlpha } : {}), ...(faceTextures ? { textures: faceTextures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
+  return { x, y, z, a, b, c, colors: faceColors, texCoords: faceTexCoords, texP, texM, texN, texMaps, renderTypes: faceRender, priorities: facePriorities, ...(faceAlpha ? { alphas: faceAlpha } : {}), ...(faceTextures ? { textures: faceTextures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
 }
 
 function validateIndices(a: Int32Array, b: Int32Array, c: Int32Array, vertices: number) {
@@ -364,6 +365,8 @@ function decodeType1(data: Uint8Array): DecodedModel {
     px += f & 1 ? xr.smart() : 0; py += f & 2 ? yr.smart() : 0; pz += f & 4 ? zr.smart() : 0;
     x[i] = px; y[i] = py; z[i] = pz;
   }
+  const facePriorities = new Int8Array(faces).fill(modelPriority === 255 ? 0 : modelPriority);
+  if (modelPriority === 255) facePriorities.set(new Int8Array(data.buffer, data.byteOffset + priorities, faces));
   const colorsReader = new Reader(data, faceColors, faceColors + faces * 2);
   const alphaReader = new Reader(data, alphas, alphas + (hasAlpha ? faces : 0));
   const materialReader = new Reader(data, materials, materials + (hasFaceTextures ? faces * 2 : 0));
@@ -408,7 +411,7 @@ function decodeType1(data: Uint8Array): DecodedModel {
   const faceUv = projected?.uv, degenerateUv = projected?.degenerate.length ? projected.degenerate : undefined;
   if (faceUv) for (let i = 0; i < faces; i++) if (!Number.isNaN(faceUv[i * 6]) && texCoordsOut) texCoordsOut[i] = -1;
   if (version >= 13) for (let i = 0; i < vertices; i++) { x[i] >>= 2; y[i] >>= 2; z[i] >>= 2; }
-  return { x, y, z, a, b, c, colors, ...(emitters?.length ? { emitters } : {}), ...(fields?.length ? { fields } : {}), texCoords: texCoordsOut, texP, texM, texN, texMaps, ...(faceUv ? { faceUv } : {}), ...(degenerateUv ? { degenerateUv } : {}), renderTypes: renderOut, ...(alphasOut ? { alphas: alphasOut } : {}), ...(textures ? { textures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
+  return { x, y, z, a, b, c, colors, ...(emitters?.length ? { emitters } : {}), ...(fields?.length ? { fields } : {}), texCoords: texCoordsOut, texP, texM, texN, texMaps, ...(faceUv ? { faceUv } : {}), ...(degenerateUv ? { degenerateUv } : {}), renderTypes: renderOut, priorities: facePriorities, ...(alphasOut ? { alphas: alphasOut } : {}), ...(textures ? { textures } : {}), ...(faceSkinValues ? { faceSkins: faceSkinValues } : {}), ...(vertexSkinValues ? { vertexSkins: vertexSkinValues } : {}) };
 }
 
 /** Decode the revision-623 legacy and Type 1 cache model geometry subset. */

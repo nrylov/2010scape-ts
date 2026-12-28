@@ -348,7 +348,7 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
   const x = new Int32Array(vertices), y = new Int32Array(vertices), z = new Int32Array(vertices);
   const a = new Int32Array(faces), b = new Int32Array(faces), c = new Int32Array(faces), colors = new Uint16Array(faces);
   const alphas = new Int8Array(faces), textures = new Int16Array(faces).fill(-1), texCoords = new Int8Array(faces).fill(-1), renderTypes = new Int8Array(faces);
-  const vertexSkins = new Uint8Array(vertices).fill(255), faceSkins = new Uint8Array(faces).fill(255);
+  const vertexSkins = new Uint8Array(vertices).fill(255), faceSkins = new Uint8Array(faces).fill(255), priorities = new Int8Array(faces);
   const texP: number[] = [], texM: number[] = [], texN: number[] = [];
   let faceUv: Float32Array | undefined;
   let vertexAt = 0, faceAt = 0;
@@ -369,10 +369,11 @@ function mergeModels(parts: readonly DecodedModel[]): DecodedModel {
     if (part.renderTypes) renderTypes.set(part.renderTypes, faceAt);
     if (part.vertexSkins) vertexSkins.set(part.vertexSkins as Uint8Array, vertexAt);
     if (part.faceSkins) faceSkins.set(part.faceSkins as Uint8Array, faceAt);
+    if (part.priorities) priorities.set(part.priorities, faceAt);
     if (part.texP) for (let i = 0; i < part.texP.length; i++) { texP.push(part.texP[i] + vertexAt); texM.push(part.texM![i] + vertexAt); texN.push(part.texN![i] + vertexAt); }
     vertexAt += part.x.length; faceAt += part.a.length;
   }
-  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, ...(faceUv ? { faceUv } : {}), ...(emitters.length ? { emitters } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
+  return { x, y, z, a, b, c, colors, alphas, textures, texCoords, renderTypes, vertexSkins, faceSkins, priorities, ...(faceUv ? { faceUv } : {}), ...(emitters.length ? { emitters } : {}), texP: Uint16Array.from(texP), texM: Uint16Array.from(texM), texN: Uint16Array.from(texN) };
 }
 
 function parsePairs(r: DataReader): [number, number][] {

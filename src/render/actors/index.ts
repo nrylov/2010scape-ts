@@ -12,6 +12,7 @@ import { VERTEX_STRIDE, VertexWriter } from '../../scene/mesh.ts';
 import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels, parseAppearance } from './defs.ts';
+import { faceOrder } from './faceOrder.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
 import type { Gait } from '../../audio/ambient.ts';
 import type { NpcType } from '../../defs/npc.ts';
@@ -62,6 +63,8 @@ interface Gpu {
   labels: number[][]; pose: { x: Int32Array; y: Int32Array; z: Int32Array }; posedKey: number;
   /** face drawn at each corner triple (opaque faces first, then blended) */
   faceOf: Int32Array;
+  /** faces drawn blended when unanimated; `prio` = element buffer in the original's all-faces priority order (built on the first transparency animation) */
+  opaqueFaces: number; prio?: WebGLBuffer;
   /** face transparency animated by the current frame (client daa.a type 5: teleports fade the player out, NPC spawn / despawn fades); while set,
    *  the whole face range is drawn in both passes (the world shader keeps alpha >= 0.999 in pass 0 only and the rest in pass 1) */
   ap?: AlphaPose; alphaLive?: boolean;
@@ -297,12 +300,14 @@ export class ActorSystem {
     const w = new VertexWriter();
     const opaque: number[] = [], blended: number[] = [];
     for (let f = 0; f < lit.faces; f++) (lit.alpha[f] < 255 ? blended : opaque).push(f);
-    for (const f of [...opaque, ...blended]) for (let k = 0; k < 3; k++) {
+    // draw order of the original's model (faceOrder.ts): material groups, blended faces last by priority
+    const blend = (f: number) => lit.alpha[f] < 255;
+    const order = faceOrder([...opaque, ...blended], blend, mesh.textures, mesh.priorities, this.materials);
+    for (const f of order) for (let k = 0; k < 3; k++) {
       const i = f * 3 + k;
       w.vertex(lit.x[i], -lit.y[i], -lit.z[i], lit.nx[i], -lit.ny[i], -lit.nz[i], lit.unlit[i], lit.baked[i], lit.alpha[f], 255, lit.u[i], lit.v[i], lit.material[f], 0);
     }
-    // corner order after the opaque/blended split
-    const order = [...opaque, ...blended];
+    // corner order after sorting
     const corner = new Int32Array(order.length * 3);
     order.forEach((f, o) => { for (let k = 0; k < 3; k++) corner[o * 3 + k] = lit.corner[f * 3 + k]; });
     lit.corner = corner;
@@ -323,7 +328,7 @@ export class ActorSystem {
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 24);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.UNSIGNED_SHORT, false, S, 32);
     gl.bindVertexArray(null);
-    return { mesh, lit, data, vao, vbo, posVbo, pos, wantKey: -1, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order) };
+    return { mesh, lit, data, vao, vbo, posVbo, pos, wantKey: -1, vertexCount: w.count, opaqueCount: opaque.length * 3, labels: skinLabels(mesh), pose: { x: new Int32Array(mesh.x.length), y: new Int32Array(mesh.y.length), z: new Int32Array(mesh.z.length) }, posedKey: -1, faceOf: Int32Array.from(order), opaqueFaces: opaque.length };
   }
 
   /** NPC render animation: NPC opcode 127 (623 stores it there), else `override`; missing sets leave the legacy stand / walk sequences. */
@@ -331,7 +336,17 @@ export class ActorSystem {
     return await this.anims.basFor(n.renderAnim >= 0 ? n.renderAnim : override) ?? { ...NO_BAS, idle: n.standSeq, walk: n.walkSeq };
   }
 
-  private freeGpu(g: Gpu) { this.gl.deleteVertexArray(g.vao); this.gl.deleteBuffer(g.vbo); this.gl.deleteBuffer(g.posVbo); }
+  /** Element order for a transparency-animated model: the original builds it with flag 0x100, so every face is sorted by priority. */
+  private priorityIndices(g: Gpu) {
+    const gl = this.gl, fo = g.faceOf, at = new Int32Array(g.mesh.a.length);
+    for (let o = 0; o < fo.length; o++) at[fo[o]] = o;
+    const order = faceOrder([...fo].sort((a, b) => a - b), f => at[f] >= g.opaqueFaces, g.mesh.textures, g.mesh.priorities, this.materials, true);
+    const idx = new Uint32Array(order.length * 3);
+    order.forEach((f, i) => { for (let k = 0; k < 3; k++) idx[i * 3 + k] = at[f] * 3 + k; });
+    g.prio = gl.createBuffer()!;
+    gl.bindVertexArray(g.vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.prio); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW); gl.bindVertexArray(null);
+  }
+  private freeGpu(g: Gpu) { if (g.prio) this.gl.deleteBuffer(g.prio); this.gl.deleteVertexArray(g.vao); this.gl.deleteBuffer(g.vbo); this.gl.deleteBuffer(g.posVbo); }
   /** CPU pose of the wanted frame into `pose` / `pos` (the integer poseModel result every path uses). */
   private poseNow(g: Gpu, ap?: AlphaPose) {
     poseModel(g.mesh, g.wantFrame!, g.labels, g.pose, ap, g.wantMerge);
@@ -466,6 +481,7 @@ export class ActorSystem {
           continue;
         }
         this.poseNow(gpu, alphaFrame ? gpu.ap : undefined);
+        if (alphaFrame && !gpu.prio && gpu.mesh.priorities) this.priorityIndices(gpu);
         gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posVbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.pos); bindPositions(gl, gpu.vao, gpu.posVbo);
         this.writeAlpha(gpu, alphaFrame ? gpu.ap!.alpha : gpu.ap!.base); gpu.alphaLive = alphaFrame;
         this.stats.uploads++;
@@ -487,7 +503,8 @@ export class ActorSystem {
       setModel(wx, ground, -wz, e.yaw);
       gl.bindVertexArray(g.vao);
       const op = g.opaqueCount;
-      if (g.alphaLive) gl.drawArrays(gl.TRIANGLES, 0, g.vertexCount);
+      if (g.alphaLive && g.prio) gl.drawElements(gl.TRIANGLES, g.vertexCount, gl.UNSIGNED_INT, 0);
+      else if (g.alphaLive) gl.drawArrays(gl.TRIANGLES, 0, g.vertexCount);
       else if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
       else if (pass === 1 && g.vertexCount > op) gl.drawArrays(gl.TRIANGLES, op, g.vertexCount - op);
     }
