@@ -61,7 +61,7 @@ async function build(m: Extract<ToWorker, { t: 'build' }>) {
   if (s.key) c.keys.set(sq, s.key); else c.keys.delete(sq);
   c.vars = { varps: s.varps, varbits: s.varbits };
   if (s.materials && !d.options.materials) d.options.materials = await (c.materials ??= cache.files(26, 0).then(f => MaterialTable.decode(f.get(0)!)).catch(() => undefined));
-  d.shadows = s.shadows; d.underwaterScene = s.underwaterScene; d.shadowLight = s.shadowLight;
+  d.shadows = s.shadows; d.groundDecor = s.groundDecor; d.underwaterScene = s.underwaterScene; d.shadowLight = s.shadowLight;
   d.animForce.clear(); for (const f of s.animForce) d.animForce.add(f);
   d.setLiveEntries(m.sx, m.sy, s.live);
   d.setDynamicInputs(s.dyn, m.sx, m.sy); d.borderInput = s.border;

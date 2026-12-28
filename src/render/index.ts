@@ -315,7 +315,7 @@ export class SceneRenderer {
     if (level === 0) await d.ensureWaterTable();
     const seq = this.patchSeq; // changes asked for up to here are in the live locs read next
     const state: BuildState = { key: d.placementKeys.has(sq) ? d.placementKeys.get(sq) : d.options.keys?.get(sq), live: d.liveEntries(sx, sy), border: await d.borderOccluders(sx, sy), dyn: d.dynamicInputs(sx, sy), varps: vars?.varps ?? new Map(), varbits: vars?.varbits ?? new Map(),
-      animForce: [...d.animForce], shadows: d.shadows, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
+      animForce: [...d.animForce], shadows: d.shadows, groundDecor: d.groundDecor, underwaterScene: d.underwaterScene, shadowLight: d.shadowLight, materials: !!d.options.materials };
     const t0 = performance.now();
     const { result: r, slot } = await this.pool!.build(this.poolClient, sx, sy, level, state);
     const t1 = performance.now(), ws = this.workerStats; ws.builds++; ws.buildMs += t1 - t0; ws.workerMs += r.ms; ws.ioMs += r.ioMs ?? 0;
@@ -797,7 +797,7 @@ export class SceneRenderer {
     gl.uniform1i(u.u_pass, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     drawCells(va);
-    this.actors.draw(1, setModel);
+    this.actors.draw(1, setModel, this.quality === 'high'); // with the character shadows
     this.fx()?.draw(1, setModel);
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);

@@ -14,6 +14,7 @@ import type { TextureAtlas } from '../textures.ts';
 import { ActorModels, parseAppearance } from './defs.ts';
 import { faceOrder } from './faceOrder.ts';
 import { budget } from '../budget.ts';
+import { PLAYER_SHADOW, shadowMesh, type ShadowStyle } from './shadow.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
 import type { Gait } from '../../audio/ambient.ts';
 import type { NpcType } from '../../defs/npc.ts';
@@ -77,7 +78,9 @@ interface Entry {
   key: string | undefined;
   /** bumped on every appearance change: late loads of an older appearance are discarded */
   gen: number;
-  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; tilt?: { w: number; d: number; pitch: number; roll: number }; stackBb?: boolean; stackC?: boolean; stackL?: boolean };
+  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; tilt?: { w: number; d: number; pitch: number; roll: number }; stackBb?: boolean; stackC?: boolean; stackL?: boolean; shadow?: ShadowStyle | null };
+  /** character shadow, built the first time it is drawn (null: not yet) */
+  shadow?: Gpu | null;
   /** stacked-tile rule (client.a/j/h): drawn last frame (client ib = false) / hidden this frame */
   shown?: boolean; hidden?: boolean;
   /** model drawn now: `baseGpu`, or a sequence hand-override variant of it */
@@ -253,6 +256,9 @@ export class ActorSystem {
   }
 
   private tweenSerial = 0;
+  /** options 'Character shadows' (6010) and 'Idle animations' (6029: 0 few, 1 many, 2 all) */
+  characterShadows = false;
+  idleAnimations = 1;
   /** Frame `frame` of the sequence, `t` of its cycles towards frame `next` (-1: as it is). */
   private tweened(s: Seq, frame: number, next: number, t: number): Frame | undefined {
     const cur = this.anims.frame(s.frameIds[frame]), to = next < 0 ? undefined : this.anims.frame(s.frameIds[next]);
@@ -267,6 +273,7 @@ export class ActorSystem {
     try {
       const a = e.input;
       let mesh: DecodedModel, size = 1, bas: Bas, turnSpeed = 256, slowTurns = true, flags: { stackBb: boolean; stackC: boolean; stackL: boolean } | undefined;
+      let shadow: ShadowStyle | null = null;
       // the movement set's sequences load beside the model, not after it (basFor / ensure are cached: awaited again below)
       const warm = (renderAnim: number) => { if (renderAnim >= 0) void this.anims.basFor(renderAnim).then(b => b && Promise.all(basSeqs(b).map(s => this.anims.ensure(s)))).catch(() => {}); };
       if (a.kind === 'player') {
@@ -276,6 +283,7 @@ export class ActorSystem {
         if (p.npcId !== undefined) { const n = await this.models.npc(p.npcId); size = n.size; bas = await this.npcBas(n, p.renderAnim); }
         else bas = await this.anims.basFor(p.renderAnim) ?? { ...NO_BAS, idle: 808, walk: 819, run: 824 };
         e.bars = { hp: bas.hpBar, timer: bas.timerBar, height: bas.height };
+        shadow = p.npcId !== undefined ? (await this.models.npc(p.npcId)).shadow ?? null : PLAYER_SHADOW;
       } else {
         const res = await this.models.resolveNpcId(a.npcId!, this.vars);
         if (!this.alive(e, gen)) return;
@@ -283,7 +291,7 @@ export class ActorSystem {
         if (res.id < 0) { this.freeModels(e); e.ready = false; e.failed = true; e.headIcon = e.bars = undefined; return; } // invisible form
         void this.models.npcType(res.id).then(t => warm(t.renderAnim), () => {});
         const n = await this.models.npc(res.id);
-        mesh = n.mesh; size = n.size; turnSpeed = n.turnSpeed << 3; slowTurns = n.rotates; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL };
+        mesh = n.mesh; size = n.size; turnSpeed = n.turnSpeed << 3; slowTurns = n.rotates; e.headIcon = n.headIcon; flags = { stackBb: n.stackBb, stackC: n.stackC, stackL: n.stackL }; shadow = n.shadow ?? null;
         bas = await this.npcBas(n);
         e.bars = { hp: n.hpBarSprite !== undefined && n.hpBarSprite !== -1 ? n.hpBarSprite : bas.hpBar, timer: n.timerBarSprite !== undefined && n.timerBarSprite !== -1 ? n.timerBarSprite : bas.timerBar, height: bas.height };
       }
@@ -294,7 +302,7 @@ export class ActorSystem {
       if (!this.alive(e, gen)) { this.freeGpu(gpu); return; }
       this.freeModels(e);
       const mo = e.motion; mo.setSize(size); mo.turnSpeed = turnSpeed; mo.slowTurns = slowTurns; mo.setBas(bas);
-      Object.assign(e, { models: { mesh, size, idle: bas.idle, walk: bas.walk, run: bas.run, ...(bas.tiltW || bas.tiltD ? { tilt: { w: bas.tiltW, d: bas.tiltD, pitch: bas.tiltPitch, roll: bas.tiltRoll } } : {}), ...flags }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
+      Object.assign(e, { models: { mesh, size, idle: bas.idle, walk: bas.walk, run: bas.run, shadow: bas.noShadow ? null : shadow, ...(bas.tiltW || bas.tiltD ? { tilt: { w: bas.tiltW, d: bas.tiltD, pitch: bas.tiltPitch, roll: bas.tiltRoll } } : {}), ...flags }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
     } catch (err) {
       console.warn('actor load failed', e.input.id, err);
       if (this.alive(e, gen) && !e.ready) e.failed = true; // a failed appearance update keeps the previous model
@@ -399,6 +407,8 @@ export class ActorSystem {
     if (e.baseGpu) this.freeGpu(e.baseGpu);
     for (const v of e.variants.values()) if (v && v !== e.baseGpu) this.freeGpu(v);
     e.variants = new Map(); e.gpu = e.baseGpu = undefined;
+    if (e.shadow) this.freeGpu(e.shadow);
+    e.shadow = undefined;
   }
   private freeEntry(e: Entry) { e.gen++; this.freeModels(e); }
 
@@ -454,7 +464,10 @@ export class ActorSystem {
   update(now: number, focus?: { x: number; y: number; r: number }) {
     this.advance(now);
     const part = Math.min(1, Math.max(0, now / CYCLE_MS - this.cycle));
-    let ready = 0;
+    let ready = 0, players = 0;
+    for (const e of this.entries.values()) if (e.input.kind === 'player') players++;
+    // option 'Idle animations' (client.a()): few / many stop standing players animating once more than 50 / 200 are around
+    const stillIdle = this.idleAnimations === 0 && players > 50 || this.idleAnimations === 1 && players > 200;
     for (const e of this.entries.values()) {
       const mo = e.motion, half = mo.size * 256;
       e.x = (mo.prevR + (mo.r - mo.prevR) * part - half) / 512; e.y = (mo.prevS + (mo.s - mo.prevS) * part - half) / 512;
@@ -464,7 +477,7 @@ export class ActorSystem {
       ready++;
       // Shown (client rda / kfa.a): the action, unless delayed or suspended by movement, and the render sequence; a stand sequence gives way
       // to the action, any other is combined with it through the action's interleave mask (without one the action replaces it).
-      const act = mo.acting ? this.seqOf(mo.action) : null, base = mo.seq !== -1 && !(mo.idle && act) ? this.seqOf(mo.seq) : null;
+      const act = mo.acting ? this.seqOf(mo.action) : null, base = mo.seq !== -1 && !(mo.idle && (act || stillIdle && e.input.kind === 'player')) ? this.seqOf(mo.seq) : null;
       const seq = act ?? base;
       if (!seq) { e.seqKey = ''; e.lastFrame = -1; if (e.gpu?.wantFrame) this.unpose(e.gpu); continue; } // no stand sequence at all: the model as it is, not the last frame shown
       const seqId = act ? mo.action : mo.seq, frame = act ? mo.actionFrame : mo.frame < seq.frameIds.length ? mo.frame : 0;
@@ -534,8 +547,9 @@ export class ActorSystem {
   private readonly tiltOut = { pitch: 0, roll: 0, lift: 0 };
 
   /** Draw all ready actors for one pass (0 = opaque faces, 1 = alpha-blended faces) with the world program bound. */
-  draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number, pitch?: number, roll?: number, lift?: number) => void) {
+  draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number, pitch?: number, roll?: number, lift?: number) => void, shadows = false) {
     const gl = this.gl; let tilted = false;
+    if (shadows && pass === 1 && this.characterShadows && !budget.lowMemory) tilted = this.drawShadows(setModel);
     for (const e of this.entries.values()) {
       const g = e.gpu; if (!e.ready || !g || e.hidden) continue;
       const size = e.models!.size;
@@ -553,6 +567,31 @@ export class ActorSystem {
     }
     if (tilted) setModel(0, 0, 0, 0); // what is drawn next is not an actor
     gl.bindVertexArray(null);
+  }
+
+  /** The translucent discs under the actors (shadow.ts), placed and tilted like them; returns whether the tilt uniform was left set. */
+  private drawShadows(setModel: (x: number, y: number, z: number, yaw: number, pitch?: number, roll?: number, lift?: number) => void): boolean {
+    const gl = this.gl; let tilted = false;
+    for (const e of this.entries.values()) {
+      const style = e.models?.shadow;
+      if (!e.ready || e.hidden || !style) continue;
+      if (e.shadow === undefined) this.loadShadow(e, style);
+      const g = e.shadow; if (!g) continue;
+      const size = e.models!.size, wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
+      const ground = -this.scene.groundHeight(wx, wz) + 2; // a little above the ground it would otherwise fight with
+      if (e.models!.tilt) { const t = this.tilt(e, wx, wz); setModel(wx, ground, -wz, e.yaw, t.pitch, t.roll, t.lift); tilted = true; }
+      else setModel(wx, ground, -wz, e.yaw);
+      gl.bindVertexArray(g.vao); gl.drawArrays(gl.TRIANGLES, 0, g.vertexCount);
+    }
+    return tilted;
+  }
+
+  private loadShadow(e: Entry, style: ShadowStyle) {
+    e.shadow = null;
+    const { mesh, size } = e.models!, gen = e.gen;
+    void this.build(shadowMesh(mesh, size, style)).then(g => {
+      if (this.alive(e, gen) && e.shadow === null) e.shadow = g; else this.freeGpu(g);
+    }).catch(err => console.warn('actor shadow failed', e.input.id, err));
   }
 
   /**

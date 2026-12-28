@@ -321,6 +321,16 @@ export class RegionStreamer {
     }
   }
 
+  /** An option that changes what is meshed (ground decoration) was switched: every loaded level again. */
+  remeshAll() {
+    for (const sq of this.known) for (let level = 0; level < 4; level++) {
+      const sx = sq >> 8, sy = sq & 255;
+      if (!this.scene.hasSquare(sx, sy, level) && !this.current.has(tkey(level, sx, sy))) continue;
+      this.forced.add(tkey(level, sx, sy)); this.enqueue({ kind: 'rebuild', sx, sy, level });
+    }
+    this.pump();
+  }
+
   // ---- queue ---------------------------------------------------------------------------------------------------
   private enqueue(t: Task) {
     const k = tkey(t.level, t.sx, t.sy), old = this.queue.get(k);

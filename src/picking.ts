@@ -1,3 +1,4 @@
+import { isInteractive } from './scene/defs.ts';
 import type { Session } from './game/session.ts';
 import type { SceneRenderer } from './render/index.ts';
 import type { Placement } from './scene/defs.ts';
@@ -19,7 +20,7 @@ export class EntityPicker {
 
   constructor(cache: SceneCache, private readonly scene: () => SceneRenderer | undefined, private readonly session: Session, varp: (id: number) => number = id => this.session.world.varps.get(id) ?? 0) {
     this.defs = new MenuDefs(cache as never, () => this.scene()?.data, varp, () => this.session.world.members, id => this.session.world.varbits?.get(id));
-    this.locBodies = new LocBodies(() => this.scene()?.data.pickLocs ?? new Map(), (x, z) => this.scene()?.data.groundHeight(x, z) ?? 0, id => { const t = this.defs.loc(id); return !!t && interactive(t); });
+    this.locBodies = new LocBodies(() => this.scene()?.data.pickLocs ?? new Map(), (x, z) => this.scene()?.data.groundHeight(x, z) ?? 0, id => { const t = this.defs.loc(id); return !!t && isInteractive(t); });
   }
 
   /** Load placements and loc types for a map square so loc menus are available synchronously. */
@@ -66,10 +67,4 @@ export class EntityPicker {
     if (w.x) add('self', { kind: 'self' });
     return out;
   }
-}
-
-/** fga.a(int): interact type q (explicit opcode 19, else 1 for a single type-10 model or any option) must be non-zero. */
-function interactive(t: import('./scene/defs.ts').LocType): boolean {
-  if (t.interactType !== -1) return t.interactType !== 0;
-  return (t.types?.length === 1 && t.types[0] === 10) || t.actions.some(Boolean);
 }

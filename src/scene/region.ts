@@ -10,7 +10,7 @@ import type { ReferenceTable } from '../cache/reference.ts';
 import { nameHash } from '../cache/reference.ts';
 import { INVALID_HSL, adjustOverlayLight, adjustUnderlayLight, hslPalette, mixHsl, packHsl, rgbToHsl } from './color.ts';
 import { decodeLocType, decodeOverlay, decodePlacements, decodeTerrain, decodeUnderlay, decodeUnderwaterTerrain, generatedHeight, tileIndex, DEFAULT_ENV,
-  type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay } from './defs.ts';
+  type LocType, type Overlay, type Placement, type RegionEnvironment, type Terrain, type Underlay, isInteractive } from './defs.ts';
 import { decodeModel, texMapIndex, type DecodedModel } from './model.ts';
 import { SceneReader } from './binary.ts';
 import { bilinearGround, boundsOf, makeContour, spec as contourSpec, type ContourHeights, type ContourSpec } from './contour.ts';
@@ -189,6 +189,8 @@ export class SceneData {
   private varbitDefs = new Map<number, Promise<{ varp: number; lsb: number; msb: number } | null>>();
   /** build the scenery-shadow coverage map per square (GL "scenery shadows"; the renderer enables it for the high preset) */
   shadows = true;
+  /** option 'Ground decoration' (6005): off leaves out floor decorations nobody can interact with (js.a, loc shape 22) */
+  groundDecor = true;
   /** sun direction used for the shadow projection (RS axes, the region lighting record's direction; default gba (-50,-60,-50) << 2) */
   shadowLight: [number, number, number] = [-200, -240, -200];
 
@@ -571,7 +573,7 @@ export class SceneData {
       const mesh = time('mesh.locMesh', () => this.locMesh(lt, modelType, rotation));
       draw.push({ p, lt, level, mesh, px, pz, py: centerHeight, modelType, rotation, contour: contourSpec(lt, this.contourHeights(hp), px, centerHeight, pz) });
     };
-    if (shape === 22) add(22, rot, tileCx, tileCz);
+    if (shape === 22) { if ((this.bedOf ?? this).groundDecor || base.lowClip || base.keepsDecoration || isInteractive(base)) add(22, rot, tileCx, tileCz); }
     else if (shape === 10 || shape === 11) {
       add(10, shape === 10 ? rot : rot + 4, p.x * TILE + sizeX * 64, p.y * TILE + sizeY * 64);
     } else if (shape >= 12) add(shape, rot, tileCx, tileCz);

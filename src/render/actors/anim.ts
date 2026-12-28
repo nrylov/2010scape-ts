@@ -24,7 +24,9 @@ export interface Base { count: number; types: number[]; labels: number[][]; }
 export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; /** per group: bit 0 no tween into this frame, bit 1 none out of it */ flags?: number[]; }
 /** Render animation (client `tl`, cache 2/32). `hpBar` / `timerBar` = sprite group ids (opcodes 43 / 44, tl.r / tl.j), `height` = overhead height override (opcode 45, tl.G); -1 = none.
  *  Back / left / right are relative to the body, cw / ccw is the turning sense; motion.ts chooses between them. */
-export interface Bas { idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number;
+export interface Bas {
+  /** opcode 53 (tl.T = false): actors with this set cast no character shadow */
+  noShadow?: boolean; idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number;
   crawl: number; crawlBack: number; crawlLeft: number; crawlRight: number; runBack: number; runLeft: number; runRight: number; walkBack: number; walkLeft: number; walkRight: number;
   standCcw: number; standCw: number; crawlCcw: number; crawlCw: number; runCcw: number; runCw: number; walkCcw: number; walkCw: number;
   /** op 29 / 30 (tl.c / X): turning acceleration and top speed (0 = the actor's turn speed); op 37 (tl.M): movement acceleration, -1 = constant speed */
@@ -52,7 +54,8 @@ export function decodeBas(data: Uint8Array): Bas {
     else if (op === 32 || op === 33 || op === 35 || op === 36) r.u16();
     else if (op === 52) { const n = r.u8(); for (let i = 0; i < n; i++) b.idles.push([r.u16(), r.u8()]); }
     else if (op === 55) r.take(3);
-    // op 53 is a flag; the client reads nothing for any other opcode
+    else if (op === 53) b.noShadow = true;
+    // the client reads nothing for any other opcode
   }
   return b;
 }

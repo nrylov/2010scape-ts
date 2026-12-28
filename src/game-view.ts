@@ -59,7 +59,7 @@ import { hiddenPlayer } from './game/world.ts';
 /** A DOM text field (plugin panel search, sidebar notes...) has the keyboard. */
 const isFormField = (t: EventTarget | null) => /^(input|textarea|select)$/i.test((t as HTMLElement | null)?.tagName ?? '');
 /** Preference getters that feed the renderer (src/render/options.ts). */
-const GRAPHICS_OPTION_KEYS: ReadonlySet<number> = new Set([6111, 6112, 6114, 6115, 6116, 6123, 6124, 6135]);
+const GRAPHICS_OPTION_KEYS: ReadonlySet<number> = new Set([6105, 6110, 6111, 6112, 6114, 6115, 6116, 6123, 6124, 6129, 6135]);
 /** In-world view: the original cache-driven game frame (interfaces + CS2) fed by the live session packets.
  *  Created as soon as the login is requested so no packet from the login burst is lost; shown once logged in. */
 export class GameView {
@@ -639,6 +639,8 @@ export class GameView {
     const scene = this.scene; if (!scene) return;
     const get = (g: number) => this.ui.commands.client.preference(g);
     scene.setOptions(graphicsOverrides(get, QUALITY_PRESETS.high)); scene.frameCap = frameCapFor(get(6135));
+    scene.actors.characterShadows = get(6110) === 1; scene.actors.idleAnimations = get(6129) ?? 1;
+    const decor = get(6105) !== 0; if (scene.data.groundDecor !== decor) { scene.data.groundDecor = decor; this.stream?.remeshAll(); }
     const detail = get(6123); scene.particles.detail = detail === 0 || detail === 1 ? detail : 2;
   }
   /** Switches the renderer preset at runtime (no reload) and remembers the choice. */

@@ -188,6 +188,8 @@ export interface LocType {
   seqId: number; transformVarbit: number; transformVarp: number; transforms: number[] | null; solid: boolean; nonSolidClip: boolean;
   /** Opcode 27 (fga.d = 1): as a floor decoration it blocks its tile. */
   lowClip?: boolean;
+  /** opcode 73 (fga.lb): kept when the ground decoration option is off */
+  keepsDecoration?: boolean;
   /** Opcode 74 (fga.o): left out of the client's route-finding flags. */
   breaksRoutes?: boolean;
   /** fga.Gb: casts a ground shadow in the GL scenery-shadow pass (default true, opcode 88 clears it; see ufa/rca constructors). */
@@ -259,7 +261,7 @@ export function decodeLocType(id: number, data: Uint8Array): LocType {
     else if (op === 65) t.scaleX = u16(); else if (op === 66) t.scaleY = u16(); else if (op === 67) t.scaleZ = u16();
     else if (op === 69) r.u8();
     else if (op === 70) t.offsetX = r.i16(); else if (op === 71) t.offsetY = r.i16(); else if (op === 72) t.offsetZ = r.i16();
-    else if (op === 73) { /* flag */ } else if (op === 74) t.breaksRoutes = true;
+    else if (op === 73) t.keepsDecoration = true; else if (op === 74) t.breaksRoutes = true;
     else if (op === 75) r.u8();
     else if (op === 77 || op === 92) {
       t.transformVarbit = u16(); if (t.transformVarbit === 65535) t.transformVarbit = -1;
@@ -312,4 +314,10 @@ export function decodePlacements(data: Uint8Array, squareX: number, squareY: num
       out.push({ id, x: squareX * 64 + ((tile >>> 6) & 63), y: squareY * 64 + (tile & 63), plane, shape: attr >>> 2, rotation: attr & 3 });
     }
   }
+}
+
+/** fga.a(int): interact type q (explicit opcode 19, else 1 for a single type-10 model or any option) must be non-zero. */
+export function isInteractive(t: Pick<LocType, 'interactType' | 'types' | 'actions'>): boolean {
+  if (t.interactType !== -1) return t.interactType !== 0;
+  return (t.types?.length === 1 && t.types[0] === 10) || t.actions.some(Boolean);
 }

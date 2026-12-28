@@ -24,6 +24,7 @@ export interface BuildState {
   varbits: ReadonlyMap<number, number>;
   animForce: string[];
   shadows: boolean;
+  groundDecor: boolean;
   underwaterScene: boolean;
   shadowLight: [number, number, number];
   materials: boolean;

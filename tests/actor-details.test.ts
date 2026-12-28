@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { decodeBas, tweenFrame, type Base, type Frame } from '../src/render/actors/anim.ts';
 import { ActorMotion, NO_BAS } from '../src/render/actors/motion.ts';
 import { decodeSpotAnim } from '../src/effects/defs.ts';
+import { PLAYER_SHADOW, shadowMesh } from '../src/render/actors/shadow.ts';
 import type { Seq } from '../src/render/actors/anim.ts';
 
 test('render animation opcodes 26 / 54 give the ground-tilt box and limits', () => {
@@ -33,4 +34,13 @@ test('spot animation opcode 10 holds the path while a precedence-0 sequence play
   expect(m.r).toBe(10 * 512 + 256);
   m.step(3, env);
   expect(m.r).toBeGreaterThan(10 * 512 + 256);
+});
+
+test('character shadow: three rings scaled to the footprint, transparency from the inner to the outer value', () => {
+  const m = shadowMesh({ x: Int32Array.from([-40, 40]), z: Int32Array.from([-20, 60]) }, 1, PLAYER_SHADOW);
+  expect([m.x.length, m.a.length]).toEqual([28, 45]);
+  expect([m.x[0], m.z[0]]).toEqual([0, 20]);
+  expect(Math.max(...m.z)).toBe(60); // outer ring: radius 128 = the half depth
+  expect([m.alphas![0] & 255, m.alphas![44] & 255]).toEqual([173, 226]);
+  expect(decodeBas(Uint8Array.from([53, 0])).noShadow).toBe(true);
 });
