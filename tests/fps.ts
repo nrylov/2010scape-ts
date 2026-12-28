@@ -20,7 +20,7 @@ const has = (k: string) => process.argv.includes(`--${k}`);
 const mobile = has('mobile'), useChromium = has('chromium'), profile = has('profile') && useChromium;
 const seconds = Number(arg('seconds', '8')), extra = Number(arg('extra', '40')), teleports = Number(arg('teleports', '0')), label = arg('label', 'run');
 const PLACES: Record<string, [number, number]> = { ge: [3165, 3487], varrock: [3213, 3424], lumbridge: [3222, 3222], falador: [2964, 3378], camelot: [2757, 3477], edgeville: [3093, 3493], draynor: [3093, 3248] };
-const places = arg('places', 'ge,varrock').split(',').filter(Boolean);
+const places = arg('places', 'ge,varrock').split(',').filter(n => n in PLACES);
 
 /** page side: rAF callback time per frame, a few methods timed, GL upload counter. Behaviour is unchanged. */
 function instrument() {
@@ -69,10 +69,15 @@ const show = (name: string, r: Awaited<ReturnType<typeof sample>>) => console.lo
 const tele = (p: Page, x: number, y: number) => p.evaluate(([x, y]) => (window as any).__session.command(`tele ${x} ${y}`), [x, y]);
 const settle = async (p: Page) => { await p.waitForFunction(() => { const w = window as any; return w.__stream && !w.__view.scene.frozen && !w.__stream.missingNear?.(16); }, null, { timeout: 60000 }).catch(() => {}); await p.waitForTimeout(5000); };
 
+// macOS: physical footprint of this run's WebKit content / GPU processes (memory growth over teleports)
+const webkitPids = () => new Map(Bun.spawnSync(['ps', '-axo', 'pid=,command=']).stdout.toString().split('\n').flatMap(l => { const r = /^\s*(\d+)\s+.*ms-playwright\/webkit.*com\.apple\.WebKit\.(WebContent|GPU)/.exec(l); return r ? [[Number(r[1]), r[2]] as const] : []; }));
+const others = webkitPids();
+const footprint = () => [...webkitPids()].filter(([pid]) => !others.has(pid)).map(([pid, kind]) => { const r = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(Bun.spawnSync(['footprint', '-p', String(pid)]).stdout.toString()); return r ? `${kind} ${Math.round(Number(r[1]) * (r[2] === 'GB' ? 1024 : r[2] === 'KB' ? 1 / 1024 : 1))}` : ''; }).filter(Boolean).join(' ');
 const b = useChromium ? await chromium.launch({ executablePath: process.env.CHROMIUM ?? `${homedir()}/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] }) : await webkit.launch({ executablePath: WEBKIT });
 const ctx = await b.newContext(mobile ? { ...devices['iPhone 17 Pro Max'] } : { viewport: { width: 1280, height: 800 } });
 await ctx.addInitScript(instrument);
 const p = await ctx.newPage(); watch(p);
+p.on('console', m => { if (/scene worker|square .* failed|timed out/.test(m.text())) console.log('console:', m.text().slice(0, 600)); });
 await p.goto(BASE + '?debug&directlogin=1&nosw');
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready', null, { timeout: 90000 });
 if (mobile) {
@@ -102,9 +107,14 @@ if (teleports) {
   for (let i = 0; i < teleports; i++) {
     const name = tour[i % tour.length];
     await p.evaluate(() => { const P = (window as any).__fps; P.frames.clear(); P.on = true; });
-    const t0 = Date.now(); await tele(p, ...PLACES[name]); await settle(p); const took = Date.now() - t0 - 5000;
+    const ws = () => p.evaluate(() => ({ ...(window as any).__scene.workerStats }) as Record<string, number>), before = await ws(), [x, y] = PLACES[name];
+    // ready = the player has arrived, the held picture is released and no ground within 16 tiles is missing
+    const t0 = Date.now(); await tele(p, x, y);
+    await p.waitForFunction(([x, y]) => { const w = window as any, me = w.__session.world; return Math.abs(me.x - x) + Math.abs(me.y - y) < 4; }, [x, y]);
+    await p.waitForTimeout(50); await p.waitForFunction(() => { const w = window as any; return !w.__view.scene.frozen && !w.__stream.missingNear(16); }, null, { timeout: 60000, polling: 'raf' }).catch(async () => console.log('NOT READY', name, await p.evaluate(() => { const w = window as any; return JSON.stringify({ frozen: w.__view.scene.frozen, missing: w.__stream.missingNear(16), at: [w.__session.world.x, w.__session.world.y], gate: w.__view.gate.stats, stream: w.__stream.stats, squares: w.__view.scene.loadedSquares() }); }))); const took = Date.now() - t0;
+    await p.waitForTimeout(3000); const after = await ws(), work = Object.fromEntries(Object.entries(after).map(([k, v]) => [k, Math.round(v - (before[k] ?? 0))]).filter(([, v]) => v));
     const r = await p.evaluate(() => { const P = (window as any).__fps; P.on = false; const t = [...P.frames.keys()] as number[], busy = [...P.frames.values()].map((f: any) => f.busy); const w = window as any, m = w.__memReport?.(), s = w.__scene.memory(); return { gap: Math.max(0, ...t.slice(1).map((x, i) => x - t[i])), busy: Math.max(0, ...busy), gpu: m?.mb.gpu, batches: s.batches, squares: s.squares, vertexMB: Math.round(s.vertexBytes / 1e6) }; });
-    console.log(`tele ${i} ${name.padEnd(10)} ready ${took} ms, worst gap ${r.gap.toFixed(0)} ms, worst busy ${r.busy.toFixed(0)} ms, gpu ${r.gpu} MB squares ${r.squares} vertex ${r.vertexMB} MB`);
+    console.log(`tele ${i} ${name.padEnd(10)} ready ${took} ms, worst gap ${r.gap.toFixed(0)} ms, worst busy ${r.busy.toFixed(0)} ms, gpu ${r.gpu} MB squares ${r.squares} vertex ${r.vertexMB} MB ${JSON.stringify(work)}${useChromium ? '' : ` | footprint MB: ${footprint()}`}`);
     (out.teleports ??= []).push({ name, took, ...r });
   }
 }

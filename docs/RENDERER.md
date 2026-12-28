@@ -95,6 +95,14 @@ Rules that came out of profiling (`tests/popin-bench.ts --hitches`; Chromium's C
 popin-bench at 60 ms round trip, three runs each, frames over 50 ms: cold 7 / 5 / 11 (worst 238 ms) -> 3 / 3 / 6 (worst 109 ms), warm
 4 / 5 / 9 (worst 211 ms) -> 3 / 3 / 5 (worst 121 ms). What is left is mostly GPU upload and first-time decoding at entry.
 
+### Measured 2026-12-28 (`tests/fps.ts`, `tests/load-bench.ts`; shared Mac at load 15-25, so compare runs only)
+- Standing at the Grand Exchange / Varrock square with 40 extra actors: 60 fps; main thread 1.7-2.5 ms per frame desktop WebKit, 1.3-1.8 ms
+  phone profile. The interface is the largest share (tick every 30 ms plus a repaint after each), not actors (~0.1 ms).
+- Character shadows cost ~0.22 ms per frame with 40 actors (300-frame render + readPixels, shadows on 0.80 / off 0.59 ms), almost none of it JS.
+- Teleport ready time 1-2.7 s (localhost): WebKit meshes on one worker (see `pool.ts`), so it equals the summed worker build time.
+- Open: in Playwright WebKit the page sometimes hangs for good (main and worker thread both in `JITWorklist::suspendAllThreads`, the
+  deadlock described in `pool.ts`, seen with one worker too), and a teleport sometimes takes 16 s or more when a worker build times out.
+
 ## What is implemented (all data from the cache, no guessed ids)
 - Terrain: heights incl. native procedural base height, underlay 5-tile blend, overlay tile shapes/rotations (tables from tsps SceneTileModel), classic tile light + wall/object occlusion, bridges (plane-1 deck drawn at plane 0), floor textures (underlay textures normalised around their mean colour, overlay textures x overlay colour).
 - Locs: all shapes (walls 0-3, wall decorations 4-8 incl. displacement/mirroring, diagonal 9, objects 10/11, roofs 12+, floor decoration 22), recolour/retexture, scale/offset, multi-state locs at var state 0, classic vertex lighting, contour-ground type 1, render-type 2/3 faces hidden, alpha faces in a second pass.
