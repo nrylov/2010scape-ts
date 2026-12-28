@@ -541,7 +541,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_tilt', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh, seq: number, install: () => void) {
@@ -784,7 +784,11 @@ export class SceneRenderer {
       }
       bound = undefined;
     };
-    const setModel = (x: number, y: number, z: number, yaw: number) => { gl.uniform3f(u.u_origin, x - ex0, y - ey0, z - ez0); gl.uniform1f(u.u_yaw, yaw); };
+    let tilted = false;
+    const setModel = (x: number, y: number, z: number, yaw: number, pitch = 0, roll = 0, lift = 0) => {
+      gl.uniform3f(u.u_origin, x - ex0, y - ey0, z - ez0); gl.uniform1f(u.u_yaw, yaw);
+      if (pitch || roll || lift) { gl.uniform3f(u.u_tilt, pitch, roll, lift); tilted = true; } else if (tilted) { gl.uniform3f(u.u_tilt, 0, 0, 0); tilted = false; }
+    };
     drawCells(vo);
     this.actors.draw(0, setModel);
     this.fx()?.draw(0, setModel);

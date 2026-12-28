@@ -65,12 +65,16 @@ export class EffectSystem {
   private actorGraphic(actorId: string, slot: number, id: number, height: number, delay: number, _rotation: number) {
     const key = `${actorId}#${slot}`, old = this.actorGraphics.get(key);
     if (old) { old.inst?.free(); this.actorGraphics.delete(key); }
+    this.scene.actors.holdBySpot(actorId, slot);
     if (id < 0) return;
     if (this.actorGraphics.size >= MAX_GRAPHICS) { const k = this.actorGraphics.keys().next().value!; this.actorGraphics.get(k)?.inst?.free(); this.actorGraphics.delete(k); }
     const now = performance.now();
     const g: ActorGraphic = { key, actorId, id, height, rotation: _rotation & 7, start: now + delay * CYCLE_MS, absentSince: 0, lastFrame: -1, failed: false };
     this.actorGraphics.set(key, g);
-    void this.lib.spot(id).then(m => { g.model = m; if (!m?.tpl) g.failed = true; g.start = Math.max(g.start, performance.now()); });
+    void this.lib.spot(id).then(m => {
+      g.model = m; if (!m?.tpl) g.failed = true; g.start = Math.max(g.start, performance.now());
+      if (m?.def.holds && m.def.seq >= 0 && this.actorGraphics.get(key) === g) this.scene.actors.holdBySpot(actorId, slot, m.def.seq, g.start);
+    });
   }
   private tileGraphic(id: number, x: number, y: number, plane: number, height: number, delay: number, rotation: number) {
     if (this.tileGraphics.length >= MAX_GRAPHICS) { this.tileGraphics.shift()?.inst?.free(); }

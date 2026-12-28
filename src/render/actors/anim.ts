@@ -16,12 +16,12 @@ export interface Seq { id: number; frameLengths: number[]; frameIds: number[]; l
   /** op 5 (wt.i): animation priority, default 5; op 9 (wt.k) / op 10 (wt.v): precedence against movement for an action begun while moving / standing (absent: 2 with an interleave mask, else 0; see motion.ts); op 11 (wt.n): replay mode, default 2 (1 restart, 2 reset loop count, 0 ignore) */
   priority: number; walkPrecedence: number; standPrecedence: number; replayMode: number;
   /** op 3 (wt.x): transform groups (frame base index -> 1) the render sequence keeps while this action plays over it */ interleave?: Uint8Array;
-  /** op 15 (wt.b): frames are tweened (used for forced movement only; frames are not tweened here) */ tween?: boolean;
+  /** op 15 (wt.b): frames are tweened towards the next one (tweenFrame); also moves a forced movement every cycle */ tween?: boolean;
   /** Per-frame sound entries (wt.r, op 13): [packed id<<8|repeat<<5|range, alternative ids...] or null; consumed by src/audio/frameSound.ts */
   sounds?: (number[] | null)[]; /** op 18 (wt.d): Vorbis (archive 14) samples instead of synthesised effects */ soundVorbis?: boolean;
   /** op 19 (wt.F): per-frame volume (255 default) */ soundVolume?: number[]; /** op 20 (wt.B/wt.A): per-frame random playback-rate range (256 default) */ soundRateMin?: number[]; soundRateMax?: number[]; }
 export interface Base { count: number; types: number[]; labels: number[][]; }
-export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; }
+export interface Frame { base: Base; groups: number[]; x: number[]; y: number[]; z: number[]; resetOrigin: number[]; /** per group: bit 0 no tween into this frame, bit 1 none out of it */ flags?: number[]; }
 /** Render animation (client `tl`, cache 2/32). `hpBar` / `timerBar` = sprite group ids (opcodes 43 / 44, tl.r / tl.j), `height` = overhead height override (opcode 45, tl.G); -1 = none.
  *  Back / left / right are relative to the body, cw / ccw is the turning sense; motion.ts chooses between them. */
 export interface Bas { idle: number; walk: number; run: number; hpBar: number; timerBar: number; height: number;
@@ -29,7 +29,9 @@ export interface Bas { idle: number; walk: number; run: number; hpBar: number; t
   standCcw: number; standCw: number; crawlCcw: number; crawlCw: number; runCcw: number; runCw: number; walkCcw: number; walkCw: number;
   /** op 29 / 30 (tl.c / X): turning acceleration and top speed (0 = the actor's turn speed); op 37 (tl.M): movement acceleration, -1 = constant speed */
   turnAccel: number; turnMax: number; moveAccel: number;
-  /** op 52 (tl.x / u): [stand sequence, weight], used when `idle` is -1 */ idles: [number, number][]; }
+  /** op 52 (tl.x / u): [stand sequence, weight], used when `idle` is -1 */ idles: [number, number][];
+  /** ground tilt: op 26 (tl.a / D) width and depth of the sampled box in scene units (0 = none), op 54 (tl.v / g) pitch / roll limits in 1/16384 turns (0 = none) */
+  tiltW: number; tiltD: number; tiltPitch: number; tiltRoll: number; }
 /** u16 fields of a render animation by opcode. */
 const BAS_U16: Record<number, keyof Bas> = { 2: 'crawl', 3: 'crawlBack', 4: 'crawlLeft', 5: 'crawlRight', 6: 'run', 7: 'runBack', 8: 'runLeft', 9: 'runRight', 30: 'turnMax', 38: 'standCcw', 39: 'standCw', 40: 'walkBack', 41: 'walkLeft', 42: 'walkRight',
   43: 'hpBar', 44: 'timerBar', 45: 'height', 46: 'crawlCcw', 47: 'crawlCw', 48: 'runCcw', 49: 'runCw', 50: 'walkCcw', 51: 'walkCw' };
@@ -42,7 +44,8 @@ export function decodeBas(data: Uint8Array): Bas {
     const field = BAS_U16[op];
     if (field) (b as unknown as Record<string, number>)[field] = none(r.u16());
     else if (op === 1) { b.idle = none(r.u16()); b.walk = none(r.u16()); }
-    else if (op === 26 || op === 54) r.take(2);
+    else if (op === 26) { b.tiltW = r.u8(); b.tiltD = r.u8(); } // the client stores 4x in its 512-per-tile units = these in ours
+    else if (op === 54) { b.tiltPitch = r.u8() << 6; b.tiltRoll = r.u8() << 6; }
     else if (op === 27) r.take(13); else if (op === 28) r.take(12);
     else if (op === 29) b.turnAccel = r.u8(); else if (op === 37) b.moveAccel = r.u8();
     else if (op === 31 || op === 34) r.u8();
@@ -112,7 +115,7 @@ function decodeBase(data: Uint8Array): Base {
 function decodeFrame(base: Base, data: Uint8Array): Frame {
   const r = new SceneReader(data); r.u8(); r.u16(); const count = r.u8();
   const flags = r.take(count); const d = new SceneReader(data); d.pos = r.pos;
-  const f: Frame = { base, groups: [], x: [], y: [], z: [], resetOrigin: [] };
+  const f: Frame = { base, groups: [], x: [], y: [], z: [], resetOrigin: [], flags: [] };
   let resetGroup = -1, lastReset = -1;
   const sm = () => d.signedSmart();
   for (let i = 0; i < count; i++) {
@@ -125,7 +128,7 @@ function decodeFrame(base: Base, data: Uint8Array): Frame {
     if (type === ORIGIN || type === TRANSLATE) { x >>= 2; y >>= 2; z >>= 2; } else if (type === ROTATE) { x >>= 4; y >>= 4; z >>= 4; }
     let reset = -1;
     if (type === TRANSLATE || type === ROTATE || type === SCALE) { if (resetGroup > lastReset) { reset = resetGroup; lastReset = resetGroup; } }
-    f.groups.push(i); f.x.push(x); f.y.push(y); f.z.push(z); f.resetOrigin.push(reset);
+    f.groups.push(i); f.x.push(x); f.y.push(y); f.z.push(z); f.resetOrigin.push(reset); f.flags!.push((flag >> 3) & 3);
   }
   return f;
 }
@@ -243,6 +246,31 @@ export function replayStart(s: Seq, start: number, now: number, delayCycles: num
 }
 
 /** Poses a skinned model: returns new vertex arrays (RS units) after applying one frame (transform0, rev-623 integer rotation). */
+/**
+ * The pose `t / duration` of the way from a frame to the next one (client da.a with two frames): every transform group either frame
+ * has, a missing one at its neutral value (128 for scales), rotations the short way round. Frame flag 2 on the current frame or 1 on
+ * the next keeps the current values.
+ */
+export function tweenFrame(cur: Frame, next: Frame, t: number, duration: number): Frame {
+  if (cur.base !== next.base || duration <= 0) return cur;
+  const out: Frame = { base: cur.base, groups: [], x: [], y: [], z: [], resetOrigin: [] };
+  for (let i = 0, j = 0; i < cur.groups.length || j < next.groups.length;) {
+    const gi = cur.groups[i] ?? Infinity, gj = next.groups[j] ?? Infinity, g = Math.min(gi, gj), a = gi === g, b = gj === g;
+    const type = cur.base.types[g], def = type === SCALE || type === 10 ? 128 : 0;
+    const keep = (a && ((cur.flags?.[i] ?? 0) & 2) !== 0) || (b && ((next.flags?.[j] ?? 0) & 1) !== 0);
+    const mix = (p: number, q: number) => {
+      if (keep) return p;
+      if (type === ROTATE) return p + (((q - p + 128) & 255) - 128) * t / duration;
+      return p + Math.trunc((q - p) * t / duration);
+    };
+    out.groups.push(g);
+    out.x.push(mix(a ? cur.x[i] : def, b ? next.x[j] : def)); out.y.push(mix(a ? cur.y[i] : def, b ? next.y[j] : def)); out.z.push(mix(a ? cur.z[i] : def, b ? next.z[j] : def));
+    out.resetOrigin.push(a && cur.resetOrigin[i] !== -1 ? cur.resetOrigin[i] : b ? next.resetOrigin[j] : -1);
+    if (a) i++; if (b) j++;
+  }
+  return out;
+}
+
 /** Face groups of a model (face skin value -> face indices), the label sets transform type 5 (face transparency) works on. */
 export function faceLabelsOf(model: DecodedModel): number[][] {
   const out: number[][] = [], skins = model.faceSkins; if (!skins) return out;
@@ -272,7 +300,7 @@ export function poseModel(model: DecodedModel, frame: Frame, labelsOf: number[][
     } else if (type === TRANSLATE) {
       for (const l of labels) for (const v of labelsOf[l] ?? []) { X[v] += tx; Y[v] += ty; Z[v] += tz; }
     } else if (type === ROTATE) {
-      const ax = (tx & 255) * 8, ay = (ty & 255) * 8, az = (tz & 255) * 8;
+      const ax = (tx * 8) & 2047, ay = (ty * 8) & 2047, az = (tz * 8) & 2047; // fractions of the 256 steps: tweened frames
       const S = (a: number) => Math.sin(a * Math.PI / 1024) * 65536, C = (a: number) => Math.cos(a * Math.PI / 1024) * 65536;
       for (const l of labels) for (const v of labelsOf[l] ?? []) {
         let x = X[v] - ox, y = Y[v] - oy, z = Z[v] - oz;

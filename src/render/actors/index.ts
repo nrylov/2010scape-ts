@@ -13,10 +13,11 @@ import type { MaterialTable } from '../../scene/materials.ts';
 import type { TextureAtlas } from '../textures.ts';
 import { ActorModels, parseAppearance } from './defs.ts';
 import { faceOrder } from './faceOrder.ts';
+import { budget } from '../budget.ts';
 import { frameSoundHook } from '../../audio/frameSound.ts';
 import type { Gait } from '../../audio/ambient.ts';
 import type { NpcType } from '../../defs/npc.ts';
-import { Animations, faceLabelsOf, frameHasAlpha, poseModel, skinLabels, type AlphaPose, type Bas, type Frame, type PoseMerge, type Seq } from './anim.ts';
+import { Animations, faceLabelsOf, frameHasAlpha, poseModel, skinLabels, tweenFrame, type AlphaPose, type Bas, type Frame, type PoseMerge, type Seq } from './anim.ts';
 import { ActorMotion, NO_BAS, basSeqs, gaitOf, type MotionEnv, type MoveEvent, type RunCorners } from './motion.ts';
 import { WalkRoutes } from '../../scene/walk-routes.ts';
 import type { DecodedModel } from '../../scene/model.ts';
@@ -76,7 +77,7 @@ interface Entry {
   key: string | undefined;
   /** bumped on every appearance change: late loads of an older appearance are discarded */
   gen: number;
-  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; stackBb?: boolean; stackC?: boolean; stackL?: boolean };
+  models?: { mesh: DecodedModel; size: number; idle: number; walk: number; run: number; tilt?: { w: number; d: number; pitch: number; roll: number }; stackBb?: boolean; stackC?: boolean; stackL?: boolean };
   /** stacked-tile rule (client.a/j/h): drawn last frame (client ib = false) / hidden this frame */
   shown?: boolean; hidden?: boolean;
   /** model drawn now: `baseGpu`, or a sequence hand-override variant of it */
@@ -89,7 +90,7 @@ interface Entry {
   // animation
   /** resolved NPC definition id (after transforms), whether it came from a transform chain, last re-check time */
   rid?: number; multi?: boolean; checked?: number; checking?: boolean;
-  seqKey: string; lastFrame: number;
+  seqKey: string; lastFrame: number; /** tween cycle of the frame and of the render frame under it (0 = none) */ lastTween?: number;
   /** last animation mask; `seq` once it is loaded, undefined again when the animation has ended */
   action?: { id: number; version: number; start: number; seq?: Seq };
   /** animation masks waiting for their sequences, in order */
@@ -125,6 +126,18 @@ export class ActorSystem {
     this.models = new ActorModels(cache as any);
     this.anims = new Animations(cache);
     this.routes = new WalkRoutes(scene);
+  }
+
+  /** A graphic on an actor changed slot: with `seq` (a definition with opcode 10) it holds the actor's path while it plays from `startMs`. */
+  holdBySpot(id: string | number, slot: number, seq = -1, startMs = 0) {
+    const e = this.entries.get(id); if (!e) return;
+    e.motion.spots[slot] = undefined;
+    if (seq < 0) return;
+    void this.anims.ensure(seq).then(s => {
+      if (!s || this.entries.get(id) !== e) return;
+      const start = Math.floor(startMs / CYCLE_MS);
+      e.motion.spots[slot] = { seq, start, end: start + s.frameLengths.reduce((a, b) => a + b, 0) };
+    });
   }
 
   /** Scans the wearable-item list ahead of the first worn item (every item group: seconds on a cold cache). */
@@ -239,6 +252,13 @@ export class ActorSystem {
     for (const [id, e] of this.entries) if (!seen.has(id)) { this.freeEntry(e); this.entries.delete(id); }
   }
 
+  private tweenSerial = 0;
+  /** Frame `frame` of the sequence, `t` of its cycles towards frame `next` (-1: as it is). */
+  private tweened(s: Seq, frame: number, next: number, t: number): Frame | undefined {
+    const cur = this.anims.frame(s.frameIds[frame]), to = next < 0 ? undefined : this.anims.frame(s.frameIds[next]);
+    return cur && to && t ? tweenFrame(cur, to, t, s.frameLengths[frame]) : cur;
+  }
+
   private reload(e: Entry) { const gen = ++e.gen; void this.load(e, gen); }
 
   private alive(e: Entry, gen: number) { return e.gen === gen && this.entries.get(e.input.id) === e; }
@@ -274,7 +294,7 @@ export class ActorSystem {
       if (!this.alive(e, gen)) { this.freeGpu(gpu); return; }
       this.freeModels(e);
       const mo = e.motion; mo.setSize(size); mo.turnSpeed = turnSpeed; mo.slowTurns = slowTurns; mo.setBas(bas);
-      Object.assign(e, { models: { mesh, size, idle: bas.idle, walk: bas.walk, run: bas.run, ...flags }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
+      Object.assign(e, { models: { mesh, size, idle: bas.idle, walk: bas.walk, run: bas.run, ...(bas.tiltW || bas.tiltD ? { tilt: { w: bas.tiltW, d: bas.tiltD, pitch: bas.tiltPitch, roll: bas.tiltRoll } } : {}), ...flags }, gpu, baseGpu: gpu, variants: new Map(), lastFrame: -1, topY: undefined, pickKey: undefined, ready: true, failed: false });
     } catch (err) {
       console.warn('actor load failed', e.input.id, err);
       if (this.alive(e, gen) && !e.ready) e.failed = true; // a failed appearance update keeps the previous model
@@ -460,22 +480,28 @@ export class ActorSystem {
       if (gpu !== e.gpu) { e.gpu = gpu; e.lastFrame = -1; }
       e.seqKey = `${seqId}:${act ? 'a' : 'l'}`;
       const plain = seqId * 1000 + frame, fk = under ? (mo.seq * 1000 + underFrame + 1) * MERGED + plain : plain;
-      if (fk === e.lastFrame) continue;
+      // tweened sequences (op 15) move towards the next frame every client cycle; not on phones, where it would re-pose each cycle
+      const smooth = !budget.lowMemory;
+      const next = smooth && seq.tween ? (act ? mo.nextActionFrame(seq) : mo.nextBaseFrame(seq)) : -1, tt = next < 0 ? 0 : Math.min(255, act ? mo.actionTick : mo.baseTick);
+      const unext = smooth && under?.tween ? mo.nextBaseFrame(under) : -1, utt = unext < 0 ? 0 : Math.min(255, mo.baseTick);
+      const tween = tt + utt * 256;
+      if (fk === e.lastFrame && tween === (e.lastTween ?? 0)) continue;
       if (focus && Math.hypot(e.x - focus.x, e.y - focus.y) > focus.r) continue; // out of reach: posed again when it comes back (lastFrame unchanged)
-      e.lastFrame = fk;
-      const fr = this.anims.frame(seq.frameIds[frame]), ufr = under && this.anims.frame(under.frameIds[underFrame]);
+      e.lastFrame = fk; e.lastTween = tween;
+      const fr = this.tweened(seq, frame, next, tt), ufr = under ? this.tweened(under, underFrame, unext, utt) : undefined;
       const gl = this.gl;
       if (fr && gpu.labels.length) {
         const merge = ufr ? { frame: ufr, mask: act!.interleave! } : undefined;
         const alphaFrame = (frameHasAlpha(fr) || (!!ufr && frameHasAlpha(ufr))) && !!gpu.mesh.faceSkins;
         if (alphaFrame && !gpu.ap) { const n = gpu.mesh.a.length, base = new Uint8Array(n); if (gpu.mesh.alphas) for (let i = 0; i < n; i++) base[i] = gpu.mesh.alphas[i] & 255; gpu.ap = { base, faceLabels: faceLabelsOf(gpu.mesh), alpha: new Uint8Array(n) }; }
-        gpu.wantKey = fk; gpu.wantFrame = fr; gpu.wantMerge = merge;
+        const pk = tween && !under ? fk + tt / 256 : fk; // pose key: each tween step is its own pose
+        gpu.wantKey = tween && under ? -2 - this.tweenSerial++ : pk; gpu.wantFrame = fr; gpu.wantMerge = merge;
         if (!alphaFrame && !gpu.alphaLive) {
           // positions only: each distinct pose is uploaded once, a repeat re-points the VAO at its buffer (render/poseCache.ts)
           // Combinations of an action with the walk cycle hardly ever repeat: streamed, so they cannot fill the cache.
           const owner = this.poseOwner(gpu.mesh); // shared by every actor drawing this model (same NPC type / appearance)
-          let buf = merge ? undefined : cachedPose(owner, fk);
-          if (!buf) { this.poseNow(gpu); if (!merge) buf = storePose(owner, fk, gpu.pos); this.stats.uploads++; }
+          let buf = merge ? undefined : cachedPose(owner, pk);
+          if (!buf) { this.poseNow(gpu); if (!merge) buf = storePose(owner, pk, gpu.pos); this.stats.uploads++; }
           if (!buf) { buf = gpu.posVbo; gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpu.pos); } // cache full: stream it
           bindPositions(gl, gpu.vao, buf);
           continue;
@@ -491,16 +517,33 @@ export class ActorSystem {
     this.stats.actors = this.entries.size; this.stats.ready = ready;
   }
 
+  /**
+   * Ground tilt of actors whose render animation has a box (client ec.a(IBIIII) after rda / kfa: the lowest corner of each side gives
+   * pitch and roll, the lower diagonal pair the height; heights are RS y, down positive).
+   */
+  private tilt(e: Entry, wx: number, wz: number) {
+    const t = e.models!.tilt!, c = Math.cos(-e.yaw), s = Math.sin(-e.yaw), w = t.w / 2, d = t.d / 2;
+    const at = (x: number, z: number) => this.scene.groundHeight(wx + x * c + z * s, wz - x * s + z * c);
+    const a = at(-w, -d), b = at(w, -d), cc = at(-w, d), dd = at(w, d);
+    const angle = (rise: number, run: number, limit: number) => { const r = run ? Math.atan2(rise, run) : 0, max = limit * Math.PI / 8192; return max ? Math.max(-max, Math.min(max, r)) : r; };
+    const out = this.tiltOut;
+    out.pitch = angle(Math.min(a, b) - Math.min(cc, dd), t.d, t.pitch); out.roll = angle(Math.min(a, cc) - Math.min(b, dd), t.w, t.roll);
+    out.lift = this.scene.groundHeight(wx, wz) - (Math.min(dd + a, cc + b) >> 1);
+    return out;
+  }
+  private readonly tiltOut = { pitch: 0, roll: 0, lift: 0 };
+
   /** Draw all ready actors for one pass (0 = opaque faces, 1 = alpha-blended faces) with the world program bound. */
-  draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number) => void) {
-    const gl = this.gl;
+  draw(pass: number, setModel: (x: number, y: number, z: number, yaw: number, pitch?: number, roll?: number, lift?: number) => void) {
+    const gl = this.gl; let tilted = false;
     for (const e of this.entries.values()) {
       const g = e.gpu; if (!e.ready || !g || e.hidden) continue;
       const size = e.models!.size;
       const wx = (e.x + size / 2) * 128, wz = (e.y + size / 2) * 128;
       const ground = -this.scene.groundHeight(wx, wz);
       // RS model front is -z (toes at negative model z); GL z = -RS z, so the front is GL +z (south) at yaw 0 = orientation 0
-      setModel(wx, ground, -wz, e.yaw);
+      if (e.models!.tilt) { const t = this.tilt(e, wx, wz); setModel(wx, ground, -wz, e.yaw, t.pitch, t.roll, t.lift); tilted = true; }
+      else setModel(wx, ground, -wz, e.yaw);
       gl.bindVertexArray(g.vao);
       const op = g.opaqueCount;
       if (g.alphaLive && g.prio) gl.drawElements(gl.TRIANGLES, g.vertexCount, gl.UNSIGNED_INT, 0);
@@ -508,6 +551,7 @@ export class ActorSystem {
       else if (pass === 0 && op) gl.drawArrays(gl.TRIANGLES, 0, op);
       else if (pass === 1 && g.vertexCount > op) gl.drawArrays(gl.TRIANGLES, op, g.vertexCount - op);
     }
+    if (tilted) setModel(0, 0, 0, 0); // what is drawn next is not an actor
     gl.bindVertexArray(null);
   }
 

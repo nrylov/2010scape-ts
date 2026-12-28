@@ -7,8 +7,8 @@
  * -> frame advance (il.a). Positions are absolute, 512 units per tile, at the footprint centre; headings are 16384 per turn, 0 = south,
  * 4096 = west, 8192 = north.
  *
- * Not ported: lean while turning (tl.i / Z / y, tl.q / J / cb), ground tilt (tl.a / D), per-body-part rotation and animations (ec.Rb, ec.bc)
- * and spot animations that stop movement (ec.Lb / Ob with lca.i).
+ * Not ported: lean while turning (tl.i / Z / y, tl.q / J / cb; no 623 render animation sets opcodes 31 / 33 / 34 / 36) and per-body-part
+ * rotation and animations (ec.Rb / Jc / bc, tl opcodes 27 / 55; unused by the cache and by this server's update masks).
  */
 import type { Bas, Seq } from './anim.ts';
 import { Gait } from '../../audio/ambient.ts';
@@ -29,7 +29,7 @@ export interface MotionEnv { seq: SeqLookup; /** a sequence entered a frame (lj.
 export const NO_BAS: Bas = Object.freeze({
   idle: -1, walk: -1, run: -1, hpBar: -1, timerBar: -1, height: -1, crawl: -1, crawlBack: -1, crawlLeft: -1, crawlRight: -1, runBack: -1, runLeft: -1, runRight: -1,
   walkBack: -1, walkLeft: -1, walkRight: -1, standCcw: -1, standCw: -1, crawlCcw: -1, crawlCw: -1, runCcw: -1, runCw: -1, walkCcw: -1, walkCw: -1,
-  turnAccel: 0, turnMax: 0, moveAccel: -1, idles: [],
+  turnAccel: 0, turnMax: 0, moveAccel: -1, idles: [], tiltW: 0, tiltD: 0, tiltPitch: 0, tiltRoll: 0,
 });
 
 /** Every sequence a render animation can choose. */
@@ -120,6 +120,18 @@ export class ActorMotion {
   private ids: readonly number[] | null = null;
   action = -1; actionFrame = 0; private actionCount = 0; actionLoops = 0; private delay = 0;
   private late = 0;
+  /** ec.Lb / Ob: the sequences of spot animations with definition opcode 10 (lca.i) on the actor, one per graphic slot; they hold the path */
+  readonly spots: ({ seq: number; start: number; end: number } | undefined)[] = [];
+
+  /** Progress of the shown frames for tweening: cycles spent in the frame (ec.zb / vc) and the frame that follows (ec.tb / W, -1 none). */
+  get baseTick() { return this.count; }
+  get actionTick() { return this.actionCount; }
+  nextBaseFrame(s: Seq) { return this.frame + 1 < s.frameIds.length ? this.frame + 1 : 0; }
+  nextActionFrame(s: Seq) {
+    const n = s.frameIds.length; let f = this.actionFrame + 1;
+    if (f >= n) { f -= s.loopOffset; if (this.actionLoops + 1 >= s.maxLoops || f < 0 || f >= n) return -1; }
+    return f;
+  }
 
   constructor(x: number, y: number) { this.place(x, y); }
 
@@ -198,7 +210,7 @@ export class ActorMotion {
     const f = this.force;
     if (f && now < f.t0) this.approachForce(f, now);
     else if (f && now <= f.t1) this.forced(f, now, env);
-    else { this.force = undefined; this.walk(env); }
+    else { this.force = undefined; this.walk(env, now); }
     const turn = this.turn(face);
     const c = chooseBasSeq(this.bas, this.moveType, turn, (this.target - this.h) & 0x3fff, this.turning, this.facing, this.stepBits, this.h);
     if (c !== 'idle') { this.seq = c; this.idle = false; }
@@ -233,11 +245,16 @@ export class ActorMotion {
   }
 
   /** pu.a: advance along the path. */
-  private walk(env: MotionEnv) {
+  private walk(env: MotionEnv, now: number) {
     if (this.steps === 0) { this.held = 0; return; }
     if (this.acting) {
       // precedence 0 (the default without an interleave mask): the action plays on the spot and the path waits
       const s = env.seq(this.action);
+      if (s && (this.actionSteps > 0 ? s.walkPrecedence : s.standPrecedence) === 0) { this.held++; return; }
+    }
+    for (const g of this.spots) {
+      if (!g || now < g.start || now >= g.end) continue;
+      const s = env.seq(g.seq);
       if (s && (this.actionSteps > 0 ? s.walkPrecedence : s.standPrecedence) === 0) { this.held++; return; }
     }
     const { r, s } = this, i = this.steps - 1, c = this.size * 256, tr = this.px[i] * 512 + c, ts = this.py[i] * 512 + c, type = this.pt[i];

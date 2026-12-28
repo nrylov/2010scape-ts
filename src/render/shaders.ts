@@ -12,6 +12,7 @@ uniform vec3 u_origin;
 uniform vec3 u_eye;   // camera position in render space (camera-relative: 0 for the world view)
 uniform vec3 u_wrap;  // render space + u_wrap = absolute position modulo 8192 (64 tiles) per axis: water noise / ripple phase only
 uniform float u_yaw;
+uniform vec3 u_tilt; // actors on slopes: pitch about x, roll about z (before the heading), height offset; zero otherwise
 uniform float u_decal; // 1: perspective world view (floor-decoration depth bias on), 0: off (ortho top-down)
 uniform vec3 u_forward;
 uniform float u_fogFar;
@@ -35,10 +36,16 @@ out float v_dist;
 out vec3 v_world;
 void main() {
   float cy = cos(u_yaw), sy = sin(u_yaw);
-  vec3 rp = vec3(a_pos.x * cy + a_pos.z * sy, a_pos.y, -a_pos.x * sy + a_pos.z * cy);
+  vec3 mp = a_pos, nrm = a_normal.xyz;
+  if (u_tilt != vec3(0.0)) {
+    float cp = cos(u_tilt.x), sp = sin(u_tilt.x), cr = cos(u_tilt.y), sr = sin(u_tilt.y);
+    mat3 tilt = mat3(cr, sr, 0.0, -sr, cr, 0.0, 0.0, 0.0, 1.0) * mat3(1.0, 0.0, 0.0, 0.0, cp, sp, 0.0, -sp, cp);
+    mp = tilt * mp; nrm = tilt * nrm; mp.y += u_tilt.z;
+  }
+  vec3 rp = vec3(mp.x * cy + mp.z * sy, mp.y, -mp.x * sy + mp.z * cy);
   vec3 world = rp + u_origin;
   v_world = world + u_wrap;
-  v_normal = vec3(a_normal.x * cy + a_normal.z * sy, a_normal.y, -a_normal.x * sy + a_normal.z * cy);
+  v_normal = vec3(nrm.x * cy + nrm.z * sy, nrm.y, -nrm.x * sy + nrm.z * cy);
   v_unlit = a_unlit;
   v_baked = a_baked;
   v_uv = a_uv;

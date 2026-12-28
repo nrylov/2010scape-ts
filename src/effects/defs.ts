@@ -20,6 +20,8 @@ export interface SpotAnim {
   recolor: [number, number][]; retexture: [number, number][];
   /** ground-orientation mode (`lca.p`, opcodes 9, 11-16); not applied */
   orient: number;
+  /** opcode 10 (lca.i): the actor does not walk while its sequence plays, if the sequence's movement precedence is 0 */
+  holds?: boolean;
 }
 
 export function decodeSpotAnim(id: number, data: Uint8Array): SpotAnim {
@@ -36,7 +38,7 @@ export function decodeSpotAnim(id: number, data: Uint8Array): SpotAnim {
     else if (op === 7) d.ambient = r.u8();
     else if (op === 8) d.contrast = r.u8();
     else if (op === 9) d.orient = 3;
-    else if (op === 10) { /* lca.i flag */ }
+    else if (op === 10) d.holds = true;
     else if (op === 11) d.orient = 1;
     else if (op === 12) d.orient = 4;
     else if (op === 13) d.orient = 5;
