@@ -10,6 +10,8 @@ export interface EmitterDef {
   colorMin: number; colorMax: number; endColor: number; colorPct: number; alphaPct: number; independentChannels: boolean;
   lifeMin: number; lifeMax: number; rateMin: number; rateMax: number;
   forces: number[]; texture: number; warmup: number;
+  /** op 4 (kea.z / kea.n): speed loses this share with the distance (mode 1) or its square (mode 2) from the emitter */
+  drag: { mode: number; k: number } | null; localForces: number[]; idForces: number[];
   /** op16: [startsActive, startTick, period, repeats] window */
   window: { active: boolean; from: number; period: number; repeat: boolean } | null;
   minDetail: number;
@@ -32,7 +34,7 @@ class R {
 export function decodeEmitter(bytes: Uint8Array): EmitterDef {
   const r = new R(bytes);
   const e: EmitterDef = { yawMin: 0, yawMax: 0, pitchMin: 0, pitchMax: 0, speedMin: 0, speedMax: 0, endSpeed: -1, speedPct: 100, sizeMin: 0, sizeMax: 0, endSize: -1, sizePct: 100,
-    colorMin: 0, colorMax: 0, endColor: 0, colorPct: 100, alphaPct: 100, independentChannels: false, lifeMin: 1, lifeMax: 1, rateMin: 0, rateMax: 0, forces: [], texture: -1, warmup: 0,
+    colorMin: 0, colorMax: 0, endColor: 0, colorPct: 100, alphaPct: 100, independentChannels: false, lifeMin: 1, lifeMax: 1, rateMin: 0, rateMax: 0, forces: [], texture: -1, warmup: 0, drag: null, localForces: [], idForces: [],
     window: null, minDetail: 0, sceneAmbient: true, lowDetailTexture: false, groundKill: true, floorPlane: -2, ceilingPlane: -2 };
   for (;;) {
     const op = r.u8(); if (op === 0) break;
@@ -40,15 +42,15 @@ export function decodeEmitter(bytes: Uint8Array): EmitterDef {
       case 1: e.yawMin = (r.u16() << 3) << 16 >> 16; e.yawMax = (r.u16() << 3) << 16 >> 16; e.pitchMin = (r.u16() << 3) << 16 >> 16; e.pitchMax = (r.u16() << 3) << 16 >> 16; break;
       case 2: r.u8(); break;
       case 3: e.speedMin = r.i32(); e.speedMax = r.i32(); break;
-      case 4: r.u8(); r.u8(); break; // drag mode + coefficient (not applied)
+      case 4: e.drag = { mode: r.u8(), k: r.i8() }; break;
       case 5: e.sizeMin = e.sizeMax = r.u16() << 14; break;
       case 31: e.sizeMin = r.u16() << 14; e.sizeMax = r.u16() << 14; break;
       case 6: e.colorMin = r.i32(); e.colorMax = r.i32(); break;
       case 7: e.lifeMin = r.u16(); e.lifeMax = r.u16(); break;
       case 8: e.rateMin = r.u16(); e.rateMax = r.u16(); break;
-      case 9: { const n = r.u8(); for (let i = 0; i < n; i++) r.u16(); break; } // local fields (positional, not simulated)
+      case 9: { const n = r.u8(); for (let i = 0; i < n; i++) e.localForces.push(r.u16()); break; } // local fields (positional, not simulated)
       case 10: { const n = r.u8(); for (let i = 0; i < n; i++) e.forces.push(r.u16()); break; }
-      case 25: { const n = r.u8(); for (let i = 0; i < n; i++) r.u16(); break; }
+      case 25: { const n = r.u8(); for (let i = 0; i < n; i++) e.idForces.push(r.u16()); break; }
       case 12: e.floorPlane = r.i8(); break;
       case 13: e.ceilingPlane = r.i8(); break;
       case 14: e.warmup = r.u16(); break;

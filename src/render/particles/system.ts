@@ -226,6 +226,7 @@ export class ParticleSystem {
       if (d.endSpeed !== -1 && p.age <= ob) p.speed += (d.endSpeed - (d.speedMin + d.speedMax) / 2) / ob;
       if (d.endSize !== -1 && p.age <= X) p.size += (d.endSize - d.sizeMin - (d.sizeMax - d.sizeMin) / 2) / X;
       for (const f of forces) { p.dx += f.x; p.dy += f.y; p.dz += f.z; }
+      if (d.drag) p.speed = ParticleSystem.drag(d.drag, p.speed, p.x - em.cx, p.y - em.cy, p.z - em.cz);
       const k = p.speed * SPEED_K;
       p.x += p.dx * k; p.y += p.dy * k; p.z += p.dz * k;
       if (limits && this.outsidePlanes(d, own, p, ph!)) { this.total--; continue; }
@@ -257,6 +258,17 @@ export class ParticleSystem {
       if (em.hidden || Math.hypot(em.cx - ex, em.cz - ez) > ACTIVE_RANGE) continue;
       for (let s = 0; s < steps; s++) this.stepEmitter(em);
     }
+  }
+
+  /**
+   * Drag of kea op 4 (a.a): the speed loses a share that grows with the distance from the emitter face's centre. The client measures in its
+   * own units (4 per scene unit): mode 1 takes (distance >> 2) * k / 2^18 per tick, mode 2 distance^2 * k / 2^28.
+   */
+  static drag(d: { mode: number; k: number }, speed: number, x: number, y: number, z: number): number {
+    const sq = x * x + y * y + z * z;
+    if (d.mode === 1) return speed - speed * d.k * Math.floor(Math.sqrt(sq)) / 262144;
+    if (d.mode === 2) return speed - speed * d.k * (16 * sq) / 268435456;
+    return speed;
   }
 
   /**
