@@ -30,10 +30,13 @@ export class Flight {
   vx = 0; vz = 0; vh = 0; accel = 0; speed = 0;
   yaw = 0; pitch = 0;
   private started = false;
+  /** last whole cycle advanced to */
+  private cycle = 0;
   private readonly startCycle: number; private readonly endCycle: number; private readonly slope: number; private readonly follow: boolean; private readonly offset: number; private readonly startHeight: number;
   constructor(init: FlightInit) {
     this.x = init.x; this.z = init.z; this.h = init.groundAtStart + init.startHeight;
     this.startCycle = init.startCycle; this.endCycle = init.endCycle; this.slope = init.slope; this.follow = init.groundFollow; this.offset = init.offset; this.startHeight = init.startHeight;
+    this.cycle = init.startCycle - 1;
   }
   get visibleFrom() { return this.startCycle; }
   get arrival() { return this.endCycle; }
@@ -52,7 +55,15 @@ export class Flight {
       this.accel = 2 * (th - this.h - d * this.vh) / (d * d);
     } else this.vh = (th - this.h) / d;
   }
-  /** `kh.a(512, dt)`: advance `dt` cycles (fractional ok). */
+  /**
+   * The `le.a` driver: once per whole cycle up to the arrival, re-aim at the target and move one cycle. Never call `aim`
+   * with a fraction of a cycle: the remaining time then tends to zero and the arc turns straight down at impact.
+   */
+  advanceTo(cycle: number, tx: number, tz: number, th: number, groundAt: (x: number, z: number) => number) {
+    const last = Math.min(Math.floor(cycle), this.endCycle);
+    while (this.cycle < last) { this.aim(tx, tz, th, ++this.cycle, groundAt); this.step(1, groundAt); }
+  }
+  /** `kh.a(512, dt)`: advance `dt` cycles. */
   step(dt: number, groundAt: (x: number, z: number) => number) {
     this.x += this.vx * dt; this.z += this.vz * dt;
     if (this.follow) this.h = groundAt(this.x, this.z) + this.startHeight;

@@ -27,7 +27,7 @@ interface Spot { model?: SpotModel; inst?: ModelInstance; pose?: Pose; ap?: Alph
 
 interface ActorGraphic extends Spot { key: string; actorId: string; id: number; height: number; rotation: number; start: number; absentSince: number }
 interface TileGraphic extends Spot { id: number; x: number; y: number; plane: number; height: number; rotation: number; start: number }
-interface Shot extends Spot { flight: Flight; target: number; endHeight: number; endX: number; endZ: number; last: number; started: boolean; id: number; plane: number }
+interface Shot extends Spot { flight: Flight; target: number; endHeight: number; endX: number; endZ: number; id: number; plane: number }
 interface Pile { x: number; y: number; plane: number; items: { id: number; amount: number }[]; models: (ModelInstance | undefined)[]; building: boolean; stamp: number; /** GL placement of the pile (centre of the tile, slope lift) */ place?: { x: number; y: number; z: number } }
 
 const MAX_SHOTS = 128, MAX_GRAPHICS = 256;
@@ -84,14 +84,13 @@ export class EffectSystem {
   }
   private projectile(p: ProjectileEvent) {
     if (p.id === 0xffff) return;
-    const w = this.world, now = performance.now(), cyc = now / CYCLE_MS;
+    const w = this.world, now = performance.now(), cyc = Math.floor(now / CYCLE_MS);
     const f = p.fine; // half-tile projectiles (packets 104/20) carry exact positions
     const sx = f ? f.startX : p.x * 128 + 64, sz = f ? f.startZ : p.y * 128 + 64, ex = f ? f.endX : (p.x + p.dx) * 128 + 64, ez = f ? f.endZ : (p.y + p.dy) * 128 + 64;
     const g = (x: number, z: number) => -this.scene.data.groundHeight(x, z);
     const flight = new Flight({ x: sx, z: sz, startHeight: p.startHeight, groundAtStart: g(sx, sz), startCycle: cyc + p.delay, endCycle: cyc + p.arrival, slope: p.slope, offset: p.offset, groundFollow: p.flag });
-    flight.aim(ex, ez, g(ex, ez) + p.endHeight, cyc + p.delay, g);
     if (this.shots.length >= MAX_SHOTS) this.shots.shift()?.inst?.free();
-    const s: Shot = { flight, target: p.target, endHeight: p.endHeight, endX: ex, endZ: ez, last: 0, started: false, lastFrame: -1, failed: false, id: p.id, plane: p.plane };
+    const s: Shot = { flight, target: p.target, endHeight: p.endHeight, endX: ex, endZ: ez, lastFrame: -1, failed: false, id: p.id, plane: p.plane };
     void w;
     this.shots.push(s);
     void this.lib.spot(p.id).then(m => { s.model = m; if (!m?.tpl) s.failed = true; });
@@ -139,20 +138,17 @@ export class EffectSystem {
       if (g.plane === plane && g.inst) { const wx = g.x * 128 + 64, wz = g.y * 128 + 64; placed.push({ inst: g.inst, x: wx, y: ground(wx, wz) + g.height / 4, z: -wz, yaw: -g.rotation * Math.PI / 4, key: g.key ??= `t${this.serial++}`, pose: g.posed ? g.pose : undefined }); }
       return true;
     });
-    // projectiles
-    const cyc = now / CYCLE_MS;
+    // projectiles (client cycles are whole numbers; a shot is gone after its arrival cycle)
+    const cyc = Math.floor(now / CYCLE_MS);
     this.shots = this.shots.filter(s => {
       if (s.failed) { s.inst?.free(); return false; }
       const f = s.flight;
-      if (cyc > f.arrival + 1) { s.inst?.free(); return false; }
+      if (cyc > f.arrival) { s.inst?.free(); return false; }
       if (cyc < f.visibleFrom) return true;
-      const wasStarted = s.started;
       // re-aim at the tracked target every cycle (le.a), then advance
       const actor = this.targetActor(s.target);
       if (actor && scene.actors.centreOf(actor, this.head)) { s.endX = this.head.x * 128; s.endZ = this.head.y * 128; }
-      f.aim(s.endX, s.endZ, ground(s.endX, s.endZ) + s.endHeight, Math.max(cyc, f.visibleFrom), ground);
-      f.step(wasStarted ? Math.min(cyc - s.last, 5) : Math.max(0, cyc - f.visibleFrom), ground);
-      s.last = cyc; s.started = true;
+      f.advanceTo(cyc, s.endX, s.endZ, ground(s.endX, s.endZ) + s.endHeight, ground);
       if (!s.model) return true;
       this.poseShot(s, now);
       if (s.inst && s.plane === plane) placed.push({ inst: s.inst, x: f.x, y: f.h, z: -f.z, yaw: f.yaw, key: s.key ??= `s${this.serial++}`, pose: s.posed ? s.pose : undefined, mat: s.mat });
