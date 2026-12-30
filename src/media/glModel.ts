@@ -32,7 +32,14 @@ export interface GlModel {
     x: Int32Array; y: Int32Array; z: Int32Array;
     /** max(-y), the client's J() used to lift item models */
     height: number;
+    headgearFaces: number;
 }
+
+/**
+ * How far in front of headgear another face must be to cover it, in model units. The original's software renderer keeps a hat over
+ * the hair by face priority; its HD (depth tested) renderer is assumed to clip, so this is a deliberate improvement on HD.
+ */
+export const HEADGEAR_DEPTH = 32;
 
 export function glModel(m: DecodedModel, ambient: number, contrast: number, materials?: MaterialTable): GlModel {
     const nf = m.a.length;
@@ -46,7 +53,7 @@ export function glModel(m: DecodedModel, ambient: number, contrast: number, mate
     for (let i = 0; i < m.y.length; i++) if (-m.y[i] > height) height = -m.y[i];
     const drawn: number[] = [];
     for (let i = 0; i < nf; i++) if (alphas[i] < 254 && ((m.renderTypes?.[i] ?? 0) & 3) < 2) drawn.push(i); // litMesh's own rule
-    return { mesh, faceOf: Int32Array.from(drawn), x: m.x, y: m.y, z: m.z, height };
+    return { mesh, faceOf: Int32Array.from(drawn), x: m.x, y: m.y, z: m.z, height, headgearFaces: m.headgearFaces ?? 0 };
 }
 
 /** The mesh with the face transparencies (0 opaque .. 255 clear, per model face) an animation frame gives it. */
@@ -140,11 +147,12 @@ export class GlRaster {
                 rgb[k * 3 + 2] = Math.min(1, Math.max(0, (c & 255) / 255 * s));
             }
             const mat = mesh.material[f] - 1, tex = mat >= 0 ? textures.get(mat) : undefined;
-            this.triangle(f, x0, y0, this.sz[i0], x1, y1, this.sz[i1], x2, y2, this.sz[i2], rgb, mesh.alpha[f] / 255, tex, mesh);
+            const lift = m.faceOf[f] < m.headgearFaces ? HEADGEAR_DEPTH : 0;
+            this.triangle(f, lift, x0, y0, this.sz[i0], x1, y1, this.sz[i1], x2, y2, this.sz[i2], rgb, mesh.alpha[f] / 255, tex, mesh);
         }
     }
 
-    private triangle(f: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, x2: number, y2: number, z2: number,
+    private triangle(f: number, lift: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, x2: number, y2: number, z2: number,
         rgb: Float64Array, faceAlpha: number, tex: GlTexture | undefined, mesh: LocMesh) {
         const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
         const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2))), maxX = Math.min(this.width - 1, Math.ceil(Math.max(x0, x1, x2)));
@@ -172,7 +180,7 @@ export class GlRaster {
                 if (w0 < 0 || w1 < 0 || w2 < 0) continue;
                 // GL interpolates window depth (1 / z) linearly in screen space: perspective-correct depth, not linear view z
                 const q0 = w0 / z0, q1 = w1 / z1, q2 = w2 / z2, qs = 1 / (q0 + q1 + q2);
-                const z = qs;
+                const z = qs - lift;
                 const idx = py * this.width + px;
                 if (z >= this.depth[idx]) continue;
                 const a0 = q0 * qs, a1 = q1 * qs, a2 = q2 * qs;

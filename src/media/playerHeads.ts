@@ -58,6 +58,7 @@ export class PlayerHeads {
         const parts = slots.flat();
         if (!parts.length) return null;
         const merged = mergeParts(parts);
+        merged.headgearFaces = slots[0]?.reduce((n, m) => n + m.a.length, 0) ?? 0; // slot 0 (hat) is merged first
         for (let c = 0; c < 5; c++) {
             const idx = p.colours[c] ?? 0;
             for (let set = 0; set < PLAYER_623_RECOLOR_FROM.length; set++) {

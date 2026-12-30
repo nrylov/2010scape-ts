@@ -28,6 +28,8 @@ export interface DecodedModel {
   /** per face render type: bit 0 = flat shaded */
   renderTypes?: Int8Array;
   priorities?: Int8Array;
+  /** Merged chat heads only: the first n faces are headgear, drawn over hair that pokes slightly through it. */
+  headgearFaces?: number;
   /** particle emitters attached to faces (Type 1 flag 2): emitter type (archive 27 group 0) and the face whose triangle spawns them; force fields: field type (archive 27 group 1) and vertex */
   emitters?: { type: number; face: number }[];
   fields?: { type: number; vertex: number }[];
