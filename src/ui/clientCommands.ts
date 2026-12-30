@@ -69,7 +69,6 @@ export const CLIENT_SPECS: ReadonlyMap<number, Spec> = new Map<number, Spec>([
     [3910, qry("i", [0], "dca.u[n].b(0) == 0")], [3911, qry("i", [0], "dca.u[n].b(0) == 2")], [3912, qry("i", [0], "dca.u[n].b(0) == 5")], [3913, qry("i", [0], "dca.u[n].b(0) == 1")],
     [4210, qry("si", [0], "q.a(string, false, n == 1): search item names, result count lca.x")],
     [4211, qry("", [-1], "jv.h[aj.h++] & 0xFFFF (next search result) or -1")],
-    [5002, req("ssii", "outgoing packet st.C: (string, string, int, int)")],
     [5200, req("i", "gj.b(115, n): camera/mode request")],
     [5201, qry("", [100], "ni.b(): world map zoom percent (rj.n)")],
     [5205, req("i", "np.a(-1, n, false, -52, -1): world map goto")],

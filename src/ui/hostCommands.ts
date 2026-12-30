@@ -8,6 +8,8 @@ import { decodeBas } from '../render/actors/anim.ts';
 import { readyAnim } from '../render/actors/motion.ts';
 import { hiddenItem } from "../defs/membersObject";
 import { Reader } from "./binary";
+import { Writer } from "../game/shared/binary";
+import { ClientOp } from "../game/shared/protocol";
 import { Audio623, audio623 } from "./audio";
 import type { ScriptCache } from "./script";
 import type { ScriptStacks } from "./vm";
@@ -48,6 +50,8 @@ export class HostCommands {
     readonly client = new ClientCommands();
     /** Quick chat tables and the CS2 ops 5050-5073. */
     readonly quickChat: QuickChat;
+    /** Outgoing packets for script ops; set by the game view once a session exists. */
+    send: (op: number, body: Uint8Array) => void = () => {};
     /** Times each STUB opcode ran, for the audit doc. */
     readonly stubbed = new Map<number, number>();
 
@@ -147,6 +151,12 @@ export class HostCommands {
         const pi = () => s.popInt(), ps = () => s.popString() ?? "";
         const I = (v: number) => s.pushInt(v), S = (v: string) => s.pushString(v);
         if (opcode >= 5050 && opcode <= 5073) return this.quickChat.execute(opcode, s);
+        if (opcode === 5002) {
+            // Report abuse (packet st.C): script pushes name, rule, mute flag, extra text.
+            const extra = ps().slice(0, 80), name = ps(), mute = pi(), rule = pi();
+            this.send(ClientOp.ReportAbuse, new Writer().text(name).u8(rule - 1).u8(mute).text(extra).finish());
+            return true;
+        }
         switch (opcode) {
             // ---- audio play requests 3200-3209 are in clientCommands.ts; volume preferences below ----
             case 6018: audio623.setEffectsVolume(pi()); return true;

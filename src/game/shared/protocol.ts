@@ -100,6 +100,7 @@ export const enum ClientOp {
   PlayerOp1 = 67, PlayerOp2 = 28, PlayerOp3 = 44, PlayerOp4 = 63, PlayerOp5 = 27, PlayerOp6 = 53, PlayerOp7 = 10, PlayerOp8 = 64,
   AddFriend = 21, RemoveFriend = 76, AddIgnore = 35, RemoveIgnore = 71, // str name (+ u8 temporary for ignores)
   QuickChat = 61,         // u8 (0 public, 1 clan channel), u16 phrase, values (CS2 5059/5061)
+  ReportAbuse = 14,       // str name, u8 rule, u8 mute, str extra (CS2 5002)
   PrivateQuickChat = 15,  // str name, u16 phrase, values (CS2 5060)
   PrivateMessage = 73,    // str name, smart length, huffman (CS2 5009; 15 is quick chat)
   ChatFilters = 20,       // u8 public, u8 private, u8 trade

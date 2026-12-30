@@ -73,7 +73,7 @@ export class GameView {
   private typing = false;
   /** W13: a chatbox text-entry prompt (varc 5 != 0: add friend, private message, amounts) is typing too; plugins must not claim its letters (WASD camera dropped a, d, e, q, w). */
   /** The Grand Exchange item search (interface 389) takes typed letters too, without a varc prompt. */
-  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0 || this.quickChatOpen || [...this.ui.runtime.state.attachments.values()].includes(389); }
+  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0 || this.quickChatOpen || [...this.ui.runtime.state.attachments.values()].some(id => id === 389 || id === 594); }
   /** The quick chat menu (137:0) takes the hotkeys, so key-claiming plugins must let them through while it is shown. */
   private get quickChatOpen() { return this.ui.runtime.state.all().some(w => w.alive && w.id === 137 << 16 && w.childIndex < 0 && !w.hidden); }
   /** Chat line gating while a key-claiming plugin runs (src/console/chatGate.ts). */
@@ -174,7 +174,7 @@ export class GameView {
       transmit: kind => { if (kind === 'chat') this.ui.runtime.markChat(); else this.ui.runtime.markTransmit(kind === 'friends' ? 1420 : 1421); },
       setFilters: (pub, priv, trade) => { const f = this.ui.commands.chatFilters; this.ui.commands.chatFilters = { publicChat: pub ?? f.publicChat, privateChat: priv ?? f.privateChat, trade: trade ?? f.trade }; },
     });
-    this.ui.commands.quickChat.send = (op, body) => session.send(op, body);
+    this.ui.commands.quickChat.send = this.ui.commands.send = (op, body) => session.send(op, body);
     const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
     this.ui.commands.client.host = appearanceHost(session.world, id => media!.actors.wearableIndex(id), () => this.ui.repaint(), exchangeHost(() => this.session.world.grandExchangeOffers, socialHost(socialTable, this.ui.commands.client.host)));
     this.ui.extensions.push(socialExtension(socialTable));

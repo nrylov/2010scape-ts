@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Writer } from '../src/game/shared/binary';
 import { ClientOp } from '../src/game/shared/protocol';
 import { QuickChat } from '../src/social/quickchat';
+import { HostCommands } from '../src/ui/hostCommands';
 
 const w = () => new Writer();
 /** A tiny archive 24: one menu and two phrases; enum 5 (archive 17) with string values; no items. */
@@ -48,4 +49,13 @@ describe('quick chat', () => {
         expect(await q.render(2, Uint8Array.of(0, 8))).toBe('I like Cows, me.');
         expect(await q.render(1, Uint8Array.of(99))).toBe('My level is 99.');
     });
+});
+
+test('CS2 5002 sends the report-abuse packet (name, rule - 1, mute, extra)', async () => {
+  const commands = new HostCommands({} as never, () => ({}) as never);
+  const sent: [number, number[]][] = [];
+  commands.send = (op, body) => sent.push([op, [...body]]);
+  const strings = ['Bo', ''], ints = [4, 1];
+  await commands.execute(5002, false, { popString: () => strings.pop()!, popInt: () => ints.pop()!, pushInt: () => {}, pushString: () => {} });
+  expect(sent).toEqual([[14, [66, 111, 0, 3, 1, 0]]]);
 });
