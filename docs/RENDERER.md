@@ -16,6 +16,19 @@ r.renderMinimap(cx, cy, sizePx, pxPerTile = 4) -> Promise<HTMLCanvasElement>   /
 r.heightAt(tileX, tileY), r.environment, r.stats, r.onFrame
 ```
 
+## Point lights (src/scene/lights.ts, src/render/lights.ts)
+- Records: opcode 1 after the terrain of `m<x>_<y>` (js.a): flags, x, z, height above the tile, reach, span table, colour, waveform / phase (type 31: config archive 2
+  group 31). Instanced chunks carry their lights with them, turned.
+- Ground (`ag.a`, `np`): per light the covered ground triangles are redrawn once (depth `EQUAL`, so hidden roofs stay dark), blended `DST_COLOR, ONE`:
+  screen *= 1 + light x min(1, 2 N.L (1 - d^2/r^2)) x flicker. r = reach x 128 + 64.
+- Models (`kga`): up to four lights of the tile as fixed-function lights: added to the vertex colour before the clamp, attenuation r^2 / d^2. Static locs bake
+  `kind | factor` per vertex (8 bytes at most); actors, spot animations and animated locs get uniforms from the tile under them.
+- Only the colour table (one entry per colour / waveform / phase, at most 53 per square in the cache) changes per frame. Off in the safe preset and on
+  low-memory devices. Cost measured on a desktop: baking about 14 ms per square level (time-sliced), about 12 % more vertex memory near lit places, frame
+  time not measurably changed.
+- Not ported: the half-tile ground masks beside diagonal walls, the wall-side filter of a wall's lights (`na.a` / `rh.a`), and patched tiles (changed locs)
+  are unlit until their level is meshed again.
+
 ## World streaming and scene completeness (W07)
 - `src/scene/stream.ts` `RegionStreamer`: the server's RebuildNormal/RebuildDynamic packet (`world.lastRebuild`) is the loaded window (the squares it sent keys for).
   Squares entering get every render level meshed (ground level first, nearest first, levels near the player's plane before the rest); squares leaving are

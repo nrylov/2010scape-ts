@@ -5,6 +5,7 @@
  * `ks`/`js` (map squares). Nothing here is guessed.
  */
 import { SceneReader } from './binary.ts';
+import { readLight, type MapLight } from './lights.ts';
 import { rgbToHsl, splitRgb } from './color.ts';
 
 export const tileIndex = (plane: number, x: number, y: number) => (plane << 12) | (x << 6) | y;
@@ -13,6 +14,8 @@ export interface Terrain {
   heights: Int32Array; explicit: Uint8Array; underlays: Uint8Array; overlays: Uint8Array;
   shapes: Uint8Array; rotations: Uint8Array; settings: Uint8Array;
   env?: RegionEnvironment;
+  /** point lights of the square (opcode 1), undefined when it has none */
+  lights?: MapLight[];
 }
 
 export interface RegionEnvironment {
@@ -39,7 +42,9 @@ export function decodeTerrain(data: Uint8Array): Terrain {
       else t.underlays[i] = op - 81;
     }
   }
-  t.env = decodeEnvironment(r);
+  const lights: MapLight[] = [];
+  t.env = decodeEnvironment(r, lights);
+  if (lights.length) t.lights = lights;
   return t;
 }
 
@@ -66,8 +71,8 @@ export function decodeUnderwaterTerrain(data: Uint8Array): Terrain {
   return t;
 }
 
-/** Records after the tile data (js.a): opcode 0 is the lighting record `gba`. */
-function decodeEnvironment(r: SceneReader): RegionEnvironment | undefined {
+/** Records after the tile data (js.a): 0 the lighting record `gba`, 1 point lights (`jq`), 2 / 128 / 129 other scene data. */
+function decodeEnvironment(r: SceneReader, lights: MapLight[]): RegionEnvironment | undefined {
   const env: RegionEnvironment = { ...DEFAULT_ENV, direction: [...DEFAULT_ENV.direction] };
   let found = false;
   try {
@@ -84,7 +89,12 @@ function decodeEnvironment(r: SceneReader): RegionEnvironment | undefined {
         if (flags & 0x40) env.fogDensity = r.u16();
         if (flags & 0x80) env.sky = [0, 1, 2, 3, 4, 5].map(() => r.u16());
         found = true;
-      } else if (op === 2) { r.take(3); } else break;
+      }
+      else if (op === 1) for (let n = r.u8(); n > 0; n--) lights.push(readLight(r));
+      else if (op === 2) r.take(3);
+      else if (op === 128) r.take(10);
+      else if (op === 129) for (let p = 0; p < 4; p++) { if (r.u8() === 1) r.take(256); }
+      else break;
     }
   } catch { /* truncated tail keeps what was read */ }
   return found ? env : undefined;

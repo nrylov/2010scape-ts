@@ -56,6 +56,14 @@ export async function composeSquare(data: SceneData, sx: number, sy: number, chu
         t.shapes[di] = srcTerrain.shapes[si]; t.rotations[di] = (srcTerrain.rotations[si] + rot) & 3; t.settings[di] = srcTerrain.settings[si];
       }
     }
+    // js.a (instanced): the lights standing in the source chunk, turned with it
+    for (const l of srcTerrain?.lights ?? []) {
+      const x = l.x - (srcBaseX & 63) * 128, z = l.z - (srcBaseY & 63) * 128;
+      if (l.plane !== c.src.plane || x < 0 || x >= 1024 || z < 0 || z >= 1024) continue;
+      const [rx, rz] = rot === 1 ? [z, 1023 - x] : rot === 2 ? [1023 - x, 1023 - z] : rot === 3 ? [1023 - z, x] : [x, z];
+      const move = c.plane - l.plane;
+      (t.lights ??= []).push({ ...l, x: (c.x & 63) * 128 + rx, z: (c.y & 63) * 128 + rz, plane: c.plane, from: l.from === 0 ? 0 : l.from + move, to: l.to === 3 ? 3 : l.to + move });
+    }
     for (const p of srcPlacements) {
       if (p.plane !== c.src.plane || p.x < srcBaseX || p.x >= srcBaseX + 8 || p.y < srcBaseY || p.y >= srcBaseY + 8) continue;
       const lt = await data.locType(p.id);

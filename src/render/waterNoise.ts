@@ -35,7 +35,7 @@ function grad(n2: number, n3: number, n4: number, n5: number): number {
 }
 
 /** po.a(Random, n): bounded random exactly as the client (not java.util.Random.nextInt(bound)). */
-function boundedRandom(rnd: JavaRandom, n3: number): number {
+export function boundedRandom(rnd: JavaRandom, n3: number): number {
   if ((n3 & -n3) === n3) {
     // (int)((long)n3 * (nextInt() & 0xFFFFFFFFL) >> 32)
     const u = rnd.nextInt() >>> 0;

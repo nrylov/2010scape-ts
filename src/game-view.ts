@@ -642,7 +642,7 @@ export class GameView {
     const scene = this.scene; if (!scene) return;
     const get = (g: number) => this.ui.commands.client.preference(g);
     scene.setOptions(graphicsOverrides(get, QUALITY_PRESETS.high)); scene.frameCap = frameCapFor(get(6135));
-    scene.actors.characterShadows = get(6110) === 1; scene.actors.idleAnimations = get(6129) ?? 1;
+    scene.flicker = get(6108) !== 0; scene.actors.characterShadows = get(6110) === 1; scene.actors.idleAnimations = get(6129) ?? 1;
     const decor = get(6105) !== 0; if (scene.data.groundDecor !== decor) { scene.data.groundDecor = decor; this.stream?.remeshAll(); }
     const detail = get(6123); scene.particles.detail = detail === 0 || detail === 1 ? detail : 2;
   }

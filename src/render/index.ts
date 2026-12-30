@@ -31,9 +31,11 @@ import { ActorSystem, type ActorInput } from './actors/index.ts';
 import { hiddenRoofTiles, sameTiles, squareTiles, tileKey } from '../scene/roofs.ts';
 import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
 import { budget } from './budget.ts';
+import { GROUND_LIGHT_STRIDE, LIGHT_SLOTS, SquareLights, bakeLights, type BakedLights, type LightWorld } from './lights.ts';
+import type { MapLight } from '../scene/lights.ts';
 
 export type Quality = 'high' | 'safe';
-export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; }
+export interface QualitySettings { msaa: number; lighting: 'environment' | 'baked'; fog: boolean; drawDistanceTiles: number; water: boolean; textures: boolean; /** scenery shadows (GL ground shadow pass) */ shadows: boolean; /** loc particle emitters (fountain spray, smoke) */ particles: boolean; /** internal render resolution relative to the canvas' device pixels (upscaled by the browser) */ renderScale: number; /** map point lights (GL toolkit) */ lights: boolean; }
 /**
  * GL far plane (wca.a): 34.46 * scene size (104 tiles, qc.g[0]) << 2, + 512 for the GL toolkit = 14848 client units = 3712 scene units
  * = 29 tiles; GL fog (kga.A, kga.pa from ms.b) ends there and starts (256 + region fog density) << 2 client units earlier, min 200.
@@ -47,8 +49,8 @@ const ENV_BLEND_MS = 5000;
 /** Largest 3D backbuffer in device pixels (about 2560x1760). */
 export const MAX_BACKBUFFER_PIXELS = 4_500_000;
 export const QUALITY: Record<Quality, QualitySettings> = {
-  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, particles: true, renderScale: 1 },
-  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, particles: false, renderScale: 0.75 },
+  high: { msaa: 4, lighting: 'environment', fog: true, drawDistanceTiles: GL_FAR / 128, water: true, textures: true, shadows: true, particles: true, renderScale: 1, lights: true },
+  safe: { msaa: 0, lighting: 'baked', fog: false, drawDistanceTiles: 22, water: false, textures: true, shadows: false, particles: false, renderScale: 0.75, lights: false },
 };
 
 export interface RendererOptions extends RegionOptions { quality?: Quality; clearColor?: [number, number, number]; }
@@ -56,7 +58,9 @@ export interface LoadRegionOptions { radius?: number; plane?: number; /** mesh a
 export interface RenderStats { frameMs: number; cpuMs: number; drawCalls: number; vertices: number; batches: number; visibleBatches: number; hiddenRoofTiles?: number; }
 
 /** One built (map square, render level) mesh. `triTags` (tile per triangle) + `ebo` implement roof removal: cells with hidden tiles draw from a filtered index list. */
-interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; level: number; triTags?: Uint16Array; ebo?: WebGLBuffer; vboBytes: number; eboBytes: number; roofVersion: number; /** hidden roof tiles (64x64) the cells' index ranges leave out */ roofBits?: Uint8Array; }
+interface Batch { mesh: SquareMesh; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; cells: MeshCell[]; level: number; triTags?: Uint16Array; ebo?: WebGLBuffer; vboBytes: number; eboBytes: number; roofVersion: number; /** hidden roof tiles (64x64) the cells' index ranges leave out */ roofBits?: Uint8Array; lights?: BatchLights; }
+/** A level mesh's baked point lights: the ground pass buffer and the model vertices' light attribute (render/lights.ts). */
+interface BatchLights { set: SquareLights; ground?: { vao: WebGLVertexArrayObject; vbo: WebGLBuffer; count: number }; attr?: WebGLBuffer; bytes: number }
 /**
  * The locs of one tile as they are now, drawn instead of the ones in the level's mesh until a mesh that knows the change replaces it.
  * `seq`: when the change was asked for (a build whose inputs were read later includes it). `batch`: absent when nothing baked stands there.
@@ -69,6 +73,7 @@ export type { CameraState, SceneCache };
 export { QUALITY as QUALITY_PRESETS };
 
 const TD_AMBIENT = 1.9, TD_SUN = 0.5;
+const NO_LIGHTS = new Float32Array(64 * 3);
 interface VisList { b: Batch[]; c: MeshCell[]; n: number }
 export class SceneRenderer {
   /** The quality presets (tests tweak them at runtime, e.g. tests/flicker.ts EXP). */
@@ -352,12 +357,14 @@ export class SceneRenderer {
   removeSquare(sx: number, sy: number) {
     for (let level = 0; level < 4; level++) { this.dropBatch(batchKey(level, sx, sy)); this.dropPatches(batchKey(level, sx, sy)); }
     this.shadows.remove((sx << 8) | sy);
+    this.squareLights.delete((sx << 8) | sy);
     this.data.evictSquare(sx, sy);
     this.pruneMeshes();
   }
   private dropBatch(key: number, release = true) {
     const b = this.batches.get(key); if (!b) return;
     this.gl.deleteBuffer(b.vbo); this.gl.deleteVertexArray(b.vao); if (b.ebo) this.gl.deleteBuffer(b.ebo);
+    this.freeLights(b.lights);
     this.batches.delete(key); this.roofDirty = true; if (release) { this.textures.release(key); this.particles.removeSquare(key); }
   }
   /** The player's plane: ground queries, picking and roof removal follow it. */
@@ -395,6 +402,7 @@ export class SceneRenderer {
     let vertexBytes = 0, indexBytes = 0, vertices = 0;
     for (const b of this.batches.values()) { vertexBytes += b.vboBytes; indexBytes += b.eboBytes; vertices += b.mesh.totalVertices; }
     for (const set of this.patches.values()) for (const p of set.values()) vertexBytes += p.batch?.vboBytes ?? 0;
+    for (const b of this.batches.values()) vertexBytes += b.lights?.bytes ?? 0;
     return { batches: this.batches.size, squares: this.loadedSquares().length, vertices, vertexBytes, indexBytes, ...this.data.cacheStats(), meshLimbo: this.meshLimbo.size,
       atlasLayers: this.textures.layerOf.size, pickLevels: this.data.pickLocs.size, animLevels: this.data.animLocs.size, workers: this.pool?.size ?? 0 };
   }
@@ -407,7 +415,7 @@ export class SceneRenderer {
   /** label in memory reports ('title', 'game', ...) */
   debugName = 'scene';
   /** Drops all loaded squares (e.g. before loading a different area). */
-  clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); for (const k of new Set([...this.patches.keys(), ...this.builtSeq.keys()])) this.dropPatches(k); this.patchWant.clear(); this.shadows.clear(); }
+  clear() { for (const k of [...this.batches.keys()]) this.dropBatch(k); for (const k of new Set([...this.patches.keys(), ...this.builtSeq.keys()])) this.dropPatches(k); this.patchWant.clear(); this.shadows.clear(); this.squareLights.clear(); }
   /** Loads the material table and floor definitions every square build needs. */
   async prepare(): Promise<void> { await this.ensureMaterials(); await this.data.floors(); }
   /** The material table (archive 26) drives water, floor/model blanch and brightness; loaded from the cache when not supplied. */
@@ -541,7 +549,7 @@ export class SceneRenderer {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     this.program = p;
-    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_tilt', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable']) this.uniforms[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_viewProj', 'u_origin', 'u_groundOrigin', 'u_yaw', 'u_tilt', 'u_decal', 'u_eye', 'u_wrap', 'u_forward', 'u_shadow', 'u_shadowSize', 'u_mode', 'u_sunDir', 'u_sunColor', 'u_ambient', 'u_sun', 'u_back', 'u_fogColor', 'u_fogNear', 'u_fogFar', 'u_fogCurve', 'u_fogSmooth', 'u_time', 'u_pass', 'u_tex', 'u_params', 'u_layerMap', 'u_texEnabled', 'u_debug', 'u_alphaCoverage', 'u_waterFx', 'u_waterNormals', 'u_sky', 'u_waterTable', 'u_lightPass', 'u_lightColor', 'u_dynCount', 'u_dynLight', 'u_dynColor']) this.uniforms[n] = gl.getUniformLocation(p, n);
   }
 
   private async upload(mesh: SquareMesh, seq: number, install: () => void) {
@@ -570,21 +578,90 @@ export class SceneRenderer {
     if (this.disposed) { recycle(data.buffer); return; } // a build that finished after dispose()
     const gl = this.gl, key = batchKey(mesh.plane, mesh.sx, mesh.sy);
     mesh.data = data; mesh.tags = undefined;
+    const lit = this.q.lights && !budget.lowMemory && triTags ? await this.bakeSquareLights(mesh, data, triTags) : undefined;
+    if (this.disposed) { recycle(data.buffer); return; }
     const vbo = gl.createBuffer()!;
     // chunked upload: one multi-MB bufferData stalls the main thread (and the GPU process) for tens of ms
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.STATIC_DRAW);
     const CHUNK = 1 << 20;
     for (let off = 0; off < data.byteLength; off += CHUNK) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferSubData(gl.ARRAY_BUFFER, off, data, off, Math.min(CHUNK, data.byteLength - off)); if (off + CHUNK < data.byteLength) await slice(SceneRenderer.uploadSliceMs); }
-    const vao = this.worldVao(vbo);
+    const vao = this.worldVao(vbo), lights = lit && this.uploadLights(vao, lit.set, lit.baked);
     this.dropBatch(key, false); // the replacement keeps the pins its prepare() just took
     if (this.q.particles) void this.particles.setSquare(key, mesh.emitters, mesh.plane).then(() => this.particles.setRoofState(this.plane, this.roofHidden));
     const vboBytes = data.byteLength; mesh.data = new Uint8Array(0); // the GPU owns the vertices now; keep no CPU copy
     recycle(data.buffer); // bufferSubData copied it
-    this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1 });
+    this.batches.set(key, { mesh, vao, vbo, cells, level: mesh.plane, triTags, vboBytes, eboBytes: 0, roofVersion: -1, lights });
     this.roofDirty = true;
     if (mesh.shadow) { this.shadows.add(mesh.sx, mesh.sy, mesh.shadow, mesh.shadowLight!); mesh.shadow = undefined; }
     install();
     this.settlePatches(key, seq);
+  }
+
+  // ---- point lights -------------------------------------------------------------------------------------------------
+  /** main-thread time spent baking lights, ms summed (diagnostics) */
+  lightBakeMs = 0;
+  /** option 'Flickering effects' (6008): off holds every light at its waveform's full value */
+  flicker = true;
+  /** lights of the loaded squares (all planes), for the models that move over them */
+  private squareLights = new Map<number, SquareLights>();
+  private lightConfigs?: Promise<Map<number, Uint8Array> | undefined>;
+  private async bakeSquareLights(mesh: SquareMesh, data: Uint8Array, triTags: Uint16Array): Promise<{ set: SquareLights; baked: BakedLights } | undefined> {
+    const d = this.data, { sx, sy } = mesh, near = new Map<number, readonly MapLight[] | undefined>();
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) near.set(((sx + dx) << 8) | (sy + dy), (await d.terrain(sx + dx, sy + dy))?.lights);
+    const world: LightWorld = { height: (p, x, y) => d.height(p, x, y), lights: (x, y) => near.get((x << 8) | y) };
+    if (![...near.values()].some(Boolean)) { this.squareLights.delete((sx << 8) | sy); return undefined; }
+    const configs = await (this.lightConfigs ??= d.cache.files(2, 31).catch(() => { this.lightConfigs = undefined; return undefined; }));
+    const set = SquareLights.build(world, sx, sy, configs);
+    if (!set) { this.squareLights.delete((sx << 8) | sy); return undefined; }
+    this.squareLights.set((sx << 8) | sy, set);
+    const job = bakeLights(set, world, data, triTags, mesh.originX, mesh.originY, mesh.plane);
+    let start = performance.now();
+    for (;;) {
+      const step = job.next(), now = performance.now();
+      if (step.done) { this.lightBakeMs += now - start; return { set, baked: step.value }; }
+      if (now - start >= SceneRenderer.uploadSliceMs) { this.lightBakeMs += now - start; await slice(); start = performance.now(); }
+    }
+  }
+  private uploadLights(worldVao: WebGLVertexArrayObject, set: SquareLights, baked: BakedLights): BatchLights | undefined {
+    const gl = this.gl, out: BatchLights = { set, bytes: 0 };
+    if (baked.models) {
+      out.attr = gl.createBuffer()!; out.bytes += baked.models.byteLength;
+      gl.bindVertexArray(worldVao); gl.bindBuffer(gl.ARRAY_BUFFER, out.attr); gl.bufferData(gl.ARRAY_BUFFER, baked.models, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, baked.slots, gl.UNSIGNED_SHORT, false, 0, 0); // unused components read (0, 0, 1): kind 0
+    }
+    if (baked.groundVertices) {
+      const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!; out.bytes += baked.ground.byteLength;
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, baked.ground, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, GROUND_LIGHT_STRIDE, 0);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, GROUND_LIGHT_STRIDE, 12);
+      out.ground = { vao, vbo, count: baked.groundVertices };
+    }
+    gl.bindVertexArray(null);
+    return out.attr || out.ground ? out : undefined;
+  }
+  private freeLights(l: BatchLights | undefined) {
+    if (!l) return;
+    if (l.attr) this.gl.deleteBuffer(l.attr);
+    if (l.ground) { this.gl.deleteBuffer(l.ground.vbo); this.gl.deleteVertexArray(l.ground.vao); }
+  }
+  private dynPos = new Float32Array(16); private dynColor = new Float32Array(12); private dynCount = 0;
+  /** Sets the lights of the tile under a model at scene position (x, z GL) for the following draws; `eye` for camera-relative space. */
+  private setDynamicLights(x: number, z: number, cycle: number, ex: number, ey: number, ez: number) {
+    const north = -z, set = this.squareLights.get((Math.floor(x / 8192) << 8) | Math.floor(north / 8192));
+    const list = set?.at(this.plane, ((x >> 7) & 63) | (((north >> 7) & 63) << 6));
+    const n = list && this.q.lights ? Math.min(LIGHT_SLOTS, list.length) : 0;
+    if (!n && !this.dynCount) return;
+    this.dynCount = n;
+    const gl = this.gl, u = this.uniforms;
+    gl.uniform1i(u.u_dynCount, n);
+    if (!n) return;
+    const colours = set!.animate(cycle, this.flicker);
+    for (let i = 0; i < n; i++) {
+      const l = set!.placed[list![i]];
+      this.dynPos[i * 4] = l.x - ex; this.dynPos[i * 4 + 1] = -l.h - ey; this.dynPos[i * 4 + 2] = -l.north - ez; this.dynPos[i * 4 + 3] = l.radius * l.radius;
+      this.dynColor.set(colours.subarray(l.kind * 3, l.kind * 3 + 3), i * 3);
+    }
+    gl.uniform4fv(u.u_dynLight, this.dynPos); gl.uniform3fv(u.u_dynColor, this.dynColor);
   }
 
   // ---- roof removal -----------------------------------------------------------------------------------------------
@@ -768,12 +845,16 @@ export class SceneRenderer {
     gl.uniform1i(u.u_alphaCoverage, q.msaa > 0 ? 1 : 0);
     gl.colorMask(true, true, true, false);
     if (q.msaa > 0 && this.debugMode === 0) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    const cycle = Math.floor(timeMs / 20);
+    this.dynCount = 0; gl.uniform1i(u.u_dynCount, 0); gl.uniform1i(u.u_lightPass, 0);
     let bound: Batch | undefined;
     const drawCells = (list: VisList) => {
       for (let i = 0; i < list.n; i++) {
         const b = list.b[i], c = list.c[i];
         if (bound !== b) {
-          bound = b; gl.bindVertexArray(b.vao); gl.uniform3f(u.u_origin, b.mesh.originX * 128 - ex0, -ey0, -(b.mesh.originY * 128) - ez0); gl.uniform2f(u.u_groundOrigin, b.mesh.originX * 128, b.mesh.originY * 128);
+          bound = b; gl.bindVertexArray(b.vao);
+          if (b.lights?.attr) gl.uniform3fv(u.u_lightColor, q.lights ? b.lights.set.animate(cycle, this.flicker) : NO_LIGHTS);
+          gl.uniform3f(u.u_origin, b.mesh.originX * 128 - ex0, -ey0, -(b.mesh.originY * 128) - ez0); gl.uniform2f(u.u_groundOrigin, b.mesh.originX * 128, b.mesh.originY * 128);
           if (q.shadows) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadows.texture((b.mesh.sx << 8) | b.mesh.sy) ?? this.shadows.empty); gl.activeTexture(gl.TEXTURE0); }
         }
         if (c.seg) for (let k = 0; k < c.seg.length; k += 2) {
@@ -787,11 +868,14 @@ export class SceneRenderer {
     let tilted = false;
     const setModel = (x: number, y: number, z: number, yaw: number, pitch = 0, roll = 0, lift = 0) => {
       gl.uniform3f(u.u_origin, x - ex0, y - ey0, z - ez0); gl.uniform1f(u.u_yaw, yaw);
+      if (this.squareLights.size) this.setDynamicLights(x, z, cycle, ex0, ey0, ez0);
       if (pitch || roll || lift) { gl.uniform3f(u.u_tilt, pitch, roll, lift); tilted = true; } else if (tilted) { gl.uniform3f(u.u_tilt, 0, 0, 0); tilted = false; }
     };
     drawCells(vo);
+    if (q.lights && this.debugMode === 0) this.drawGroundLights(vo, cycle, ex0, ey0, ez0);
     this.actors.draw(0, setModel);
     this.fx()?.draw(0, setModel);
+    this.clearDynamicLights();
     gl.uniform1f(u.u_yaw, 0);
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.uniform1i(u.u_pass, 1);
@@ -799,6 +883,7 @@ export class SceneRenderer {
     drawCells(va);
     this.actors.draw(1, setModel, this.quality === 'high'); // with the character shadows
     this.fx()?.draw(1, setModel);
+    this.clearDynamicLights();
     gl.uniform1f(u.u_yaw, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); gl.colorMask(true, true, true, true);
     if (q.particles && this.particleOccluders && this.particles.stats.particles > 0) {
@@ -828,6 +913,30 @@ export class SceneRenderer {
     const cpu = performance.now() - t0;
     this.stats = { frameMs: this.stats.frameMs, cpuMs: cpu, drawCalls: draws, vertices: verts, batches: this.batches.size, visibleBatches, hiddenRoofTiles: this.roofHidden?.size ?? 0 };
   }
+
+  private clearDynamicLights() { if (this.dynCount) { this.dynCount = 0; this.gl.uniform1i(this.uniforms.u_dynCount, 0); } }
+  /** The light pass over the visible squares' ground (after the opaque terrain): only the pixels that show that ground are multiplied. */
+  private drawGroundLights(list: VisList, cycle: number, ex: number, ey: number, ez: number) {
+    const gl = this.gl, u = this.uniforms;
+    let last: Batch | undefined, drawn = false;
+    for (let i = 0; i < list.n; i++) {
+      const b = list.b[i], g = b.lights?.ground;
+      if (b === last || !g) continue;
+      last = b;
+      if (!drawn) {
+        drawn = true;
+        gl.uniform1i(u.u_lightPass, 1); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.enable(gl.BLEND); gl.blendFunc(gl.DST_COLOR, gl.ONE); gl.depthFunc(gl.EQUAL); gl.depthMask(false);
+      }
+      gl.bindVertexArray(g.vao); gl.uniform3fv(u.u_lightColor, b.lights!.set.animate(cycle, this.flicker));
+      gl.uniform3f(u.u_origin, b.mesh.originX * 128 - ex, -ey, -(b.mesh.originY * 128) - ez);
+      gl.drawArrays(gl.TRIANGLES, 0, g.count); this.lightDraws++;
+    }
+    if (!drawn) return;
+    gl.uniform1i(u.u_lightPass, 0); gl.disable(gl.BLEND); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+    if (this.q.msaa > 0) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+  }
+  /** ground light draws of all frames (diagnostics / tests) */
+  lightDraws = 0;
 
   /**
    * Original 623 minimap source: the loaded scene of one map square rendered top-down (orthographic, north up) with the
@@ -868,6 +977,7 @@ export class SceneRenderer {
     gl.uniform3f(u.u_fogColor, 0, 0, 0); gl.uniform1f(u.u_fogNear, 1e9); gl.uniform1f(u.u_fogFar, 1e9 + 1); gl.uniform1i(u.u_fogCurve, 0); gl.uniform1i(u.u_fogSmooth, 0);
     gl.uniform1f(u.u_shadowSize, 0); gl.uniform1i(u.u_shadow, 2); gl.uniform1f(u.u_time, 0); gl.uniform1f(u.u_yaw, 0);
     const useTex = this.textures.ready;
+    gl.uniform1i(u.u_lightPass, 0); gl.uniform1i(u.u_dynCount, 0); gl.uniform3fv(u.u_lightColor, NO_LIGHTS);
     gl.uniform1i(u.u_texEnabled, useTex ? 1 : 0); gl.uniform1i(u.u_debug, 6); gl.uniform1i(u.u_alphaCoverage, 0); gl.uniform1i(u.u_waterFx, 0);
     if (useTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.textures.texture); gl.uniform1i(u.u_tex, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.paramsTexture); gl.uniform1i(u.u_params, 1);

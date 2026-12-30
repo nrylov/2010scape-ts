@@ -7,6 +7,13 @@ layout(location=2) in vec4 a_unlit;
 layout(location=3) in vec4 a_baked;
 layout(location=4) in vec2 a_uv;
 layout(location=5) in vec2 a_mat;
+layout(location=6) in vec4 a_light; // point lights of a static model vertex (lights.ts): kind << 10 | factor * 64, 0 = none
+invariant gl_Position;      // the ground light pass redraws ground triangles at exactly their depth
+uniform highp int u_lightPass; // 1: ground light pass (a_unlit = light colour at full intensity, alpha = kind)
+uniform vec3 u_lightColor[64]; // colour x flicker intensity per kind of this square, 0 = none
+uniform int u_dynCount;     // point lights of the tile a moving model stands on (kga fixed function lights 2..5)
+uniform vec4 u_dynLight[4]; // xyz = position (camera-relative), w = radius^2
+uniform vec3 u_dynColor[4];
 uniform mat4 u_viewProj;
 uniform vec3 u_origin;
 uniform vec3 u_eye;   // camera position in render space (camera-relative: 0 for the world view)
@@ -81,7 +88,19 @@ void main() {
   // diverge and 2/3 on flat faces, scales the directional terms, see litMesh) and the clamped colour is interpolated: ambient = sun
   // colour * ambient, light 0 = sun colour * sun along L, light 1 = sun colour * -back along -L, GL_COLOR_MATERIAL = vertex colour
   float nl = dot(v_normal, u_sunDir);
-  v_lit = clamp(a_unlit.rgb * u_sunColor * (u_ambient + lightScale * (u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0))), 0.0, 1.0);
+  vec3 lightSum = u_sunColor * (u_ambient + lightScale * (u_sun * max(nl, 0.0) - u_back * max(-nl, 0.0)));
+  // point lights add to the sum before the clamp: diffuse x max(N.L, 0) x r^2 / d^2 (quadratic attenuation only, unnormalised normal)
+  if (a_light.x > 0.0) for (int i = 0; i < 4; i++) {
+    float v = a_light[i], k = floor(v / 1024.0);
+    lightSum += u_lightColor[int(k)] * ((v - k * 1024.0) / 64.0);
+  }
+  for (int i = 0; i < u_dynCount; i++) {
+    vec3 d = u_dynLight[i].xyz - world;
+    float d2 = max(dot(d, d), 1.0);
+    lightSum += u_dynColor[i] * (max(dot(v_normal, d) * inversesqrt(d2), 0.0) * u_dynLight[i].w / d2);
+  }
+  v_lit = clamp(a_unlit.rgb * lightSum, 0.0, 1.0);
+  if (u_lightPass == 1) v_lit = a_unlit.rgb * u_lightColor[int(a_unlit.a * 255.0 + 0.5)];
   vec3 pos = world;
   // floor decorations (flag bit 15): pulled towards the eye along the view ray (same pixel, slightly nearer depth) so they always win over
   // the coplanar ground under them; 1 unit + 0.1 % of the distance stays far above the depth resolution and below any real gap
@@ -121,6 +140,7 @@ uniform int u_fogSmooth;     // 1: plugin smooth/edge fog (water keeps the gener
 uniform float u_time;
 float fogShape(float t) { return u_fogCurve == 1 ? t * t * (3.0 - 2.0 * t) : u_fogCurve == 2 ? (1.0 - exp(-4.0 * t)) / (1.0 - exp(-4.0)) : t; }
 uniform int u_pass;          // 0 opaque, 1 blended
+uniform highp int u_lightPass;
 uniform sampler2DArray u_tex;
 uniform sampler2D u_params;
 uniform sampler2D u_layerMap; // R32F: atlas layer + 1 of each global material id (0 = not resident)
@@ -161,6 +181,10 @@ int matLayer(float m) {
 }
 void main() {
   g_dx = dFdx(v_uv); g_dy = dFdy(v_uv); g_dx2 = dFdx(v_uv2); g_dy2 = dFdy(v_uv2); g_dx3 = dFdx(v_uv3); g_dy3 = dFdy(v_uv3);
+  if (u_lightPass == 1) { // blended DST_COLOR, ONE (screen *= 1 + light), fogged towards black as the client draws it
+    o_color = vec4(v_lit * (1.0 - fogShape(clamp((v_depth - u_fogNear) / max(u_fogFar - u_fogNear, 1.0), 0.0, 1.0))), 1.0);
+    return;
+  }
   vec4 base = u_mode == 1 ? v_unlit : v_baked;
   vec3 rgb = base.rgb;
   float alpha = v_unlit.a;
