@@ -233,8 +233,8 @@ export class Rs623Ui {
         this.raf = requestAnimationFrame(loop);
         this.resumeLoop = () => { if (!this.raf) this.raf = requestAnimationFrame(loop); };
         this.tickTimer = window.setInterval(() => {
-            // The original client cycle is 20 ms; the host tick runs every 30 ms, so derive the clock (op 3300) from time
-            // or every cycle-based script (text caret blink, 40-cycle period) would run 1.5x slow.
+            // One tick per 20 ms client cycle, so onTimer scripts run at the original rate (a slow tick is skipped, not queued).
+            // The clock (op 3300) comes from time, so it stays right when ticks are dropped.
             const cycle = Math.floor(performance.now() / 20), second = cycle - cycle % 50;
             // Server-opened groups run their onLoads inside the packet (runtime.loadedNow, like qj.a -> ot.c); transmit listeners
             // run on the next cycle. Only skip a tick while a network frame is still being applied.
@@ -243,7 +243,7 @@ export class Rs623Ui {
             // Scripts that wait for a whole second (3300 % 50 = 0: the lobby's update countdown) must see it although a tick may step over it.
             this.cycle = this.secondSeen < second ? (this.secondSeen = second) : cycle;
             this.runtime.tick().catch((e) => this.noteError(e));
-        }, 30);
+        }, 20);
     }
 
     private fire(widget: WidgetInstance, command: number, ctx: { mouseX?: number; mouseY?: number; operation?: number } = {}) {
