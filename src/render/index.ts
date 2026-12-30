@@ -379,8 +379,16 @@ export class SceneRenderer {
   get currentPlane() { return this.plane; }
   /** Sets the lighting/fog record of the square the player stands in. */
   setEnvironment(sx: number, sy: number) {
-    if (!this.data.hasTerrain(sx * 64, sy * 64)) return;
-    const target = this.data.environment(sx, sy);
+    this.envPending = [sx, sy];
+    this.applyEnvironment();
+  }
+  /** The square asked for while its terrain was still loading (a teleport): retried every frame. */
+  private envPending: [number, number] | undefined;
+  private applyEnvironment() {
+    const square = this.envPending;
+    if (!square || !this.data.hasTerrain(square[0] * 64, square[1] * 64)) return;
+    this.envPending = undefined;
+    const target = this.data.environment(square[0], square[1]);
     if (target === this.envGoal) return; this.envGoal = target;
     // uba.a: the lighting/fog record changes linearly over 5000 ms (ii.b(5000, ...) when the player crosses into another square)
     this.envFrom = this.env; this.envTarget = target; this.envStart = performance.now();
@@ -388,6 +396,7 @@ export class SceneRenderer {
   }
   private envFrom: RegionEnvironment = DEFAULT_ENV; private envTarget: RegionEnvironment | undefined; private envStart = 0; private envGoal: RegionEnvironment | undefined;
   private blendEnvironment(now: number) {
+    this.applyEnvironment();
     const to = this.envTarget; if (!to) return;
     const f = Math.min(1, (now - this.envStart) / ENV_BLEND_MS), from = this.envFrom;
     if (f >= 1) { this.env = to; this.envTarget = undefined; return; }

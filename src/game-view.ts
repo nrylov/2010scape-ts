@@ -73,7 +73,9 @@ export class GameView {
   private typing = false;
   /** W13: a chatbox text-entry prompt (varc 5 != 0: add friend, private message, amounts) is typing too; plugins must not claim its letters (WASD camera dropped a, d, e, q, w). */
   /** The Grand Exchange item search (interface 389) takes typed letters too, without a varc prompt. */
-  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0 || [...this.ui.runtime.state.attachments.values()].includes(389); }
+  private get prompting() { return (this.ui.runtime.varcs.get(5) ?? 0) !== 0 || this.quickChatOpen || [...this.ui.runtime.state.attachments.values()].some(id => id === 389 || id === 594); }
+  /** The quick chat menu (137:0) takes the hotkeys, so key-claiming plugins must let them through while it is shown. */
+  private get quickChatOpen() { return this.ui.runtime.state.all().some(w => w.alive && w.id === 137 << 16 && w.childIndex < 0 && !w.hidden); }
   /** Chat line gating while a key-claiming plugin runs (src/console/chatGate.ts). */
   private chatGate!: ChatGate;
   /** Developer console (backquote key; src/console). */
@@ -168,9 +170,11 @@ export class GameView {
     this.social = new SocialClient({
       chat: this.ui.commands.chat, huffman: () => this.huffman, localName: () => this.session.world.name || this.username, rights: () => this.session.world.rights,
       worldId: () => 1, send: (op, body) => session.send(op, body),
+      quickChat: (id, values) => this.ui.commands.quickChat.render(id, values),
       transmit: kind => { if (kind === 'chat') this.ui.runtime.markChat(); else this.ui.runtime.markTransmit(kind === 'friends' ? 1420 : 1421); },
       setFilters: (pub, priv, trade) => { const f = this.ui.commands.chatFilters; this.ui.commands.chatFilters = { publicChat: pub ?? f.publicChat, privateChat: priv ?? f.privateChat, trade: trade ?? f.trade }; },
     });
+    this.ui.commands.quickChat.send = this.ui.commands.send = (op, body) => session.send(op, body);
     const socialTable = socialOps(this.social, () => this.session.world.name || this.username, () => this.session.world.rights);
     this.ui.commands.client.host = appearanceHost(session.world, id => media!.actors.wearableIndex(id), () => this.ui.repaint(), exchangeHost(() => this.session.world.grandExchangeOffers, socialHost(socialTable, this.ui.commands.client.host)));
     this.ui.extensions.push(socialExtension(socialTable));
@@ -230,14 +234,22 @@ export class GameView {
   private huffman?: Huffman;
   /** Server PublicChat (61): u16 index, u16 effects, u8 rights, smart length, huffman text -> chat history line (type 2). */
   private publicChat(body: Uint8Array) {
-    if (!this.huffman) return;
     const r = new Reader(body), index = r.u16(), effects = r.u16(), rights = r.u8();
+    // Bit 0x8000 is quick chat (ii.java fg.o): u16 phrase id and its values instead of Huffman text.
+    if (effects & 0x8000) {
+      const id = r.u16(), values = body.slice(r.pos);
+      void this.ui.commands.quickChat.render(id, values).then(text => this.publicLine(index, effects, rights, text), e => console.warn('[rs623] quick chat dropped', e));
+      return;
+    }
+    if (!this.huffman) return;
     const length = r.smart();
-    const text = decodeText(this.huffman.decompress(body, r.pos, length).text);
+    this.publicLine(index, effects, rights, decodeText(this.huffman.decompress(body, r.pos, length).text));
+  }
+  private publicLine(index: number, effects: number, rights: number, text: string) {
     const w = this.session.world, p = w.players.get(index);
     const name = p?.name ?? (index === w.index ? this.username : '');
     if (!this.social.publicChat(name, effects, rights, text, index === w.index)) return; // ignored sender: no chat line and no overhead text (ii.java fg.o)
-    this.overhead.say(index === w.index ? 'self' : `p${index}`, text, effects);
+    this.overhead.say(index === w.index ? 'self' : `p${index}`, text, effects & 0x7fff);
     this.pluginHost.observer.publicChat(name, text);
   }
 

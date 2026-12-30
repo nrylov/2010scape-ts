@@ -183,7 +183,7 @@ describe('world application', () => {
 
 describe('chat variants 18/23/29/32/65', () => {
   const huffman = new Huffman(new Uint8Array(256).fill(8));
-  const make = (quickChat?: (id: number, params: Uint8Array) => string | undefined) => {
+  const make = (quickChat?: (id: number, params: Uint8Array) => Promise<string>) => {
     const chat = new ChatHistory();
     const social = new SocialClient({ chat, huffman: () => huffman, localName: () => 'Me', rights: () => 0, worldId: () => 1, send: () => {}, transmit: () => {}, setFilters: () => {}, quickChat });
     return { chat, social };
@@ -195,17 +195,22 @@ describe('chat variants 18/23/29/32/65', () => {
     social.packet(18, w().u8(1).text('alice').text('Alice').u8(1).smart(b.length).raw(huffman.compress(b)).finish());
     expect(last(chat)).toMatchObject({ type: 24, text: 'hello' });
   });
-  test('quick chat packets need the resolver; with it 23/29/32/65 give types 25/19/18/20', () => {
-    const { chat, social } = make((id, params) => `qc${id}:${params.length}`);
+  test('quick chat packets need the resolver; with it 23/29/32/65 give types 25/19/18/20', async () => {
+    const { chat, social } = make(async (id, params) => `qc${id}:${params.length}`);
     social.packet(23, w().u8(0).text('bob').u8(0).u16(77).u8(9).finish());
+    await social.settled();
     expect(last(chat)).toMatchObject({ type: 25, text: 'qc77:1' });
     social.packet(29, w().text('carl').u16(5).finish());
+    await social.settled();
     expect(last(chat)).toMatchObject({ type: 19, text: 'qc5:0' });
     social.packet(32, w().u8(0).text('dan').u16(1).u8(0).u16(2).u8(0).u16(9).finish());
+    await social.settled();
     expect(last(chat)).toMatchObject({ type: 18, text: 'qc9:0' });
     social.packet(65, w().u8(0).text('eve').i32(0).i32(0).u16(1).u8(0).u16(3).u8(0).u16(4).finish());
+    await social.settled();
     expect(last(chat)).toMatchObject({ type: 20, text: 'qc4:0' });
     social.packet(32, w().u8(0).text('dan').u16(1).u8(0).u16(2).u8(0).u16(9).finish()); // duplicate unique id
+    await social.settled();
     expect(chat.count).toBe(4);
   });
   test('without a resolver the quick chat line is dropped, not mis-rendered', () => {

@@ -30,7 +30,7 @@ export interface SocialDeps {
     /** CS2 chat filter state (public, private, trade) that packets 44/89 overwrite. */
     setFilters(publicChat: number | undefined, privateChat: number | undefined, trade: number | undefined): void;
     /** Quick chat text of a message id and its parameter bytes (cache tables); undefined when unavailable. */
-    quickChat?(id: number, params: Uint8Array): string | undefined;
+    quickChat?(id: number, params: Uint8Array): Promise<string>;
     setTimer?(fn: () => void, ms: number): unknown;
     clearTimer?(handle: unknown): void;
 }
@@ -40,6 +40,8 @@ const iconFor = (rights: number) => (rights >= 2 ? "<img=1>" : rights === 1 ? "<
 export class SocialClient {
     readonly state = new SocialState();
     /** Presence notices waiting their 5 second delay (client list us.d of ni records). */
+    /** Quick chat lines resolve their tables first; chaining keeps them in arrival order. */
+    private quickLines: Promise<void> = Promise.resolve();
     private readonly notices: { name: string; online: boolean; handle: unknown }[] = [];
     constructor(private readonly deps: SocialDeps) {}
 
@@ -192,13 +194,13 @@ export class SocialClient {
     /**
      * Chat variants the original ii.java reads (types 18-25 of te.a). 18/23: hasDisplay, names, rights, huffman or quick chat (types 24/25);
      * 29: name + quick chat sent to a friend (19); 32: names, u16 hi + u24 lo id, rights, quick chat (18); 65: as 32 with a leading long channel (20).
-     * Quick chat text needs `deps.quickChat` (the cache's quick-chat tables are not decoded yet); without it the line is dropped.
+     * Quick chat text comes from `deps.quickChat` (social/quickchat.ts); without it the line is dropped.
      */
     private chatVariant(op: number, body: Uint8Array) {
         const r = new Reader(body);
         if (op === 29) {
-            const name = r.text(), id = r.u16(), text = this.deps.quickChat?.(id, body.subarray(r.pos));
-            if (text !== undefined) this.line(19, text, name, name, name, 0, id, null);
+            const name = r.text(), id = r.u16();
+            this.quickLine(id, body.subarray(r.pos), text => this.line(19, text, name, name, name, 0, id, null));
             return;
         }
         const hasDisplay = r.u8() === 1, name = r.text(), display = hasDisplay ? r.text() : name;
@@ -210,10 +212,18 @@ export class SocialClient {
         if (rights <= 1 && this.state.isIgnored(display)) return;
         const icon = iconFor(rights);
         if (op === 18) { this.line(24, this.text(r), icon + name, icon + display, name, 0, -1, null); return; }
-        const id = r.u16(), text = this.deps.quickChat?.(id, body.subarray(r.pos));
-        if (text === undefined) return;
-        this.line(op === 23 ? 25 : op === 32 ? 18 : 20, text, icon + name, icon + display, name, 0, id, channel);
+        const id = r.u16();
+        this.quickLine(id, body.subarray(r.pos), text => this.line(op === 23 ? 25 : op === 32 ? 18 : 20, text, icon + name, icon + display, name, 0, id, channel));
     }
+
+    private quickLine(id: number, params: Uint8Array, add: (text: string) => void) {
+        const render = this.deps.quickChat;
+        if (!render) return;
+        const bytes = params.slice();
+        this.quickLines = this.quickLines.then(async () => add(await render(id, bytes))).catch(e => console.warn("[rs623 social] quick chat line dropped", e));
+    }
+    /** Resolves once the quick chat lines received so far are in the history (tests). */
+    settled(): Promise<void> { return this.quickLines; }
 
     private privateTo(r: Reader) {
         const name = r.text(), text = this.text(r);
