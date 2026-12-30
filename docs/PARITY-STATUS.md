@@ -12,7 +12,7 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | # | Item | Status | Size | Evidence |
 | --- | --- | --- | --- | --- |
 | 5 | Actor lean while turning and per-body-part turning / animations | NOT REACHABLE | - | no 623 render animation sets opcodes 27 / 31 / 33 / 34 / 36 / 55, and this server sends no per-part mask |
-| 6 | Quick chat: menus (CS2 5050-5073), sending and incoming public/private/channel lines are implemented (`src/social/quickchat.ts`); not yet driven in a browser | SOURCE + UNIT TESTS | - | `tests/quickchat.test.ts`; server `test/quickchat.test.ts` |
+| 6 | Quick chat: menus (CS2 5050-5073), sending and incoming public/private/channel lines are implemented (`src/social/quickchat.ts`); driven in WebKit with two players (`tests/quickchat-flow.ts`, 6/6); number hotkeys are ignored in the menu opened from the friends list; item-search phrases not driven | PARTLY VERIFIED | - | `tests/quickchat.test.ts`; server `test/quickchat.test.ts` |
 | 12 | Scenery and terrain differences from the original: some tree shadows, grass contrast, a mound by the Draynor road, um-shore tiles | PARTIAL | M | `RENDERER.md`, earlier side-by-side; not re-measured |
 | 13 | Server opcodes 33, 60, 102 | VERIFIED MISSING | S | `coverage/packets.md`; skipped safely, the server does not send them |
 
