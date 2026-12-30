@@ -13,9 +13,12 @@ Size: S <= 1 day of agent work, M = 2-4, L = 5+.
 | --- | --- | --- | --- | --- |
 | 5 | Actor lean while turning and per-body-part turning / animations | NOT REACHABLE | - | no 623 render animation sets opcodes 27 / 31 / 33 / 34 / 36 / 55, and this server sends no per-part mask |
 | 6 | Quick chat: incoming lines are dropped, the quick-chat menu cannot send | VERIFIED MISSING | M | code: no `quickChat` provider in `game-view.ts`; CS2 5058-5072 unbacked. Whether this server uses it was not checked |
-| 11 | Particles: no per-particle loc collision (kea opcode 33) and no positional force fields (opcode 9 / model effectors, 11 emitters) | PARTIAL | M | `a.a(r, long)` tests the loc models of the particle's tile; drag, ground kill, plane limits and the detail level are done |
 | 12 | Scenery and terrain differences from the original: some tree shadows, grass contrast, a mound by the Draynor road, um-shore tiles | PARTIAL | M | `RENDERER.md`, earlier side-by-side; not re-measured |
 | 13 | Server opcodes 33, 60, 102 | VERIFIED MISSING | S | `coverage/packets.md`; skipped safely, the server does not send them |
+
+Particle loc collision and positional force fields are not listed: no content reaches them (cache scan of the 203 emitter types and
+61044 models). Emitter opcode 33 (`kea.A`, the only switch of the loc collision in `a.a`) is set by no emitter. The model force fields
+(`kea` opcode 9 with effector vertices) exist only on the Christmas cupboards 47763-47765, which none of the 1512 decodable map squares places.
 
 ## Fixed in this pass
 

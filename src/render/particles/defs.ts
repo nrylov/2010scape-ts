@@ -85,7 +85,7 @@ export function decodeForce(bytes: Uint8Array): ForceDef {
     else if (op === 3) { f.x = r.i32(); f.y = r.i32(); f.z = r.i32(); }
     else if (op === 4) { r.u8(); r.i32(); }
     else if (op === 6) f.kind = r.u8();
-    else if (op === 7) r.u8(); else if (op === 8 || op === 9 || op === 10) { if (op === 10) r.u8(); }
+    else if (op === 7) r.u8(); else if (op === 8 || op === 9 || op === 10) { /* mp: flags without a value */ }
     else throw new Error('particle force opcode ' + op);
   }
   return f;
