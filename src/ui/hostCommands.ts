@@ -14,6 +14,7 @@ import type { ScriptStacks } from "./vm";
 import type { NativeInterfaces } from "./runtime";
 import { ChatHistory } from "./chat";
 import { ClientCommands } from "./clientCommands";
+import { QuickChat } from "../social/quickchat";
 import { systemUpdate } from "../lobby/systemUpdate";
 
 interface ParamTypeDef { isString: boolean; defaultInt: number; defaultString: string; /** Opcode 4 (fq.c = false): a members' item keeps it on a free-to-play world. */ keptForFree?: boolean }
@@ -45,10 +46,12 @@ export class HostCommands {
     private readonly items = new Map<number, Promise<Map<number, number | string>>>();
     /** Client-state commands (preferences, audio, packing, host seams); see clientCommands.ts. */
     readonly client = new ClientCommands();
+    /** Quick chat tables and the CS2 ops 5050-5073. */
+    readonly quickChat: QuickChat;
     /** Times each STUB opcode ran, for the audit doc. */
     readonly stubbed = new Map<number, number>();
 
-    constructor(private readonly cache: ScriptCache, private readonly runtime: () => NativeInterfaces, private readonly members: () => boolean = () => true) {}
+    constructor(private readonly cache: ScriptCache, private readonly runtime: () => NativeInterfaces, private readonly members: () => boolean = () => true) { this.quickChat = new QuickChat(cache); }
 
     private paramType(id: number): Promise<ParamTypeDef> {
         let v = this.params.get(id);
@@ -143,6 +146,7 @@ export class HostCommands {
     async execute(opcode: number, secondary: boolean, s: ScriptStacks): Promise<boolean> {
         const pi = () => s.popInt(), ps = () => s.popString() ?? "";
         const I = (v: number) => s.pushInt(v), S = (v: string) => s.pushString(v);
+        if (opcode >= 5050 && opcode <= 5073) return this.quickChat.execute(opcode, s);
         switch (opcode) {
             // ---- audio play requests 3200-3209 are in clientCommands.ts; volume preferences below ----
             case 6018: audio623.setEffectsVolume(pi()); return true;
@@ -248,10 +252,6 @@ export class HostCommands {
             case 5006: { this.onChatType?.(pi()); return true; }        // chat_settype: 0 public, 1 clan (client packet 72)
             case 5008: { this.onSendChat?.(ps()); return true; }        // chat_sendpublic
             case 5009: { const text = ps(), name = ps(); this.onSendPrivate?.(name, text); return true; }
-            // ---- quick chat dictionaries ----
-            case 5050: case 5055: pi(); S(""); return true;
-            case 5051: case 5053: case 5056: pi(); I(0); return true;
-            case 5052: case 5054: case 5057: case 5062: pi(); pi(); I(0); return true;
             case 5102: I(0); return true;                               // modifier key held
             case 5428: pi(); pi(); I(0); return true;
             case 6506: pi(); I(-1); S(""); I(0); S(""); I(0); I(0); S(""); return true; // world list entry
