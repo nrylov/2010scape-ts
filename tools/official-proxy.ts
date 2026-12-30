@@ -4,13 +4,15 @@
  *  page / bundle / socket requests are logged to LOG_DIR/access.log; both are capped at 4 MB (the previous file is kept as .1).
  *  The relay gets the client's address in X-Forwarded-For. A value from outside is replaced, unless the peer is in TRUSTED_PROXY_CIDRS (default none):
  *  list the load balancer there when one is in front, and its last entry is used (tools/client-address.ts).
- *  env: LOG_ALL=1 (log every request), WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
+ *  env: GAME_HTTP (host:port of the game's HTTP server, for photo-booth uploads), LOG_ALL=1 (log every request), WWW_DIR, RELAY (host:port), PORT, TLS_CERT, TLS_KEY, MOBILE_ASSETS_DIR (optional), LOG_DIR (default local/official/logs) */
 import { existsSync, statSync, appendFileSync, renameSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
 import { clientAddress, trustedPeers } from './client-address.ts';
 
 const www = resolve(process.env.WWW_DIR ?? 'local/official/www');
 const relay = process.env.RELAY ?? '127.0.0.1:8463';
+/** The game's HTTP port, for photo-booth uploads only. Unset: the booth cannot save. */
+const gameHttp = process.env.GAME_HTTP;
 const mobileDir = resolve(process.env.MOBILE_ASSETS_DIR ?? 'local/mobile-assets');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
@@ -67,6 +69,15 @@ const server = Bun.serve<WsData>({
         return req.headers.get('if-none-match') === etag ? new Response(null, { status: 304, headers }) : new Response(body, { headers });
       }
       catch { return new Response('relay unavailable', { status: 502 }); }
+    }
+    // Only the one-use photo-booth path is passed on; the game checks the token and the picture.
+    if (gameHttp && /^\/photos\/capture\/[a-f0-9]{48}$/.test(url.pathname) && (req.method === 'GET' || req.method === 'POST')) {
+      if (Number(req.headers.get('content-length') ?? 0) > 256 * 1024) return new Response('too large', { status: 413 });
+      try {
+        const upstream = await fetch(`http://${gameHttp}${url.pathname}`, { method: req.method, redirect: 'error', signal: AbortSignal.timeout(10_000),
+          headers: req.method === 'POST' ? { 'content-type': req.headers.get('content-type') ?? '' } : {}, body: req.method === 'POST' ? await req.arrayBuffer() : undefined });
+        return new Response(await upstream.arrayBuffer(), { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') ?? 'text/plain', 'cache-control': 'no-store' } });
+      } catch { return new Response('game unavailable', { status: 502 }); }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('method not allowed', { status: 405 });
     let path = decodeURIComponent(url.pathname);

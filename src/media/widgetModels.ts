@@ -29,6 +29,7 @@ export interface WidgetMediaServices {
 interface Prepared { gl: GlModel; model: DecodedModel; labels: number[][]; textures: Map<number, GlTexture> }
 
 const MAX_PREPARED = 96;
+const PORTRAIT_ANIM = 12411;
 
 export class WidgetModels implements WidgetModelRenderer {
     readonly prepared = new Map<string, Prepared | null | Promise<void>>();
@@ -152,6 +153,33 @@ export class WidgetModels implements WidgetModelRenderer {
             ctx.clearRect(0, 0, ww, hh); ctx.drawImage(small, 0, 0, rw * k, rh * k);
         }
         return { canvas, offsetX: -x0, offsetY: -y0 };
+    }
+    /** The character's head on its own, fitted to a square: the picture the photo booth takes. */
+    async portrait(appearance: Uint8Array, size: number): Promise<HTMLCanvasElement | undefined> {
+        const s = this.s, model = await s.heads.head(appearance);
+        if (!model || !model.a.length) return undefined;
+        const [textures, materials] = await Promise.all([s.defs.glTextures(model), s.defs.glMaterials()]);
+        let gl = { ...glModel(model, 64, 768, materials ?? undefined), height: 0 };
+        // Posed as the booth's own preview (interface 549): the first frame of its head animation, which closes the mouth.
+        const seq = await s.anims.ensure(PORTRAIT_ANIM).then(() => s.anims.seqIfLoaded(PORTRAIT_ANIM));
+        const frame = seq?.frameIds.length ? s.anims.frame(seq.frameIds[0]) : undefined;
+        if (frame && model.vertexSkins) {
+            const out = { x: new Int32Array(model.x.length), y: new Int32Array(model.y.length), z: new Int32Array(model.z.length) };
+            poseModel(model, frame, skinLabels(model), out);
+            gl = { ...gl, x: out.x, y: out.y, z: out.z };
+        }
+        const cam: Camera = { xan: 0, yan: 1979, zan: 0, xoff: 0, yoff: 0, zoom: 1700, cx: 0, cy: 0, sx: 512, sy: 512, flat: false };
+        const raster = new GlRaster(), bounds = raster.bounds(gl, cam);
+        if (!bounds) return undefined;
+        const k = (size * 0.9) / Math.max(1, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+        raster.resize(size, size);
+        raster.draw(gl, { ...cam, sx: 512 * k, sy: 512 * k, cx: size / 2 - ((bounds.x0 + bounds.x1) / 2) * k, cy: size / 2 - ((bounds.y0 + bounds.y1) / 2) * k }, textures);
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext("2d")!, img = ctx.createImageData(size, size), d = new Uint32Array(img.data.buffer), px = raster.pixels;
+        for (let i = 0; i < size * size; i++) { const v = px[i]; if (v >>> 24) d[i] = ((v >>> 24) << 24) | ((v & 0xff) << 16) | (v & 0xff00) | ((v >>> 16) & 0xff); }
+        ctx.putImageData(img, 0, 0);
+        return canvas;
     }
     private readonly raster = new GlRaster();
     private small?: HTMLCanvasElement;

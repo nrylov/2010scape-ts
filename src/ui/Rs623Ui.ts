@@ -32,7 +32,7 @@ import { decodeClientScript } from "./script";
 /** Map key for a packet's second container copy (flag bit 0: the other trader's / duellist's), read by CS2 3313-3315 (cp.a). */
 const SECONDARY_INVENTORY = 0x10000;
 /** Game-side providers for what the cache widgets draw from live state (models, minimap). */
-export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource; /** local player world tile (world map centre, current area) */ player?: () => { x: number; y: number; plane: number } | null }
+export interface Rs623GameProviders { models?: WidgetModelRenderer; minimap?: MinimapSource; /** local player world tile (world map centre, current area) */ player?: () => { x: number; y: number; plane: number } | null; /** photo booth request */ portrait?: (token: string) => void }
 
 export const FIXED_WIDTH = 765;
 export const FIXED_HEIGHT = 503;
@@ -168,6 +168,7 @@ export class Rs623Ui {
             game,
             extended: async (op, sec, st) => { for (const e of this.extensions) if (await e(op, sec, st)) return true; return hostCommands.execute(op, sec, st); },
             female: () => false,
+            portrait: token => providers.portrait?.(token),
             onChange: () => { this.dirty = true; this.updateViewport(); },
             onError: (e) => this.noteError(e),
         });

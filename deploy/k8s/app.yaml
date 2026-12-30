@@ -29,6 +29,7 @@ spec:
           env:
             - { name: PORT, value: "8443" }
             - { name: RELAY, value: "127.0.0.1:8463" }
+            - { name: GAME_HTTP, value: "2010scape-game.2010scape-webclient.svc.cluster.local:43595" }
             - { name: WWW_DIR, value: /app/www }
             - { name: MOBILE_ASSETS_DIR, value: /app/mobile-assets }
             - { name: LOG_DIR, value: /logs }

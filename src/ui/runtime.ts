@@ -13,6 +13,7 @@ import { ClientScriptVm, type ScriptInvocation, type ScriptResult, type ScriptSt
 import { InterfaceConfigs, extractVarbit, replaceVarbit } from './config';
 import { InterfaceQueries, type InterfaceGameQueries } from './queries';
 import { decodeScriptPacket, widgetInvocation, type WidgetEventContext } from './events';
+import { PORTRAIT_SCRIPT } from '../media/portrait';
 import { executeMath } from './math';
 import { executeStrings } from './strings';
 import { ViewportCommands } from './viewport';
@@ -33,6 +34,8 @@ export interface NativeInterfaceOptions {
   onError?(error: unknown): void;
   /** Host-provided commands (audio, chat, client settings...), consulted after the built-in command families. */
   extended?(opcode: number, secondary: boolean, stack: ScriptStacks): boolean | Promise<boolean>;
+  /** The server's photo booth asked for the player's picture. */
+  portrait?(token: string): void;
 }
 
 /** Ordered native interface lifecycle and script events shared by desktop and phone hosts.
@@ -337,7 +340,10 @@ export class NativeInterfaces {
           this.state.attachments.set(parent,group); this.state.attachmentTypes.set(parent,type); await this.loadedNow(group); this.subChanged = true; break;
         }
         case ServerOp.IfCloseSub: { this.subChanged = true; counter(r.u16()); const parent = r.i32(), old = this.state.attachments.get(parent); this.state.attachments.delete(parent); this.state.attachmentTypes.delete(parent); if (old !== undefined) await this.closeGroup(old); break; }
-        case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification); await this.run(packet.invocation); r.take(r.remaining); break; }
+        case ServerOp.RunClientScript: { const packet = decodeScriptPacket(body); counter(packet.verification);
+          if (packet.invocation.script === PORTRAIT_SCRIPT) this.options.portrait?.(packet.invocation.strings?.[0] ?? '');
+          else await this.run(packet.invocation);
+          r.take(r.remaining); break; }
         // W14: signed add16 x, u16 counter, inverse32 id, signed le16 y: absolute offsets, both alignment modes reset (deferred state 11)
         case ServerOp.IfSetPosition: { const x = r.add16() << 16 >> 16, c = r.u16(), id = r.inverse32(), y = r.le16() << 16 >> 16; counter(c); const widget = await this.state.require(id); Object.assign(widget,{rawX:x,rawY:y,xMode:0,yMode:0}); this.state.changed(widget); break; }
         case ServerOp.IfSetEvents: {

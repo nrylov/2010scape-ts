@@ -12,6 +12,7 @@ import { LoadingGate } from './scene/gate.ts';
 import { LOADING_BOX, renderLoadingBox } from './loading/box.ts';
 import { LOADING_SLICE_MS, setSliceBudget } from './scene/sched.ts';
 import { createMedia } from './media/index.ts';
+import { PORTRAIT_SIZE, uploadPortrait } from './media/portrait.ts';
 import { Rs623Ui } from './ui/Rs623Ui.ts';
 import { lazyModels } from './ui/modelHost.ts';
 import { computeLayout, computeScreenLayout, fixedScreenSize, isOwnScreen, initialMode, isLayoutFill, FIXED_WIDTH, FIXED_HEIGHT, type DisplayMode, type FrameLayout } from './layout/display.ts';
@@ -147,7 +148,11 @@ export class GameView {
     plugins.setTypingProbe(() => this.typing || this.prompting || this.devConsole.open);
     // Interface media (item icons, model widgets) needs the interface assets created by the Rs623Ui constructor; the delegates below are late-bound.
     let media: ReturnType<typeof createMedia> | undefined;
-    this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, player: () => (session.world.x ? { x: session.world.x, y: session.world.y, plane: session.world.plane } : null), models: lazyModels(() => media?.models) }, {});
+    this.ui = new Rs623Ui(cache, () => media?.items, (op, body) => session.send(op, body), { minimap: { snapshot: () => this.minimapSnapshot() }, player: () => (session.world.x ? { x: session.world.x, y: session.world.y, plane: session.world.plane } : null), models: lazyModels(() => media?.models), portrait: token => {
+      const appearance = session.world.appearance;
+      if (!appearance) return;
+      void media?.models.portrait(appearance, PORTRAIT_SIZE).then(picture => picture && uploadPortrait(token, picture)).catch(e => console.warn('[portrait]', String((e as Error)?.message ?? e)));
+    } }, {});
     media = createMedia({ cache, assets: this.ui.runtime.assets, localIndex: () => session.world.index, appearance: i => (i < 0 || i === session.world.index ? session.world.appearance : session.world.players.get(i)?.appearance), runtime: this.ui.runtime });
     (window as any).__media = media;
     this.ui.membersWorld = () => session.world.members;
