@@ -31,7 +31,7 @@ export class TooltipsPlugin implements Plugin {
   readonly description = 'Shows the left-click action and its target (e.g. "Attack Goblin (level: 2)") next to the mouse pointer.';
   readonly version = '1.0.0';
   readonly tags = ['overlay', 'interface'];
-  readonly enabledByDefault = true;
+  readonly enabledByDefault = false;
   readonly config = schema;
   private ctx!: PluginContext;
   private fixed?: { remove(): void };

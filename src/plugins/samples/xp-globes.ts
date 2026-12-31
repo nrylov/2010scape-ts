@@ -52,7 +52,7 @@ export class XpGlobesPlugin implements Plugin {
   readonly description = 'Circles at the top of the game view for skills gaining XP, with progress to the next level; hover or tap for details.';
   readonly version = '1.0.0';
   readonly tags = ['overlay', 'skills'];
-  readonly enabledByDefault = true;
+  readonly enabledByDefault = false;
   readonly config = schema;
   /** Shown globes, ordered by skill. */
   globes: Globe[] = [];

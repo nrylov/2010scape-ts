@@ -11,7 +11,7 @@ const shot = (n: string) => p.screenshot({ path: `local/plugins-sidebar-${n}.png
 const cmd = (c: string) => p.evaluate(c => (window as any).__session.command(c), c);
 const wait = (ms: number) => p.waitForTimeout(ms);
 await p.goto(BASE + '?debug&directlogin=1');
-await p.evaluate(() => { localStorage.removeItem('rs623-sidebar'); localStorage.removeItem('rs623-plugins:ui'); });
+await p.evaluate(() => { localStorage.removeItem('rs623-sidebar'); localStorage.removeItem('rs623-plugins:ui'); for (const id of ['tooltips', 'status-indicators', 'xp-tracker']) localStorage.setItem(`rs623-plugin:${id}:enabled`, '1'); }); // off by default
 await p.reload();
 await p.waitForFunction(() => document.getElementById('status')!.textContent === 'ready', null, { timeout: 60000 });
 await wait(800);

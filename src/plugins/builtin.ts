@@ -16,6 +16,6 @@ import { ShortestPathPlugin } from './samples/shortest-path.ts';
 import { EscapeClosePlugin } from './samples/escape-close.ts';
 import { IdleLogoutPlugin } from './samples/idle-logout.ts';
 
-/** The plugins that ship with the client, in load order. On by default: WASD camera, XP tracker (sidebar panel), XP globes, mouse tooltips, status indicators, interface hotkeys. */
+/** The plugins that ship with the client, in load order. Only the interface hotkeys are on by default: what the 2010 client did not have starts off in the plugin panel. */
 export const builtinPlugins = (): Plugin[] => [new WasdCameraPlugin(), new MenuSwapperPlugin(), new XpTrackerPlugin(), new XpGlobesPlugin(), new NpcInfoPlugin(), new FpsMeterPlugin(), new ViewDistancePlugin(), new ShiftDropPlugin(), new TooltipsPlugin(), new StatusIndicatorsPlugin(), new TileIndicatorsPlugin(), new GroundMarkersPlugin(), new GroundItemsPlugin(), new ShortestPathPlugin(), new EscapeClosePlugin(), new IdleLogoutPlugin()];
 export { IdleLogoutPlugin, XpGlobesPlugin, EscapeClosePlugin, ShortestPathPlugin, TooltipsPlugin, StatusIndicatorsPlugin, TileIndicatorsPlugin, GroundMarkersPlugin, GroundItemsPlugin, ShiftDropPlugin, ViewDistancePlugin, FpsMeterPlugin, MenuSwapperPlugin, NpcInfoPlugin, WasdCameraPlugin, XpTrackerPlugin };

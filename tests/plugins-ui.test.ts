@@ -52,7 +52,7 @@ test('tooltip text: action + target with level colour, Walk here / Cancel / open
 });
 test('tooltips plugin asks the host for the hover state every frame and shows it at the pointer', () => {
   const m = new PluginManager(); m.ui.services.hover = () => hover('Attack', '<col=ffff00>Goblin<col=c0ff00> (level: 2)');
-  const t = new TooltipsPlugin(); m.register(t);
+  const t = new TooltipsPlugin(); m.register(t); m.setEnabled('tooltips', true);
   expect(m.isEnabled('tooltips')).toBe(true);
   t.onRender(); expect(m.ui.takeTooltips()).toEqual(['Attack <col=ffff00>Goblin<col=c0ff00> (level: 2)']);
   m.setConfigValue('tooltips', 'follow', 'fixed'); t.onRender();
@@ -61,7 +61,7 @@ test('tooltips plugin asks the host for the hover state every frame and shows it
 
 test('status indicators: server drink messages start timers with the server durations, ticks count down, worn-off and death end them', () => {
   const w = fakeWorld(), m = new PluginManager(); m.services = services(w);
-  const s = new StatusIndicatorsPlugin(); m.register(s);
+  const s = new StatusIndicatorsPlugin(); m.register(s); m.setEnabled('status-indicators', true);
   const chat = (text: string) => m.emit('chat', { type: 0, kind: 'game', text });
   chat('You drink some of your antifire.');
   expect(s.timers.get('antifire')).toBe(600); expect(s.seconds('antifire')).toBe(360);
@@ -81,7 +81,7 @@ test('status indicators: server drink messages start timers with the server dura
 });
 test('status indicators: a timer ends by itself after its ticks; potions off hides the boxes', () => {
   const m = new PluginManager(); m.services = services(fakeWorld());
-  const s = new StatusIndicatorsPlugin(); m.register(s);
+  const s = new StatusIndicatorsPlugin(); m.register(s); m.setEnabled('status-indicators', true);
   s.message('You drink some of your recover special.');
   for (let i = 0; i < 50; i++) m.emit('gameTick', { tick: i, at: 0 });
   expect(s.timers.size).toBe(0);
@@ -96,7 +96,7 @@ test('status indicators: every drink name maps to a known effect; durations matc
 test('status indicators: boosted and drained combat levels against the level from experience, with the skill sprite', () => {
   const w = fakeWorld(), m = new PluginManager(); m.services = services(w);
   w.xp[2] = xpForLevel(50); w.levels[2] = 56; w.xp[1] = xpForLevel(40); w.levels[1] = 37; w.xp[0] = xpForLevel(30); w.levels[0] = 30;
-  const s = new StatusIndicatorsPlugin(); m.register(s);
+  const s = new StatusIndicatorsPlugin(); m.register(s); m.setEnabled('status-indicators', true);
   const keys = [...m.ui.infoBoxes.keys()].sort();
   expect(keys).toEqual(['status-indicators:boost-1', 'status-indicators:boost-2']);
   const str = m.ui.infoBoxes.get('status-indicators:boost-2')!.spec, def = m.ui.infoBoxes.get('status-indicators:boost-1')!.spec;
@@ -113,7 +113,7 @@ test('xp table and skill sprites', () => {
 });
 test('xp tracker: actions and time left, progress, per-skill reset and its sidebar panel', () => {
   const m = new PluginManager(); m.services = services(fakeWorld());
-  const xp = new XpTrackerPlugin(); let now = 0; xp.now = () => now; m.register(xp);
+  const xp = new XpTrackerPlugin(); let now = 0; xp.now = () => now; m.register(xp); m.setEnabled('xp-tracker', true);
   expect([...m.ui.panels.keys()]).toEqual(['xp-tracker:panel']);
   for (let i = 0; i < 4; i++) { now += 15_000; m.emit('skill', { skill: 8, name: 'Woodcutting', level: 1, prevLevel: 1, xp: 25 * (i + 1), prevXp: 25 * i, gained: 25 }); }
   const r = xp.rows.get(8)!, s = XpTrackerPlugin.stats(r, now);

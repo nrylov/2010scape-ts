@@ -58,7 +58,7 @@ export class StatusIndicatorsPlugin implements Plugin {
   readonly description = 'Info boxes for potion timers (antifire, super antifire, overload, antipoison/immunity, recover special) and boosted or drained levels.';
   readonly version = '1.0.0';
   readonly tags = ['overlay', 'combat', 'infobox'];
-  readonly enabledByDefault = true;
+  readonly enabledByDefault = false;
   readonly config = schema;
   /** Remaining server ticks per active effect. */
   readonly timers = new Map<string, number>();

@@ -23,7 +23,7 @@ export class XpTrackerPlugin implements Plugin {
   readonly description = 'Sidebar panel with experience gained per skill, XP/hour, actions and time to the next level; optional game-view summary.';
   readonly version = '2.0.0';
   readonly tags = ['overlay', 'skills', 'panel'];
-  readonly enabledByDefault = true;
+  readonly enabledByDefault = false;
   readonly config = schema;
   readonly rows = new Map<number, XpRow>();
   private ctx!: PluginContext;
