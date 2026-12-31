@@ -152,7 +152,7 @@ bun run check:all
 tools/demo-stop.sh
 ```
 
-The script uses the fixed ports written in it. The flows look for WebKit at a macOS Playwright path; set `WEBKIT` to the location of your
+The script uses the fixed ports written in it, so only one demo stack can run at a time. The flows look for WebKit at a macOS Playwright path; set `WEBKIT` to the location of your
 `pw_run.sh` otherwise, and `BASE` to test another URL.
 
 ## Licence and attribution
