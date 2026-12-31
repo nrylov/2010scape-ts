@@ -4,7 +4,7 @@ import { CacheRepository } from '../src/cache/repository.ts';
 import { decodeClientScript } from '../src/ui/script.ts';
 import { readFileSync } from 'node:fs';
 
-const [host, portArg, rsaPath] = ['127.0.0.1', '59310', 'local/data/rsa.json']; const args = process.argv.slice(2);
+const [host, portArg, rsaPath] = ['127.0.0.1', process.env.JS5_PORT ?? '59310', process.env.RSA_PATH ?? 'local/data/rsa.json']; const args = process.argv.slice(2);
 const key = JSON.parse(readFileSync(rsaPath, 'utf8')).js5;
 const pending = new Map<string, (b: Uint8Array) => void>();
 let ready!: (s: number[]) => void;
@@ -20,7 +20,7 @@ await repo.initialise();
 const table = await repo.table(12);
 const scripts = new Map<number, ReturnType<typeof decodeClientScript>>();
 for (const id of [...table.groups.keys()]) { try { const b = (await repo.files(12, id)).get(0); if (b) scripts.set(id, decodeClientScript(id, b)); } catch {} }
-const dump = (id: number) => { const s = scripts.get(id); if (!s) return console.log('no script', id); console.log(`--- script ${id} ${s.name ?? ''} ints ${s.intArgs}/${s.intLocals} strs ${s.stringArgs}/${s.stringLocals}`); s.opcodes.forEach((op, i) => console.log(String(i).padStart(3), op, s.stringOperands[i] !== null ? JSON.stringify(s.stringOperands[i]) : s.intOperands[i])); };
+const dump = (id: number) => { const s = scripts.get(id); if (!s) return console.log('no script', id); if ((s as any).switches) console.log(JSON.stringify((s as any).switches.map((t: any) => [...t])));  console.log(`--- script ${id} ${s.name ?? ''} ints ${s.intArgs}/${s.intLocals} strs ${s.stringArgs}/${s.stringLocals}`); s.opcodes.forEach((op, i) => console.log(String(i).padStart(3), op, s.stringOperands[i] !== null ? JSON.stringify(s.stringOperands[i]) : s.intOperands[i])); };
 for (const a of args) {
   if (a.startsWith('callers:')) { const id = Number(a.slice(8)); for (const [k, s] of scripts) s.opcodes.forEach((op, i) => { if (op === 40 && s.intOperands[i] === id) console.log('caller', k, 'at', i); }); }
   else if (a.startsWith('const:')) { const c = Number(a.slice(6)); for (const [k, s] of scripts) s.opcodes.forEach((op, i) => { if (op === 0 && s.intOperands[i] === c) console.log('script', k, 'pc', i, 'next', s.opcodes.slice(i + 1, i + 5).join(',')); }); }

@@ -59,6 +59,9 @@ export class Login623 {
     private lastCycleAt = 0;
     /** Called when the player presses Log In; milestone 3 wires the real RSA/ISAAC login here. */
     onLoginRequest?: (username: string, password: string, type: "lobby" | "world") => void;
+    /** The "Create Account" form asks the server; resolves with its status byte. */
+    onAccountRequest?: (request: Extract<LoginHostEvent, { kind: "checkName" | "createAccount" }>) => Promise<number>;
+    private accountRequest = 0;
     /** "Click here to play" (5612) in the lobby: the host opens the world login with the lobby's credentials. */
     onEnterWorld?: () => void;
     /** 5616: leave the lobby back to the login screen (client `ffa.a(false)`). */
@@ -212,6 +215,11 @@ export class Login623 {
     private onSessionEvent(e: LoginHostEvent) {
         switch (e.kind) {
             case "login": this.onLoginRequest?.(e.username, e.password, e.type); break;
+            case "checkName": case "createAccount": {
+                const request = ++this.accountRequest;
+                void this.onAccountRequest?.(e).then((code) => { if (request === this.accountRequest) this.session.enterResponse = code; });
+                break;
+            }
             case "enterWorld": this.onEnterWorld?.(); break;
             case "toLoginScreen": this.onLeaveLobby?.(); break;
         }

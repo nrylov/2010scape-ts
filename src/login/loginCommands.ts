@@ -90,8 +90,19 @@ export class LoginCommands {
             case 5624: I(Number(s.userFlow >> 32n)); I(Number(s.userFlow & 65535n)); return true;
             case 5620: I(0); return true;
             case 5601: case 5622: case 5429: case 5430: case 5431: return true;
-            case 5604: ps(); return true;
-            case 5605: case 5621: ps(); ps(); return true;
+            // Account creation: scripts 2284 / 3220 wait while 5609 reads -3, then act on the server's status.
+            case 5604: {
+                const name = ps();
+                if (!inLoginScreen()) return true;
+                s.enterResponse = ResponseCode.InProgress; s.onEvent?.({ kind: "checkName", name });
+                return true;
+            }
+            case 5605: case 5621: {
+                const password = ps(), name = ps();
+                if (!inLoginScreen()) return true;
+                s.enterResponse = ResponseCode.InProgress; s.onEvent?.({ kind: "createAccount", name, password });
+                return true;
+            }
             case 5618: case 5619: pi(); return true;
             case 5411: return true; // exit applet: nothing to exit in a browser tab
 

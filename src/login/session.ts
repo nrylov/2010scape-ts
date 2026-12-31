@@ -79,6 +79,8 @@ export type { WorldEntry } from "../lobby/worldList";
 
 export type LoginHostEvent =
     | { kind: "login"; username: string; password: string; type: "lobby" | "world" }
+    | { kind: "checkName"; name: string }
+    | { kind: "createAccount"; name: string; password: string }
     | { kind: "enterWorld" }
     | { kind: "toLoginScreen" };
 
