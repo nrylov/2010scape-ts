@@ -18,7 +18,8 @@ apply here. This file adds only what differs for the client.
 - Assets (cache, keys, Jagex data, certificates) stay under ignored `local/`.
 - Run typecheck, unit tests, builds and image builds through the server repo's
   limiter: `../2010scape/scripts/dev/heavy.sh <command>`. Not servers or browser
-  sessions; at most one browser session at a time across both repos.
+  sessions; at most two browser sessions at a time across both repos (one per
+  playtester).
 - Models (Claude Code, always pass one): `haiku` for mechanical work, `sonnet`
   for normal work, `opus` for a narrow hard blocker, `fable` only when the owner
   asks and never for browser checks.
