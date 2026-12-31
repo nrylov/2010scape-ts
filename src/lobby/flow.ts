@@ -4,6 +4,7 @@
  * LogoutToLobby), and reconnect after connection loss (login type 18, client state 13). Replaces the single
  * login callback main.ts used to hold. AGPL-3.0-only.
  */
+import { checkNamePacket, createAccountPacket, requestAccount } from "../login/createAccount.ts";
 import { reconnectGameSession, openGameSession } from "../game/connect.ts";
 import type { Session, ServerKey } from "../game/session.ts";
 import { ServerOp } from "../game/shared/protocol.ts";
@@ -57,6 +58,8 @@ export function installSessionFlow(o: FlowOptions): SessionFlow {
     const account = new LoginAccount(new RememberedLogins(o.url), ({ username, token }) => {
         LobbyClient.revoke({ url: o.url, username, token, key: o.key }).catch((e) => console.warn("[login] the server did not confirm the sign-out:", (e as Error).message));
     });
+    login.onAccountRequest = (request) => requestAccount(o.url, request.kind === "checkName"
+        ? checkNamePacket(request.name) : createAccountPacket(request.name, request.password, o.key));
     login.remember.host = { saved: () => account.saved.get()?.username, forget: () => account.forget() };
     // System-update countdown: the world's text is redrawn by the misc transmit hook; the lobby's script has its own timer.
     setInterval(() => { if (systemUpdate.tick()) active?.view.ui.runtime.markTransmit(1422); }, 100);
