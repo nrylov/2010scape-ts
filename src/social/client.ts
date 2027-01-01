@@ -35,7 +35,11 @@ export interface SocialDeps {
     clearTimer?(handle: unknown): void;
 }
 
-const iconFor = (rights: number) => (rights >= 2 ? "<img=1>" : rights === 1 ? "<img=0>" : "");
+/** Rights 4-6 are the server's Ironman, Hardcore and Ultimate helms (frames its cache adds to name_icons): players, not staff. */
+const isIronRights = (rights: number) => rights >= 4 && rights <= 6;
+export const iconFor = (rights: number) => (isIronRights(rights) ? `<img=${rights}>` : rights >= 2 ? "<img=1>" : rights === 1 ? "<img=0>" : "");
+/** Only staff get past the ignore list. */
+const ignorable = (rights: number) => rights <= 1 || isIronRights(rights);
 
 export class SocialClient {
     readonly state = new SocialState();
@@ -98,7 +102,7 @@ export class SocialClient {
 
     /** Public chat line for the chat box (ii.java fg.o); false when the sender is ignored (overhead text is dropped too). */
     publicChat(name: string, effects: number, rights: number, text: string, own = false): boolean {
-        if (!own && rights <= 1 && this.state.isIgnored(name)) return false;
+        if (!own && ignorable(rights) && this.state.isIgnored(name)) return false;
         const auto = (effects & 0x8000) !== 0;
         const type = rights === 1 || rights === 2 ? (auto ? ChatTypes.AutoChat : ChatTypes.ModPublic) : auto ? ChatTypes.AutoChat : ChatTypes.Public;
         const icon = iconFor(rights);
@@ -186,9 +190,9 @@ export class SocialClient {
         const id = hi * 2 ** 32 + lo;
         const text = this.text(r);
         if (this.state.duplicate(id)) return;
-        if (rights <= 1 && this.state.isIgnored(display)) return;
+        if (ignorable(rights) && this.state.isIgnored(display)) return;
         const icon = iconFor(rights);
-        this.line(rights >= 1 ? ChatTypes.PrivateFromMod : ChatTypes.PrivateFrom, text, icon + name, icon + display, name, 0, -1, null);
+        this.line(rights >= 1 && !isIronRights(rights) ? ChatTypes.PrivateFromMod : ChatTypes.PrivateFrom, text, icon + name, icon + display, name, 0, -1, null);
     }
 
     /**
@@ -209,7 +213,7 @@ export class SocialClient {
         if (op === 32 || op === 65) { const hi = r.u16(), lo = (r.u8() << 16) | r.u16(); unique = hi * 2 ** 32 + lo; }
         const rights = r.u8();
         if (unique >= 0 && this.state.duplicate(unique)) return;
-        if (rights <= 1 && this.state.isIgnored(display)) return;
+        if (ignorable(rights) && this.state.isIgnored(display)) return;
         const icon = iconFor(rights);
         if (op === 18) { this.line(24, this.text(r), icon + name, icon + display, name, 0, -1, null); return; }
         const id = r.u16();
@@ -237,9 +241,9 @@ export class SocialClient {
         const id = hi * 2 ** 32 + lo;
         const text = this.text(r);
         if (this.state.duplicate(id)) return;
-        if (rights <= 1 && this.state.isIgnored(display)) return;
+        if (ignorable(rights) && this.state.isIgnored(display)) return;
         const raw = base37Decode(channelHi, channelLo);
-        const icon = rights === 2 || rights === 3 ? "<img=1>" : rights === 1 ? "<img=0>" : "";
+        const icon = isIronRights(rights) ? iconFor(rights) : rights === 2 || rights === 3 ? "<img=1>" : rights === 1 ? "<img=0>" : "";
         this.line(ChatTypes.Clan, text, icon + name, icon + display, name, 0, -1, raw ? displayName(raw) : null);
     }
 
