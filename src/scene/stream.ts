@@ -256,6 +256,10 @@ export class RegionStreamer {
         if (this.dynSig.get(key) === sig) continue;
         const { terrain, placements } = await composeSquare(data, key >> 8, key & 255, chunks);
         data.setDynamicSquare(key >> 8, key & 255, terrain, placements);
+        // the same templates of the underwater maps (um / ul), or the water of an instanced region has nothing under it
+        const bed = data.bedScene(), under = await composeSquare(bed, key >> 8, key & 255, chunks);
+        bed.dynamicMode = true;
+        if (under.found) bed.setDynamicSquare(key >> 8, key & 255, under.terrain, under.placements); else bed.dropDynamicSquare(key >> 8, key & 255);
         this.dynSig.set(key, sig); changedDyn.push(key); this.stats.composed++;
       }
     } else {
@@ -263,6 +267,8 @@ export class RegionStreamer {
       squares = rb ? [...rb.keys.keys()] : [];
       if (!squares.length) for (let sx = this.px - 1; sx <= this.px + 1; sx++) for (let sy = this.py - 1; sy <= this.py + 1; sy++) squares.push((sx << 8) | sy);
     }
+    // the lighting / fog record of the composed square under the player (the px/py change came before the new templates)
+    if (rb?.dynamic) scene.setEnvironment(this.px, this.py);
     const target = new Set(squares);
     // evict what left the window
     const entered = squares.filter(sq => !this.target.has(sq) || changedDyn.includes(sq));

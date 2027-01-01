@@ -7,7 +7,7 @@
 import type { StorageIn, StorageOut } from '../cache/storage-wire.ts';
 import type { PublicKey } from '../cache/repository.ts';
 import type { Placement, Terrain } from '../scene/defs.ts';
-import type { LevelSide, LiveLoc, LocDep, LocMesh, SceneData } from '../scene/region.ts';
+import type { LevelSide, LiveLoc, LocDep, LocMesh, SceneData, DynamicInputs } from '../scene/region.ts';
 import type { MeshCell, SquareMesh } from '../scene/mesh.ts';
 import type { ContourSpec } from '../scene/contour.ts';
 import type { AnimLoc } from '../effects/types.ts';
@@ -19,7 +19,7 @@ export interface BuildState {
   live: [string, LiveLoc][];
   /** locs of the neighbouring squares that darken this one's ground (SceneData.borderOccluders) */
   border: Placement[];
-  dyn?: { terrains: [number, Terrain][]; placements?: Placement[] };
+  dyn?: DynamicInputs;
   varps: ReadonlyMap<number, number>;
   varbits: ReadonlyMap<number, number>;
   animForce: string[];

@@ -156,6 +156,9 @@ function limited<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<
 interface LocDraw { p: Placement; lt: LocType; level: number; mesh: LocMesh | null; px: number; py: number; pz: number; modelType: number; rotation: number; contour: ContourSpec | null }
 /** What a level build yields besides vertices: installed into the scene data (installSide) when the mesh goes on screen. */
 export interface LevelSide { deps: LocDep[]; anim: import('../effects/types.ts').AnimLoc[]; pick: import('../pick/types.ts').PickLocRaw[] }
+/** Composed inputs of one instanced build; `bed` is the same for the underwater scene. */
+export interface DynamicInputs { terrains: [number, Terrain][]; placements?: Placement[]; bed?: DynamicInputs }
+
 /** The locs of one tile of a level, meshed on their own (SceneData.buildTile): opaque triangles first; positions relative to the square's origin. */
 export interface TileMesh { data: Uint8Array; opaqueVertices: number; totalVertices: number; wanted: number[]; side: LevelSide; emitters: NonNullable<SquareMesh['emitters']> }
 const animLayer = (shape: number) => (shape <= 3 ? 0 : shape <= 8 ? 1 : shape <= 21 ? 2 : 3);
@@ -347,7 +350,15 @@ export class SceneData {
     const key = (sx << 8) | sy;
     this.dynTerrain.set(key, terrain); this.dynPlacements.set(key, placements); this.terrainSync.set(key, terrain);
   }
-  clearDynamic() { this.dynTerrain.clear(); this.dynPlacements.clear(); }
+  /** A square that no longer has composed content (the underwater scene of a square whose new templates have no `um` file). */
+  dropDynamicSquare(sx: number, sy: number) {
+    const key = (sx << 8) | sy;
+    this.dynTerrain.delete(key); this.dynPlacements.delete(key); this.terrainSync.delete(key);
+  }
+  clearDynamic() {
+    this.dynTerrain.clear(); this.dynPlacements.clear();
+    if (this.bed) { this.bed.clearDynamic(); this.bed.dynamicMode = this.dynamicMode; }
+  }
   /** Every square the decode caches hold something for. */
   cachedSquareKeys(): number[] { return [...new Set([...this.terrains.keys(), ...this.placementsCache.keys(), ...this.terrainSync.keys(), ...this.dynTerrain.keys()])]; }
   /** Approximate retained size of the decode caches (diagnostics). */
@@ -676,7 +687,7 @@ export class SceneData {
     const mesh = into?.mesh ?? { minY: 1e9, maxY: -1e9 };
     // the underwater scene of this square goes first into the same buffers (opaque, drawn before the transparent water surface)
     let bedAnimated: import('../effects/types.ts').AnimLoc[] = [];
-    if (plane === 0 && !this.bedOf && this.underwaterScene && !this.dynamicMode && this.options.materials) {
+    if (plane === 0 && !this.bedOf && this.underwaterScene && this.options.materials) {
       const bed = this.bedScene();
       if (!this.waterTable) this.buildWaterTable(overlays);
       try {
@@ -1079,16 +1090,17 @@ export class SceneData {
   liveEntries(sx: number, sy: number): [string, LiveLoc][] { const m = this.live.get((sx << 8) | sy); return m ? [...m.entries()] : []; }
   setLiveEntries(sx: number, sy: number, list: readonly [string, LiveLoc][]) { const key = (sx << 8) | sy; if (list.length) this.live.set(key, new Map(list)); else this.live.delete(key); }
   /** Composed (instanced) terrain of a square and its ring and the square's composed placements; undefined outside dynamic mode. */
-  dynamicInputs(sx: number, sy: number): { terrains: [number, Terrain][]; placements?: Placement[] } | undefined {
+  dynamicInputs(sx: number, sy: number): DynamicInputs | undefined {
     if (!this.dynamicMode) return undefined;
     const terrains: [number, Terrain][] = [];
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const k = ((sx + dx) << 8) | (sy + dy), t = this.dynTerrain.get(k); if (t) terrains.push([k, t]); }
-    return { terrains, placements: this.dynPlacements.get((sx << 8) | sy) };
+    return { terrains, placements: this.dynPlacements.get((sx << 8) | sy), bed: this.bedOf ? undefined : this.bed?.dynamicInputs(sx, sy) };
   }
   /** Installs exactly the dynamic inputs of one build (worker side). */
-  setDynamicInputs(dyn: { terrains: [number, Terrain][]; placements?: Placement[] } | undefined, sx: number, sy: number) {
+  setDynamicInputs(dyn: DynamicInputs | undefined, sx: number, sy: number) {
     this.dynamicMode = !!dyn; this.clearDynamic();
     if (!dyn) return;
+    if (!this.bedOf) this.bedScene().setDynamicInputs(dyn.bed ?? { terrains: [] }, sx, sy);
     for (const [k, t] of dyn.terrains) this.dynTerrain.set(k, t);
     if (dyn.placements) this.dynPlacements.set((sx << 8) | sy, dyn.placements);
   }

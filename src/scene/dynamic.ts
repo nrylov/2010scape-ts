@@ -39,13 +39,15 @@ export function destinationSquares(templates: readonly (number | null)[], baseX:
 export const squareSignature = (chunks: readonly DestChunk[]) => chunks.map(c => `${c.plane},${c.x},${c.y}:${c.src.plane},${c.src.chunkX},${c.src.chunkY},${c.src.rotation}`).sort().join(';');
 
 /** Composes the terrain and loc placements of one destination square from its template chunks. */
-export async function composeSquare(data: SceneData, sx: number, sy: number, chunks: readonly DestChunk[]): Promise<{ terrain: Terrain; placements: Placement[] }> {
+export async function composeSquare(data: SceneData, sx: number, sy: number, chunks: readonly DestChunk[]): Promise<{ terrain: Terrain; placements: Placement[]; found: boolean }> {
   const n = 4 * 64 * 64;
   const t: Terrain = { heights: new Int32Array(n), explicit: new Uint8Array(n), underlays: new Uint8Array(n), overlays: new Uint8Array(n), shapes: new Uint8Array(n), rotations: new Uint8Array(n), settings: new Uint8Array(n) };
   const placements: Placement[] = [];
+  let found = false; // any template chunk with a terrain file of its own
   for (const c of chunks) {
     const ssx = c.src.chunkX >> 3, ssy = c.src.chunkY >> 3;
     const [srcTerrain, srcPlacements] = await Promise.all([data.realTerrain(ssx, ssy), data.realPlacements(ssx, ssy)]);
+    found ||= !!srcTerrain;
     if (srcTerrain && !t.env) t.env = srcTerrain.env;
     const rot = c.src.rotation, srcBaseX = c.src.chunkX << 3, srcBaseY = c.src.chunkY << 3;
     if (srcTerrain) {
@@ -73,5 +75,5 @@ export async function composeSquare(data: SceneData, sx: number, sy: number, chu
     }
   }
   void sx; void sy;
-  return { terrain: t, placements };
+  return { terrain: t, placements, found };
 }

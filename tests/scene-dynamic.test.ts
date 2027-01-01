@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { composeSquare, decodeDescriptor, destinationSquares, rotateTile, squareSignature } from '../src/scene/dynamic.ts';
+import { SceneData } from '../src/scene/region.ts';
 import { tileIndex, type Placement, type Terrain } from '../src/scene/defs.ts';
 
 const desc = (plane: number, cx: number, cy: number, rot: number) => (plane << 24) | (cx << 14) | (cy << 3) | (rot << 1);
@@ -39,4 +40,19 @@ test('composeSquare copies rotated terrain tiles and moves/turns locs with their
   expect([a.x, a.y, a.plane, a.rotation]).toEqual([6400 + 2, 6400 + 6, 1, 1]);
   const b = out.placements.find(p => p.id === 6)!; // rotation 1 swaps the 2x3 footprint to 3x2 before it turns
   expect(b.rotation).toBe(2); expect(b.x).toBe(6400 + rotateTile(0, 0, 1, 3, 2).x);
+  expect(out.found).toBe(true);
+  expect((await composeSquare({ ...data, realTerrain: async () => undefined }, 100, 100, [{ plane: 0, x: 6400, y: 6400, src: { plane: 0, chunkX: 8, chunkY: 8, rotation: 0 } }])).found).toBe(false);
+});
+test('the underwater scene of an instanced square travels with the worker build inputs and leaves with the instance', async () => {
+  const main = new SceneData({} as any), worker = new SceneData({} as any);
+  const t = {} as Terrain, bed = {} as Terrain;
+  main.dynamicMode = true; main.setDynamicSquare(100, 100, t, []);
+  main.bedScene().dynamicMode = true; main.bedScene().setDynamicSquare(100, 100, bed, []);
+  worker.setDynamicInputs(main.dynamicInputs(100, 100), 100, 100);
+  expect(await worker.terrain(100, 100)).toBe(t);
+  expect(await worker.bedScene().terrain(100, 100)).toBe(bed);
+  expect(await worker.bedScene().terrain(100, 101)).toBeUndefined(); // instanced: nothing outside the composed squares
+  worker.setDynamicInputs(undefined, 100, 100);
+  expect(worker.bedScene().dynamicMode).toBe(false);
+  expect(worker.bedScene().dynamicInputs(100, 100)).toBeUndefined();
 });
