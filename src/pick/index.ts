@@ -37,7 +37,9 @@ function boundsOf(m: LocMesh) {
  */
 export class LocBodies {
   private cache = new Map<number, { src: PickLocRaw[]; list: Candidate[] }>();
-  constructor(private readonly raw: () => ReadonlyMap<number, PickLocRaw[]>, _groundAt: ((x: number, z: number) => number) | undefined, private readonly accept: (id: number) => boolean) {}
+  constructor(private readonly raw: () => ReadonlyMap<number, PickLocRaw[]>, _groundAt: ((x: number, z: number) => number) | undefined, private readonly accept: (id: number) => boolean,
+    /** the level a placement can be clicked from: its plane, one lower over a bridge deck. The drawn level differs (flag 8 draws at 0). */
+    private readonly levelFor?: (p: PickLocRaw['p']) => number) {}
 
   candidates(plane: number): Candidate[] {
     const all: Candidate[] = [];
@@ -61,7 +63,7 @@ export class LocBodies {
       const moved = r.contour ? contourVertices(r.contour, r.mesh.x, r.mesh.y, r.mesh.z, r.mesh.faces * 3) : null;
       const b = moved ? bodyFromVertices(moved.x, moved.y, moved.z) : boundsOf(r.mesh);
       const body: Body = { minX: b.minX, maxX: b.maxX, minY: b.minY, maxY: b.maxY, minZ: b.minZ, maxZ: b.maxZ, pc: b.pc, yaw: 0, ox: r.px, oy: -r.py, oz: -r.pz };
-      const c: Candidate = { hit: { kind: 'loc', id: r.p.id, x: r.p.x, y: r.p.y, plane: r.p.plane }, body, level: r.level, key: `${r.p.x},${r.p.y},${r.p.plane},${r.p.id},${r.p.shape},${r.p.rotation}` };
+      const c: Candidate = { hit: { kind: 'loc', id: r.p.id, x: r.p.x, y: r.p.y, plane: r.p.plane }, body, level: this.levelFor?.(r.p) ?? r.level, key: `${r.p.x},${r.p.y},${r.p.plane},${r.p.id},${r.p.shape},${r.p.rotation}` };
       this.derived.set(r, c); out.push(c);
     }
     return out;
