@@ -18,8 +18,8 @@ export function nameKey(name: string | null | undefined): string | null {
     return out || null;
 }
 
-/** Strip the rights icon prefixes the client strips before friend/ignore lookups (ot.java 3609/3623/3628). */
-export function stripIcon(name: string): string { return name.startsWith("<img=0>") || name.startsWith("<img=1>") ? name.slice(7) : name; }
+/** Strip the rights icon prefixes the client strips before friend/ignore lookups (ot.java 3609/3623/3628), and the server's Ironman ones (4-6). */
+export function stripIcon(name: string): string { return /^<img=[01456]>/.test(name) ? name.slice(7) : name; }
 
 /** Case-insensitive equality that treats the no-break space the client puts into display names as a space. */
 export const sameName = (a: string | null | undefined, b: string | null | undefined) =>
