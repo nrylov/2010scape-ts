@@ -36,7 +36,14 @@ export function decodeTerrain(data: Uint8Array): Terrain {
     for (;;) {
       const op = r.u8();
       if (op === 0) break;
-      if (op === 1) { const h = r.u8(); t.explicit[i] = 1; t.heights[i] = (p === 0 ? 0 : t.heights[tileIndex(p - 1, x, y)]) - (h === 1 ? 0 : h) * 8; break; }
+      if (op === 1) {
+        // Client: an upper plane is measured from the plane below, whose height may itself be implicit (ground, or 240 above the next one down).
+        const h = r.u8(); let q = p - 1;
+        while (q >= 0 && !t.explicit[tileIndex(q, x, y)]) q--;
+        const base = q >= 0 ? t.heights[tileIndex(q, x, y)] - 240 * (p - 1 - q) : p === 0 ? 0 : -240 * (p - 1);
+        t.explicit[i] = q >= 0 ? t.explicit[tileIndex(q, x, y)] : p === 0 ? 1 : 2; // 2: relative to the generated ground
+        t.heights[i] = base - (h === 1 ? 0 : h) * 8; break;
+      }
       if (op <= 49) { t.overlays[i] = r.u8(); t.shapes[i] = (op - 2) >> 2; t.rotations[i] = (op - 2) & 3; }
       else if (op <= 81) t.settings[i] = op - 49;
       else t.underlays[i] = op - 81;

@@ -457,7 +457,7 @@ export class SceneData {
     // underwater scene: um heights are depths below the surface ground (a raised pond's bed lies under the pond, not under sea level:
     // Falador park pond surface 240 up, bed 0..80 below it)
     if (this.bedOf) return this.bedOf.height(0, x, y) + (t ? t.heights[tileIndex(0, x & 63, y & 63)] : 0);
-    if (t) { const i = tileIndex(plane, x & 63, y & 63); if (t.explicit[i]) return t.heights[i]; }
+    if (t) { const i = tileIndex(plane, x & 63, y & 63); if (t.explicit[i]) return t.explicit[i] === 2 ? generatedHeight(x, y) + t.heights[i] : t.heights[i]; }
     return plane === 0 ? generatedHeight(x, y) : this.height(plane - 1, x, y) - 240;
   }
   private field(arr: 'underlays' | 'overlays' | 'shapes' | 'rotations' | 'settings', plane: number, x: number, y: number): number {
