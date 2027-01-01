@@ -118,9 +118,10 @@ export class MenuDefs implements VarState {
     this.load(`i${id}`, async () => {
       const read = async (i: number) => { const f = (await this.cache.files(19, i >>> 8)).get(i & 255); return f ? decodeItemType(i, f) : null; };
       const item = await read(id);
-      // A note or lent item is as much a members' item as the one it stands for.
-      const base = !item ? -1 : item.noteTemplate !== -1 ? item.noteId : item.lendTemplate !== -1 ? item.lendId : -1;
-      if (item && base !== -1) item.members = (await read(base))?.members ?? item.members;
+      // A note or lent item has no name of its own in the cache: it takes it (and whether it is a members' item) from the one it stands for.
+      const noted = !!item && item.noteTemplate !== -1, base = !item ? -1 : noted ? item.noteId : item.lendTemplate !== -1 ? item.lendId : -1;
+      const of = base === -1 ? null : await read(base);
+      if (item && of) { item.name = of.name; item.members = of.members; item.value = noted ? of.value : 0; if (noted) item.stackable = true; }
       this.items.set(id, item && forWorld(item, this.members()));
     }, () => this.items.set(id, null));
     return undefined;

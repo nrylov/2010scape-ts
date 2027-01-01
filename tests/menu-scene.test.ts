@@ -223,3 +223,11 @@ test.todo('R55 greyed other-plane player line - unreachable in game=0 (R43)');
 test.todo('R58 minimap entries (F71/F72) - minimap walk still handled in src/ui/Rs623Ui.ts via onMinimapWalk');
 test.todo('R71 target param check (NPC/loc/item/widget params vs the param type default) - needs param-type defaults and loc/NPC param decoding');
 // R3/R4/R61c/F62-F70 widget builders: tests/menu-widget.test.ts
+
+test('noted ground item takes its name and value from the item it stands for', async () => {
+  // Item 2: name "Logs", value 4. Item 3: a note (noteId 2, noteTemplate 799) with no name of its own.
+  const files = new Map([[2, new Uint8Array([2, ...new TextEncoder().encode('Logs'), 0, 12, 0, 0, 0, 4, 0])], [3, new Uint8Array([97, 0, 2, 98, 3, 31, 0])]]);
+  const defs = new MenuDefs({ files: async () => files } as never, () => undefined, () => 0);
+  defs.item(3); await Bun.sleep(0);
+  expect(defs.item(3)).toMatchObject({ name: 'Logs', value: 4, stackable: true });
+});
