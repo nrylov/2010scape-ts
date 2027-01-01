@@ -549,8 +549,10 @@ export class SceneData {
     const out: { p: Placement; lt: LocType; base: LocType }[] = [];
     await limited(placements, 8, async p => {
       const chain: { varbit: number; varp: number }[] = [];
-      const lt = await this.resolveLoc(p.id, chain); if (!lt) return;
-      for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: lt.id, varbit: c.varbit, varp: c.varp });
+      const lt = await this.resolveLoc(p.id, chain);
+      // A state that shows nothing is tracked too, or the loc could never appear when its variable changes.
+      for (const c of chain) deps.push({ x: p.x, y: p.y, plane: p.plane, base: p.id, resolved: lt?.id ?? -1, varbit: c.varbit, varp: c.varp });
+      if (!lt) return;
       out.push({ p, lt, base: (await this.locType(p.id))! });
     });
     return out.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x || a.p.shape - b.p.shape || a.p.id - b.p.id);

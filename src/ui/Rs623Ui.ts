@@ -150,7 +150,7 @@ export class Rs623Ui {
             level: (id) => self.levels[id] ?? 1,
             baseLevel: (id) => self.baseLevels[id] ?? 1,
             experience: (id) => self.xp[id] ?? 0,
-            position: () => ({ x: 3222, y: 3218, plane: 0 }),
+            position: () => providers.player?.() ?? { x: 3222, y: 3218, plane: 0 },
             members: () => self.membersWorld(),
             rights: () => 0,
             worldId: () => options.worldId?.() ?? 1,
