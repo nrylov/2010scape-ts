@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { TAG_LOC, cutTiles, roofRanges, type MeshCell } from '../src/scene/mesh.ts';
-import { hiddenRoofTiles, ROOF_PITCH_LIMIT, roofRemovalFromPref, squareTiles, tileKey } from '../src/scene/roofs.ts';
+import { hiddenRoofTiles, ROOF_PITCH_LIMIT, roofBitmap, roofRemovalFromPref, squareTiles, tileKey } from '../src/scene/roofs.ts';
 import { SceneRenderer } from '../src/render/index.ts';
 
 // a 5x5 room of flagged tiles (x 10..14, y 20..24) on plane 0
@@ -76,4 +76,16 @@ test('the frame that follows a new level mesh or a plane change already draws wi
   s.plane = 1; expect(frame()).toEqual([6, 3]);             // up the stairs: this floor is whole at once
   s.plane = 0; expect(frame()).toEqual([3, 3]);             // and down again
   s.camera.x = 40; expect(frame()).toEqual([6, 6]);         // outdoors
+});
+
+test('a large object touching a hidden tile is hidden with its whole footprint, even with its origin outside the region', () => {
+  // square at 64,0; a 10x10 roof with origin (2, 2), one hidden tile at its far corner, another object untouched
+  const fp = Uint8Array.of(2, 2, 11, 11, 30, 30, 31, 31);
+  const b = roofBitmap(new Set([tileKey(64 + 11, 11)]), 64, 0, fp)!;
+  expect(b[2 | (2 << 6)]).toBe(1);
+  expect(b.reduce((n, v) => n + v, 0)).toBe(100);
+  // touched only by a tile of the neighbouring square (footprint spills past 63)
+  const edge = roofBitmap(new Set([tileKey(128, 5)]), 64, 0, Uint8Array.of(60, 5, 65, 6))!;
+  expect(edge[60 | (5 << 6)]).toBe(1);
+  expect(roofBitmap(new Set([tileKey(0, 0)]), 64, 0, fp)).toBeUndefined();
 });

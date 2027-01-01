@@ -89,6 +89,25 @@ export function squareTiles(tiles: ReadonlySet<number>, originX: number, originY
   return bits;
 }
 
+/**
+ * The tiles of a square hidden by roof removal on one level: those in `tiles`, plus the whole footprint of any multi-tile object there that
+ * touches one of them (hw.a marks every tile of a loc spanning a visited tile, so a roof whose origin lies outside the region goes with it).
+ * `footprints`: x0, y0, x1, y1 per object, square-local (mesh.ts).
+ */
+export function roofBitmap(tiles: ReadonlySet<number>, originX: number, originY: number, footprints?: Uint8Array): Uint8Array | undefined {
+  let bits = squareTiles(tiles, originX, originY);
+  if (!footprints) return bits;
+  for (let i = 0; i < footprints.length; i += 4) {
+    const x0 = footprints[i], y0 = footprints[i + 1], x1 = footprints[i + 2], y1 = footprints[i + 3];
+    let touched = false;
+    for (let x = x0; x <= x1 && !touched; x++) for (let y = y0; y <= y1; y++) if (tiles.has(tileKey(originX + x, originY + y))) { touched = true; break; }
+    if (!touched) continue;
+    bits ??= new Uint8Array(4096);
+    for (let x = x0; x <= Math.min(x1, 63); x++) for (let y = y0; y <= Math.min(y1, 63); y++) bits[x | (y << 6)] = 1;
+  }
+  return bits;
+}
+
 /** Cheap equality of two hidden sets (size and membership). */
 export function sameTiles(a: Set<number> | undefined, b: Set<number> | undefined): boolean {
   if (a === b) return true;

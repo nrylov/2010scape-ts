@@ -28,7 +28,7 @@ import { ParticleSystem } from './particles/system.ts';
 import { ShadowMaps, SHADOW_TEXTURE_SIZE } from './shadows.ts';
 import { renderMinimap, squareMapIcons } from '../scene/minimap.ts';
 import { ActorSystem, type ActorInput } from './actors/index.ts';
-import { hiddenRoofTiles, sameTiles, squareTiles, tileKey } from '../scene/roofs.ts';
+import { hiddenRoofTiles, sameTiles, tileKey, roofBitmap } from '../scene/roofs.ts';
 import { renderers as liveRenderers, diagHook, type RendererMemory } from '../debug/memory.ts';
 import { budget } from './budget.ts';
 import { GROUND_LIGHT_STRIDE, LIGHT_SLOTS, SquareLights, bakeLights, type BakedLights, type LightWorld } from './lights.ts';
@@ -694,7 +694,7 @@ export class SceneRenderer {
   private roofPlane = -1;
   private applyBatchRoof(b: Batch) {
     const gl = this.gl, hidden = b.level > this.plane && b.triTags ? this.roofHidden : undefined;
-    const bitmap = hidden && squareTiles(hidden, b.mesh.originX, b.mesh.originY);
+    const bitmap = hidden && roofBitmap(hidden, b.mesh.originX, b.mesh.originY, b.mesh.footprints);
     const indices = roofRanges(b.cells, b.triTags, bitmap);
     if (indices?.length) {
       gl.bindVertexArray(b.vao);

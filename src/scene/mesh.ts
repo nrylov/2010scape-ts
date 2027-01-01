@@ -145,6 +145,8 @@ export interface SquareMesh {
   shadowLight?: [number, number, number];
   /** particle emitters of the locs in this mesh: type (archive 27 group 0) + the spawn triangle in absolute scene coordinates (x east, y down, z north; 128 per tile) */
   emitters?: { type: number; tri: number[]; /** absolute host tile (roofs.ts tileKey) */ tile?: number }[];
+  /** footprints of this level's multi-tile objects, four per object: x0, y0, x1, y1 (inclusive, square-local; may reach past 63). Roof removal. */
+  footprints?: Uint8Array;
 }
 
 import { slice } from './sched.ts';

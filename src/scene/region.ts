@@ -706,6 +706,12 @@ export class SceneData {
     const wallsAt = new Map<number, LocType>();
     for (const q of prepared) if (q.p.shape <= 3) wallsAt.set((q.p.x << 16) | q.p.y, q.base);
     const draw: LocDraw[] = [];
+    const footprints: number[] = []; // multi-tile objects (js.a adds shapes 9..11 with their size): roof removal hides them whole
+    for (const q of prepared) {
+      if (q.p.shape < 9 || q.p.shape > 11) continue;
+      const turned = (q.p.rotation & 1) === 1, w = turned ? q.base.sizeY : q.base.sizeX, h = turned ? q.base.sizeX : q.base.sizeY;
+      if (w > 1 || h > 1) footprints.push(q.p.x - ox, q.p.y - oy, q.p.x - ox + w - 1, q.p.y - oy + h - 1);
+    }
     for (const q of prepared) { await slice(); draw.push(...this.locDraws(q.p, q.lt, q.base, plane, wallsAt.get((q.p.x << 16) | q.p.y))); }
 
     // --- terrain
@@ -792,7 +798,7 @@ export class SceneData {
     const tags = new Uint16Array(opaque.count + alpha.count); tags.set(opaque.tags(), 0); tags.set(alpha.tags(), opaque.count);
     const opaqueCount = opaque.count, alphaCount = alpha.count;
     opaque.release(); alpha.release();
-    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, shadowLight, tags, ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
+    return { sx, sy, plane, originX: ox, originY: oy, data, opaqueVertices: opaqueCount, totalVertices: opaqueCount + alphaCount, minY: mesh.minY, maxY: mesh.maxY, diagnostics: this.diagnostics.slice(-20), shadow, shadowLight, tags, ...(footprints.length ? { footprints: Uint8Array.from(footprints) } : {}), ...(particleEmitters.length ? { emitters: particleEmitters } : {}) };
   }
 
   /** squares whose locs may be read as neighbours (the streamer's window); undefined: only those already read */
