@@ -498,6 +498,8 @@ export class SceneData {
   }
 
   // ---- live loc state (ObjectAdd / ObjectRemove) ---------------------------------------------------------------
+  /** Map plane a server loc change applies to: over a bridge the server's plane is one below the map's (locs under the deck are never replaced). */
+  mapPlane(plane: number, x: number, y: number): number { return plane < 3 && this.bridged(x, y) ? plane + 1 : plane; }
   /** Signature of the live loc overrides of a square; changes whenever a rebuild would produce a different loc set. */
   liveSignature(sx: number, sy: number): string {
     const m = this.live.get((sx << 8) | sy); if (!m) return '';
@@ -511,7 +513,7 @@ export class SceneData {
     const sq = ((o.x >> 6) << 8) | (o.y >> 6), cls = locClass(o.shape), key = `${o.plane}:${o.x}:${o.y}:${cls}`;
     const before = this.liveSignature(o.x >> 6, o.y >> 6);
     let m = this.live.get(sq); if (!m) this.live.set(sq, m = new Map());
-    const stat = this.staticAt(sq, o.plane, o.x, o.y, cls);
+    const stat = this.staticAt(sq, this.mapPlane(o.plane, o.x, o.y), o.x, o.y, cls);
     if (!o.removed && stat && stat.id === o.id && stat.shape === o.shape && stat.rotation === o.rotation) m.delete(key);
     else m.set(key, { ...o });
     if (!m.size) this.live.delete(sq);
@@ -534,8 +536,8 @@ export class SceneData {
     const key = (sx << 8) | sy, base = await this.placements(sx, sy);
     this.staticPlacements.set(key, base);
     const m = this.live.get(key); if (!m) return base;
-    const out = base.filter(p => !m.has(`${p.plane}:${p.x}:${p.y}:${locClass(p.shape)}`));
-    for (const v of m.values()) if (!v.removed && v.id >= 0) out.push({ id: v.id, x: v.x, y: v.y, plane: v.plane, shape: v.shape, rotation: v.rotation });
+    const out = base.filter(p => !m.has(`${this.bridged(p.x, p.y) ? p.plane - 1 : p.plane}:${p.x}:${p.y}:${locClass(p.shape)}`));
+    for (const v of m.values()) if (!v.removed && v.id >= 0) out.push({ id: v.id, x: v.x, y: v.y, plane: this.mapPlane(v.plane, v.x, v.y), shape: v.shape, rotation: v.rotation });
     return out;
   }
   /**

@@ -198,7 +198,7 @@ export class RegionStreamer {
   objectChanged(o: LiveLoc) {
     const data = this.scene.data, sqs = data.setLive(o);
     if (!sqs.length) return;
-    this.showNow([o], () => this.markDirty(sqs, [data.levelOf(o.plane, o.x, o.y)], false));
+    this.showNow([o], () => this.markDirty(sqs, [data.levelOf(data.mapPlane(o.plane, o.x, o.y), o.x, o.y)], false));
     this.stats.lastEvent = `loc ${o.removed ? 'remove' : 'add'} ${o.id} @${o.x},${o.y},${o.plane}`;
   }
   /** ZoneClear: the server dropped every dynamic loc of the zone, the static map is back. */
@@ -220,7 +220,7 @@ export class RegionStreamer {
   private showNow(tiles: readonly ChangedTile[], remesh: () => void) {
     const scene = this.scene as { patchTile?: SceneRenderer['patchTile'] }, jobs = new Map<string, Promise<void>>();
     if (scene.patchTile && this.patching.size + tiles.length <= MAX_PATCHING) for (const t of tiles) {
-      const level = this.scene.data.levelOf(t.plane, t.x, t.y), k = `${level}:${t.x}:${t.y}`;
+      const level = this.scene.data.levelOf(this.scene.data.mapPlane?.(t.plane, t.x, t.y) ?? t.plane, t.x, t.y), k = `${level}:${t.x}:${t.y}`;
       if (jobs.has(k) || !this.attempted.has(tkey(level, t.x >> 6, t.y >> 6))) continue;
       const job: Promise<void> = this.scene.patchTile(level, t.x, t.y).catch(e => console.warn('changed loc', t.x, t.y, e)).finally(() => this.patching.delete(job));
       this.patching.add(job); jobs.set(k, job);
