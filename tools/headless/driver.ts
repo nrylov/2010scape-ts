@@ -11,10 +11,12 @@ const warnings: string[] = [];
 if (!process.env.HEADLESS_VERBOSE) { console.info = console.debug = () => {}; console.warn = (...a: unknown[]) => { warnings.push(a.map(String).join(' ')); if (warnings.length > 100) warnings.shift(); }; }
 
 const clients = new Map<string, Promise<HeadlessClient>>();
+/** The logged-in client of each slot, so that a body's `h` follows a connect() made inside that same body. */
+const current = new Map<string, HeadlessClient>();
 const names: Record<string, string> = { '1': process.env.NAME ?? `h${Math.floor(Math.random() * 1e6)}`, '2': process.env.NAME2 ?? `i${Math.floor(Math.random() * 1e6)}` };
 function client(slot: string) {
   let c = clients.get(slot);
-  if (!c) { c = login(relay, names[slot], process.env.PASSWORD); clients.set(slot, c); c.catch(() => clients.delete(slot)); }
+  if (!c) { c = login(relay, names[slot], process.env.PASSWORD); clients.set(slot, c); c.then(h => current.set(slot, h), () => clients.delete(slot)); }
   return c;
 }
 /** Log the slot out and in again (optionally as another name). */
@@ -31,7 +33,9 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(process.env.PORT ?? 45540), idle
   const code = await req.text();
   try {
     const slot = code.startsWith('//2') ? '2' : '1';
-    const h = /\bh\./.test(code) ? await client(slot) : await clients.get(slot);
+    if (/\bh\./.test(code)) await client(slot);
+    else await clients.get(slot);
+    const h = new Proxy({} as HeadlessClient, { get: (_, key) => Reflect.get(current.get(slot) ?? {}, key) });
     const r = await new AsyncFn('h', 'connect', 'warnings', code)(h, connect, warnings);
     return new Response(JSON.stringify(r ?? null) + '\n');
   } catch (e: any) { return new Response('ERR ' + String(e?.stack ?? e).split('\n').slice(0, 4).join(' | ') + '\n'); }
