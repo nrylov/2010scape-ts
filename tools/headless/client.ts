@@ -233,7 +233,9 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
       return sceneRun(choose(entries, option, `npc ${n.name}`));
     },
     async loc(which: string | number, option?: string, x?: number, y?: number) {
-      const l = (await locList(30, which)).find(p => x === undefined || (p.x === x && p.y === y));
+      const at = (await locList(30, which)).filter(p => x === undefined || (p.x === x && p.y === y));
+      // A tile can hold two locs of one name (Puro-Puro's wheat), only one of them with the option.
+      const l = at.find(p => option !== undefined && p.options.some(o => o?.toLowerCase() === option.toLowerCase())) ?? at[0];
       if (!l) throw new Error(`no loc ${which} nearby`);
       const entries = await sceneEntries([{ kind: 'loc', id: l.id, x: l.x, y: l.y, plane: l.plane }], () => defs.loc(l.id) !== undefined);
       return sceneRun(choose(entries, option, `loc ${l.name}`));
