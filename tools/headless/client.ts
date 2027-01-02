@@ -130,7 +130,8 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
   async function npcList(r = 12) {
     const near = [...w.npcs.values()].filter(n => n.plane === w.plane && dist(n.x, n.y) <= r);
     await until('npc definitions', () => near.filter(n => defs.npc(n.id) === undefined).length === 0, 10000).catch(() => {});
-    return near.sort((a, b) => dist(a.x, a.y) - dist(b.x, b.y)).map(n => ({ index: n.index, id: n.id, name: defs.npc(n.id)?.name, x: n.x, y: n.y, options: defs.npc(n.id)?.options.filter(Boolean) }));
+    // A multi-form npc whose current form is hidden (definition resolves to null) is not drawn or clickable for a player.
+    return near.filter(n => defs.npc(n.id) !== null).sort((a, b) => dist(a.x, a.y) - dist(b.x, b.y)).map(n => ({ index: n.index, id: n.id, name: defs.npc(n.id)?.name, x: n.x, y: n.y, options: defs.npc(n.id)?.options.filter(Boolean) }));
   }
   /** Loc placements within `r` tiles with the server's changes applied. */
   async function locList(r = 8, match?: string | number) {
