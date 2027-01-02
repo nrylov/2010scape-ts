@@ -166,6 +166,9 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
   }
   const describe = (h: PaintHit) => ({ w: `${group_(h)}:${comp(h)}${h.widget.childIndex >= 0 ? `[${h.widget.childIndex}]` : ''}`, ...(h.widget.text ? { text: strip(h.widget.text) } : {}), ...(h.widget.itemId >= 0 ? { item: h.widget.itemId } : {}), ops: entriesAt(h).map(label) });
   function find(group: number, match?: string | number) {
+    // "8[19]" picks child 19 of component 8 (prayer buttons and other child grids carry no text of their own)
+    const child = typeof match === 'string' ? /^(\d+)\[(\d+)\]$/.exec(match) : null;
+    if (child) return hitsNow().filter(h => visible(h) && group_(h) === group && comp(h) === Number(child[1]) && h.widget.childIndex === Number(child[2]));
     return hitsNow().filter(h => visible(h) && group_(h) === group && (match === undefined || (typeof match === 'number' ? comp(h) === match : new RegExp(match, 'i').test(strip(`${h.widget.text} ${h.widget.opBase} ${h.widget.options.join(' ')}`)))));
   }
   async function idle() { await sleep(150); await ui.runtime.idle(); await sleep(150); }

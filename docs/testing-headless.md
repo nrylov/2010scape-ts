@@ -59,7 +59,7 @@ curl -s --data-binary 'await h.npc("Cook", "Talk-to"); await h.wait(3000); retur
 | `h.walk(x, y)` | Walk here, waits for arrival |
 | `h.dialogue()`, `h.continue(optionText?)` | chatbox dialogue |
 | `h.inv()`, `h.item(name, option?)`, `h.use(item, otherItem?)` | inventory. `h.use(item)` alone selects it; then `h.npc(x, 'Use')` |
-| `h.widgets(group)`, `h.texts(group)`, `h.search(regex)`, `h.click(group, textOrComponent, option?)` | any interface |
+| `h.widgets(group)`, `h.texts(group)`, `h.search(regex)`, `h.click(group, textOrComponent, option?)` | any interface; `"8[19]"` picks child 19 of component 8 (`h.click(271, "8[19]")`) |
 | `h.type(text)`, `h.key(code)` | typing (public chat, amount prompts) |
 | `h.command(text)` | developer console (rights 2) |
 | `h.logout()`, `h.drop()`, `connect(slot, name?)` | log out, cut the connection, log in again |
