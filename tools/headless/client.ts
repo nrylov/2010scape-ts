@@ -240,11 +240,12 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
       const entries = await sceneEntries([{ kind: 'loc', id: l.id, x: l.x, y: l.y, plane: l.plane }], () => defs.loc(l.id) !== undefined);
       return sceneRun(choose(entries, option, `loc ${l.name}`));
     },
-    async take(which: string | number) {
+    /** `option` 'Cast' or 'Use' acts on the ground item with a selected spell or item. */
+    async take(which: string | number, option = 'Take') {
       const g = (await h.ground(30)).find(x => typeof which === 'number' ? x.id === which : new RegExp(which, 'i').test(x.name ?? ''));
       if (!g) throw new Error(`no ground item ${which}`);
       const entries = await sceneEntries([{ kind: 'ground', x: g.x, y: g.y, plane: w.plane }], () => defs.item(g.id) !== undefined);
-      return sceneRun(choose(entries.filter(e => strip(e.target).includes(g.name!)), 'Take', g.name!));
+      return sceneRun(choose(entries.filter(e => strip(e.target).includes(g.name!)), option, g.name!));
     },
     async player(name: string, option?: string) {
       const p = h.players().find(x => x.name.toLowerCase() === name.toLowerCase());
