@@ -35,7 +35,8 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(process.env.PORT ?? 45540), idle
     const slot = code.startsWith('//2') ? '2' : '1';
     if (/\bh\./.test(code)) await client(slot);
     else await clients.get(slot);
-    const h = new Proxy({} as HeadlessClient, { get: (_, key) => Reflect.get(current.get(slot) ?? {}, key) });
+    const h = new Proxy({} as HeadlessClient, { get: (_, key) => Reflect.get(current.get(slot) ?? {}, key),
+      set: (_, key, value) => Reflect.set(current.get(slot) ?? {}, key, value) });
     const r = await new AsyncFn('h', 'connect', 'warnings', code)(h, connect, warnings);
     return new Response(JSON.stringify(r ?? null) + '\n');
   } catch (e: any) { return new Response('ERR ' + String(e?.stack ?? e).split('\n').slice(0, 4).join(' | ') + '\n'); }
