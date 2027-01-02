@@ -543,7 +543,7 @@ export class ClientWorld {
     if (mask & 0x8000) { const yc = r.sub8() === 1; if (i === this.index) this.priority = yc; else { const p = this.players.get(i); if (p) p.priority = yc; } }
     if (mask & 0x100) { const n = r.u8(); r.take(n * 5); }
     if (mask & 0x200) { const n = r.addLe16(), delay = r.u8(), step = r.neg8(); this.onTimerBar?.(false, i, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
-    if (mask & 0x800) this.onForceChat?.(false, i, r.text());
+    if (mask & 0x800) { const text = r.text(); this.onForceChat?.(false, i, text); }
     if (mask & 0x2) { const h = readPlayerHit(r, this.hitScratch); this.recordHit(false, i, h.damage, h.type); this.onHit?.(false, i, h); }
     if (mask & 0x1000) { const id = r.addLe16(), v = r.i32(), rot = r.add8(); this.onGraphic?.(false, i, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
     if (mask & 0x8) { const id = r.u16(), v = r.i32(), rot = r.neg8(); this.onGraphic?.(false, i, 0, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
@@ -622,7 +622,7 @@ export class ClientWorld {
       let mask = r.u8();
       if (mask & 1) mask |= r.u8() << 8;
       if (mask & 0x800) { const id = r.addLe16(), v = r.inverse32(), rot = r.u8(); this.onGraphic?.(true, index, 1, id === 0xffff ? -1 : id, v >> 16, v & 0xffff, rot); }
-      if (mask & 0x20) this.onForceChat?.(true, index, r.text());
+      if (mask & 0x20) { const text = r.text(); this.onForceChat?.(true, index, text); }
       if (mask & 0x100) { const n = r.addLe16(), delay = r.sub8(), step = r.neg8(); this.onTimerBar?.(true, index, { total: n & 0x7fff, alt: (n & 0x8000) !== 0, delay, step }); }
       if (mask & 2) this.npcs.get(index)!.id = r.u16();
       if (mask & 4) {

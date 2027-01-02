@@ -81,3 +81,12 @@ cached('turn speed 32 (Man 1): face tile in half-tile units turns towards it, on
   t.tick(1000, { faceTile: { x: 2 * 3238 + 1, y: 2 * 3220 + 1, v: 1 } }); // tile directly north -> yaw atan2(0, 1) = 0 means south; north = +-PI
   expect(Math.abs(Math.abs(t.entry().yaw) - Math.PI)).toBeLessThan(0.01);
 }, 120_000);
+
+test('forced chat text is consumed with no overhead-chat listener installed', () => {
+  const w = new ClientWorld(); w.x = 3200; w.y = 3200;
+  const b = new Bits().w(8, 0);
+  for (const index of [10, 11]) addDir(b, index, 1, 0, 1);
+  b.w(15, 32767);
+  const say = [0x20, 72, 105, 0];
+  expect(() => w.apply(ServerOp.NpcInfo, Uint8Array.from([...b.bytes(), ...say, ...say]))).not.toThrow();
+});
