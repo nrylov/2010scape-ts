@@ -48,4 +48,4 @@ await p.mouse.click(target.x, target.y);
 await p.waitForTimeout(5000);
 const now = await p.evaluate(() => { const w = (window as any).__session.world; return [w.x, w.y]; });
 L.check('a real click walks with drawing off', now[0] !== target.from[0] || now[1] !== target.from[1], `${target.from} -> ${now}`);
-process.exit(await L.report(b));
+process.exit(await L.report(b, { allowErrors: /status of 404/ })); // a fresh private stack lacks an optional resource
