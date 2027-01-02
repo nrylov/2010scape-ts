@@ -94,6 +94,11 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
 
   // ---- scene: no picking, the caller names the entity; the menu and its packets are the client's ----
   const data = new SceneData(cache as never, { keys: w.regionKeys, varp: (id: number) => w.varps.get(id) ?? 0 } as never);
+  // As game-view / RegionStreamer: take over what the world model already holds, then follow it.
+  const live = (o: Parameters<SceneData['setLive']>[0]) => { data.setLive(o); };
+  for (const o of w.objects.values()) live(o);
+  w.onObject = live;
+  w.onZoneClear = (x, y, plane) => { data.clearLiveZone(x, y, plane); };
   const defs = new MenuDefs(cache as never, () => data, id => w.varps.get(id) ?? 0, () => w.members, id => w.varbits.get(id));
   let hits: SceneHit[] = [];
   const sceneMenu = new SceneMenu({
@@ -131,12 +136,12 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
   async function locList(r = 8, match?: string | number) {
     const found = new Map<string, { id: number; x: number; y: number; plane: number; shape: number }>();
     const layer = (s: number) => s <= 3 ? 0 : s <= 8 ? 1 : s <= 21 ? 2 : 3;
-    for (let sx = (w.x - r) >> 6; sx <= (w.x + r) >> 6; sx++) for (let sy = (w.y - r) >> 6; sy <= (w.y + r) >> 6; sy++)
-      for (const p of await data.placements(sx, sy)) if (p.plane === w.plane && dist(p.x, p.y) <= r) found.set(`${p.x},${p.y},${layer(p.shape)}`, p);
-    for (const o of w.objects.values()) if (o.plane === w.plane && dist(o.x, o.y) <= r) {
-      const k = `${o.x},${o.y},${layer(o.shape)}`;
-      if (o.removed) found.delete(k); else found.set(k, o);
-    }
+    // The scene's own live-loc and bridge rules: the server's plane is one below the map's on a bridge deck.
+    const sx0 = (w.x - r) >> 6, sx1 = (w.x + r) >> 6, sy0 = (w.y - r) >> 6, sy1 = (w.y + r) >> 6;
+    await data.syncTerrain(sx0, sy0, sx1, sy1);
+    for (let sx = sx0; sx <= sx1; sx++) for (let sy = sy0; sy <= sy1; sy++)
+      for (const p of await data.effectivePlacements(sx, sy))
+        if (p.plane - (data.bridged(p.x, p.y) ? 1 : 0) === w.plane && dist(p.x, p.y) <= r) found.set(`${p.x},${p.y},${layer(p.shape)}`, p);
     const list = [...found.values()];
     await until('loc definitions', () => list.filter(p => defs.loc(p.id) === undefined).length === 0, 10000).catch(() => {});
     return list.sort((a, b) => dist(a.x, a.y) - dist(b.x, b.y)).flatMap(p => {

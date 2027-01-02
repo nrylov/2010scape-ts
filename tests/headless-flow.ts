@@ -21,6 +21,12 @@ check('npcs named', npcs.some(n => n.name && n.options?.length), npcs.slice(0, 3
 await h.type('headless smoke');
 await h.wait(1200);
 check('public chat echoed', h.chat(8).some(l => /headless smoke/i.test(l)), h.chat(3).join(' | '));
+// Brimhaven's dock is a bridge deck: its stall is placed one map plane above the player's (new accounts are admins, so tele works).
+await h.command('tele 2678 3152');
+await h.until('teleport', () => h.world.x === 2678, 10000);
+await h.wait(2000);
+const deck = await h.locs(6, 'Antiques');
+check('loc on a bridge deck', deck.some(l => l.x === 2678 && l.y === 3153), JSON.stringify(deck));
 await h.logout();
 check('logged out', h.session.status !== 'playing', h.session.status);
 process.exit(await report());

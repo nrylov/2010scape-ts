@@ -89,7 +89,7 @@ window.__scene.drawFps = 0;
 - Timing tied to drawing, loading screens, layout, mobile, frame rate.
 - Anything `src/game-view.ts` does: the headless client wires the same modules itself, so a fault in that wiring (camera packets,
   appearance previews, world map, plugins) needs the browser.
-- Scene lookups are simplified: locs and NPCs on the player's plane only, so a loc on a bridge deck is not listed.
+- Scene lookups are simplified: locs (bridge decks included) and NPCs on the player's plane only, and instanced (composed) regions are not composed.
 
 ## Checks
 
