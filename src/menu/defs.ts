@@ -106,6 +106,8 @@ export class MenuDefs implements VarState {
     this.load(`l${id}`, async () => { const t = await src.locType(id); this.locs.set(id, t ? { def: t, transforms: t.transforms, varbit: t.transformVarbit, varp: t.transformVarp } : null); }, () => this.locs.set(id, null));
     return undefined;
   }
+  /** The placed loc's own definition (before multi-form resolution): the client's pickability flag comes from it (uo: cb = parent.q != 0). */
+  placedLoc(id: number): LocType | null | undefined { const n = this.rawLoc(id); return n ? n.def : n; }
   /** Loc definition after multi-form resolution; null = no entries, undefined = still loading. */
   loc(id: number): LocType | null | undefined {
     const r = resolveTransforms(this.rawLoc(id), i => this.rawLoc(i), this);
