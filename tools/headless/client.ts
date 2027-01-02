@@ -83,8 +83,8 @@ export async function login(relay: RelayConfig, name: string, password = 'secret
     social.publicChat(w.players.get(index)?.name ?? (index === w.index ? name : ''), effects, rights, decodeText(huffman.decompress(body, r.pos, length).text), index === w.index);
   }
   function playerOption(body: Uint8Array) {
-    const r = new Reader(body), slot = r.neg8(), priority = r.u8() === 1, cursor = r.add16(), text = r.text();
-    if (!text || text === 'null') playerOptions.delete(slot); else playerOptions.set(slot, { text, priority, cursor: cursor === 65535 ? -1 : cursor });
+    const r = new Reader(body), text = r.text(), cursor = r.le16(), priority = r.u8() !== 0, slot = r.sub8();
+    if (!text || text.toLowerCase() === 'null') playerOptions.delete(slot); else playerOptions.set(slot, { text, priority, cursor: cursor === 65535 ? -1 : cursor });
   }
 
   await session.loginReady.catch(e => { ui.dispose(); throw e; });
