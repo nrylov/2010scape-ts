@@ -722,12 +722,22 @@ export class SceneRenderer {
     this.fboSize = [w, h]; this.fboSamples = samples;
   }
 
+  /**
+   * Test aid (`?debug&draw=N`, docs/testing-headless.md): draw the 3D picture at most N times a second, 0 = only until the first picture is up.
+   * Everything else still runs every frame (actors, effects, camera, matrices, roofs), so picking and clicks are unchanged. Undefined = every frame.
+   */
+  drawFps?: number;
+  private lastDraw = -Infinity;
   render(timeMs = performance.now()) {
     const gl = this.gl, q = this.q, t0 = performance.now();
     const w = this.canvas.width, h = this.canvas.height;
-    this.ensureTarget(w, h, q.msaa);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, q.msaa ? this.msaaFbo! : null);
-    gl.viewport(0, 0, w, h);
+    const skip = this.drawFps !== undefined && this.stats.drawCalls > 0 && (this.drawFps <= 0 || timeMs - this.lastDraw < 1000 / this.drawFps);
+    if (!skip) {
+      this.lastDraw = timeMs;
+      this.ensureTarget(w, h, q.msaa);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, q.msaa ? this.msaaFbo! : null);
+      gl.viewport(0, 0, w, h);
+    }
     this.blendEnvironment(timeMs);
     const env = this.env;
     // The 623 GL path draws no sky backdrop: clear colour = fog colour (kga.ja / ms.b). The region's six sky materials only form the
@@ -735,9 +745,11 @@ export class SceneRenderer {
     const fogOpt = this.viewSettings.fogOptions ?? FOG_DEFAULTS;
     const fog = fogOpt.color >= 0 ? fogOpt.color : env.fogColor;
     const clear: [number, number, number] = [((fog >> 16) & 255) / 255, ((fog >> 8) & 255) / 255, (fog & 255) / 255];
-    gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1);
-    gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!skip) {
+      gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1);
+      gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
 
     if (this.actorProvider) this.actors.setActors(this.actorProvider(), timeMs);
     // actors beyond the draw reach of the followed player are not re-posed (they are fogged out); they catch up when they come into range
@@ -773,6 +785,7 @@ export class SceneRenderer {
     if (fc?.roll) rollView(this.viewRel, fc.roll);
     multiply(this.proj, this.viewRel, this.viewProjRel);
     const [ex0, ey0, ez0] = eye;
+    if (skip) { this.updateRoofs(eye); return; } // no GL calls: the canvas keeps the last picture
 
     gl.useProgram(this.program);
     const u = this.uniforms;

@@ -444,6 +444,7 @@ export class GameView {
     const world = this.session.world;
     const scene = this.scene = new SceneRenderer(this.sceneCanvas, this.cache, { quality: this.quality, keys: world.regionKeys });
     (window as any).__scene = scene; scene.debugName = 'game';
+    { const q = new URLSearchParams(location.search), draw = q.get('draw'); if (q.has('debug') && draw !== null) scene.drawFps = Number(draw) || 0; }
     scene.roofRemoval = roofRemovalFromPref(this.ui.commands.client.preference(6103)); // options 'Remove roofs' (6103)
     scene.brightness = this.ui.commands.client.preference(6101) ?? 3; // options-interface brightness level (original GL ambient 0.7 + 0.1 W)
     this.applyGraphicsOptions();
