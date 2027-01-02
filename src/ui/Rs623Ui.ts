@@ -417,7 +417,8 @@ export class Rs623Ui {
             // Nor does a plain rectangle without hooks (client R4: only noClickThrough cuts off the world): the darkness overlays
             // (96-98) and fades cover the whole viewport, and dungeons stay clickable.
             if (h.widget.type === 3 && !h.widget.noClickThrough && !this.interactive(h.widget)) continue;
-            if (h.widget.type !== 0) return true;
+            // A layer with ops is a button without art of its own (fairy ring dials 734:23-28 over their mushroom models).
+            if (h.widget.type !== 0 || this.input.opsOf(h.widget).length) return true;
         }
         // No 3D viewport on screen (a full-screen interface such as the world map replaced it): every point inside the interface is UI,
         // so neither scene entries ("Walk here") nor scene clicks reach through it.
